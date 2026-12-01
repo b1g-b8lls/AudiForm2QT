@@ -1,5 +1,11 @@
 # AudiForm2QT
 
+> **Work in progress.** This port is incomplete and not ready for everyday
+> use. Expect missing features, rough edges and breaking changes.
+> [docs/parity-qt.md](docs/parity-qt.md) lists what works and what's still
+> missing compared with AudiForm 2. Plug-ins load only on Windows so far
+> (a limit of upstream's plug-in host).
+
 A Qt 6 (Widgets) frontend for [AudiForm 2](https://github.com/AudiFormer/AudiForm2).
 
 AudiForm 2's engine, DSP, effects and file I/O are kept as-is: they are
@@ -26,7 +32,8 @@ Linux, the ALSA headers. [Corrosion](https://github.com/corrosion-rs/corrosion)
 is fetched at configure time.
 
 ```bash
-git submodule update --init
+git clone --recursive https://github.com/b1g-b8lls/AudiForm2QT.git
+cd AudiForm2QT   # or, in an existing clone: git submodule update --init
 cmake -S . -B build -G Ninja
 cmake --build build
 ./build/audiform2qt [file]
