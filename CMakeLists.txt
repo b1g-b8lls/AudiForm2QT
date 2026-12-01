@@ -74,6 +74,7 @@ qt_add_library(af2qt_ui STATIC
     src/widgets/FilesPanel.cpp src/widgets/FilesPanel.h
     src/widgets/MarkersPanel.cpp src/widgets/MarkersPanel.h
     src/widgets/RackPanel.cpp src/widgets/RackPanel.h
+    src/widgets/StemsPanel.cpp src/widgets/StemsPanel.h
 )
 target_include_directories(af2qt_ui PUBLIC src)
 target_link_libraries(af2qt_ui PUBLIC Qt6::Widgets af2_bridge_cxx)

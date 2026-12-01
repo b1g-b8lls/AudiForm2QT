@@ -298,6 +298,7 @@ impl Editor {
             message: String::new(),
             session_changed: false,
             exported: false,
+            separated: false,
         };
         self.poll_edit(&mut ev);
         self.poll_audition(&mut ev);
@@ -308,6 +309,7 @@ impl Editor {
         if !problem.is_empty() {
             ev.message = problem;
         }
+        self.sep_poll(&mut ev);
         if let Some((changed, text)) = self.poll_export() {
             ev.exported |= changed;
             if !text.is_empty() {

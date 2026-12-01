@@ -747,6 +747,8 @@ void Session::tick() {
         if (p < 0)
             m_exporting = false;
     }
+    if (ev.separated)
+        Q_EMIT separationReady(); // stems of clips: offer tracks
     if (ev.session_changed) {
         // Automation written while playing landed as one step.
         Q_EMIT multitrackEdited();

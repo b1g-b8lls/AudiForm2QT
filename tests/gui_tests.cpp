@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QMenu>
+#include <QTreeWidget>
 #include <QComboBox>
 #include <QDataStream>
 #include <QFile>
@@ -50,6 +51,7 @@
 #include "multitrack/PianoRoll.h"
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
+#include "widgets/StemsPanel.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -1314,6 +1316,29 @@ private Q_SLOTS:
         if (af2::plugin_list().empty())
             QVERIFY(!plugs->actions().first()->isEnabled());
         QVERIFY(m_win->findChild<QAction *>("PluginManager"));
+    }
+
+    void aiStemsPanelListsModelsAndFollowsTheSource() {
+        m_win->findChild<QAction *>("AiStems")->trigger();
+        auto *panel = m_win->findChild<StemsPanel *>();
+        QVERIFY(panel);
+        QVERIFY(m_win->findChild<QDockWidget *>("StemsDock")->isVisible());
+        auto *vocals = panel->findChild<QTreeWidget *>("StemModelsVocals");
+        QVERIFY(vocals);
+        QVERIFY(vocals->topLevelItemCount() > 1);
+        // Pick the first model (the first row is its group's heading).
+        QTreeWidgetItem *model = nullptr;
+        for (int i = 0; i < vocals->topLevelItemCount() && !model; ++i)
+            if (!vocals->topLevelItem(i)->data(0, Qt::UserRole).toString().isEmpty())
+                model = vocals->topLevelItem(i);
+        QVERIFY(model);
+        vocals->setCurrentItem(model);
+        QCOMPARE(panel->selectedModel(), model->data(0, Qt::UserRole).toString());
+        const af2::SepStatus st = s()->editor().sep_status();
+        QVERIFY(QString::fromUtf8(st.source.data(), st.source.size()).contains("tone.wav"));
+        QCOMPARE(panel->findChild<QPushButton *>("StemsSeparate")->isEnabled(), st.available);
+        // Nothing offered, nothing added.
+        QVERIFY(!s()->editor().sep_add_tracks(true));
     }
 
     void armingAndRecordingWithoutADevice() {

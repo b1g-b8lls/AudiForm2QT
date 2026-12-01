@@ -16,6 +16,7 @@ pub mod project_midi;
 pub mod project_ops;
 pub mod rack_presets;
 pub mod record;
+pub mod separate;
 pub mod spec_sel;
 pub mod spectral;
 pub mod classic_themes;

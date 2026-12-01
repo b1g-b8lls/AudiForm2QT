@@ -103,7 +103,7 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   File, Export Track Stems, Bounce Track to New Track
 - The session's own undo history and markers in the History and Markers panels
 
-**Phase 4 (everything else):** in progress.
+**Phase 4 (everything else):** done.
 - Effects: every effect upstream offers, built-in and Audiform's (35 in all),
   in the Effects menu's categories with Invert, Reverse, Silence and Match
   Loudness at the top. In the Waveform editor an effect opens a window built
@@ -152,8 +152,13 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   instrument plug-ins on MIDI tracks; their settings saved with the session.
   **Note:** upstream's host loads plug-ins on Windows only so far, so on
   Linux and macOS the manager says so and bundles are listed as unreadable.
-
-Still to come in Phase 4: AI stem separation.
+- AI Stems dock (Effects > AI Stems): AudiForm 2's separation models in
+  Vocals, Instruments and Denoise tabs with their published scores and sizes;
+  the separation engine and each model download only when you ask (with
+  upstream's notice), and separation runs on this computer (graphics card or
+  processor, overlap); Separate works on the file in front (its selection,
+  the channels switched on) or the selected clip, the stems open in the Files
+  panel, and for a clip new tracks playing them can be added under its track
 
 ## License
 

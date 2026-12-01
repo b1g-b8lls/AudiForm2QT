@@ -97,7 +97,7 @@ impl Editor {
     }
 
     /// The audio a media item plays: the open file linked to it.
-    fn media_buffer(&self, m: MediaId) -> Option<Arc<AudioBuffer>> {
+    pub(crate) fn media_buffer(&self, m: MediaId) -> Option<Arc<AudioBuffer>> {
         let id = self.multi.media_docs.get(&m)?;
         self.docs.iter().find(|d| d.id == *id).map(|d| d.buf().clone())
     }
@@ -355,7 +355,7 @@ impl Editor {
 
     /// Where a media item's audio is on disk now: its file's path (the
     /// file may have been saved under a new name since it was placed).
-    fn media_path(&self, m: MediaId) -> Option<PathBuf> {
+    pub(crate) fn media_path(&self, m: MediaId) -> Option<PathBuf> {
         match self.multi.media_docs.get(&m) {
             Some(id) => self.docs.iter().find(|d| d.id == *id)?.path.clone(),
             None => self.project()?.session.media(m)?.path.clone(),

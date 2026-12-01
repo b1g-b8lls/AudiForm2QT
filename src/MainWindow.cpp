@@ -48,6 +48,7 @@
 #include "multitrack/PianoRoll.h"
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
+#include "widgets/StemsPanel.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
@@ -537,6 +538,13 @@ void MainWindow::buildEffectsMenu() {
         dlg.exec();
     });
     pm->setObjectName("PluginManager");
+    QAction *stemsAct = m->addAction(tr("AI &Stems (Audio Separation)…"), this, [this] {
+        if (auto *d = findChild<QDockWidget *>("StemsDock")) {
+            d->show();
+            d->raise();
+        }
+    });
+    stemsAct->setObjectName("AiStems");
 }
 
 void MainWindow::buildTransportMenu() {
@@ -999,6 +1007,15 @@ void MainWindow::buildDocks() {
     QDockWidget *piano = addDock(tr("Piano Roll"), "PianoRollDock", m_pianoRoll, Qt::BottomDockWidgetArea);
     piano->hide(); // shown when a MIDI clip opens
     tabifyDockWidget(mixer, piano);
+    QDockWidget *stems = addDock(tr("AI Stems"), "StemsDock", new StemsPanel(m_session), Qt::RightDockWidgetArea);
+    stems->hide();
+    tabifyDockWidget(rack, stems);
+    connect(m_session, &Session::separationReady, this, [this] {
+        const bool yes = QMessageBox::question(this, tr("Separated Tracks"),
+                                               tr("Add the stems as new tracks under the clip's track?")) == QMessageBox::Yes;
+        if (m_session->editor().sep_add_tracks(yes))
+            m_project->notifyEdited();
+    });
     splitDockWidget(info, markers, Qt::Vertical);
     splitDockWidget(markers, history, Qt::Vertical);
 }

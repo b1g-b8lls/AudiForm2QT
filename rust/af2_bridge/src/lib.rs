@@ -29,6 +29,7 @@ mod record;
 mod midi;
 mod themes;
 mod plugins;
+mod stems;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
@@ -106,6 +107,8 @@ mod ffi {
         /// An export finished and changed the editor (a file saved under a
         /// new name, a mixdown opened).
         exported: bool,
+        /// Stems of clips are ready: offer tracks for them (`sep_add_tracks`).
+        separated: bool,
     }
 
     /// The export dialog's choices.
@@ -370,6 +373,39 @@ mod ffi {
         length: f64,
         velocity: u8,
         channel: u8,
+    }
+
+    /// A separation model.
+    struct SepModel {
+        id: String,
+        name: String,
+        /// Vocals, Instruments or Denoise.
+        tab: String,
+        /// What it gives (the list's heading).
+        group: String,
+        score: String,
+        size: String,
+        downloaded: bool,
+        stems: String,
+        author: String,
+        licence: String,
+        page: String,
+    }
+
+    struct SepStatus {
+        engine_installed: bool,
+        /// The engine exists for this computer.
+        available: bool,
+        busy: bool,
+        title: String,
+        status: String,
+        fraction: f32,
+        indeterminate: bool,
+        queued: u32,
+        /// What Separate would work on ("" for nothing).
+        source: String,
+        /// Stems of clips are waiting: offer tracks for them.
+        offer_tracks: bool,
     }
 
     /// A scanned plug-in. `id` is its effect id (`vst3:<class id>`).
@@ -817,6 +853,21 @@ mod ffi {
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
 
+        // --- AI stem separation (the engine and models download only when asked) ---
+        fn sep_set_fallback_dir(&mut self, dir: &str);
+        fn sep_models(&mut self) -> Vec<SepModel>;
+        fn sep_status(&mut self) -> SepStatus;
+        /// Err("download") when the engine or model must be downloaded
+        /// first and `download` is false.
+        fn sep_separate(&mut self, id: &str, gpu: bool, overlap: u32, download: bool) -> Result<()>;
+        fn sep_install_engine(&mut self);
+        fn sep_download_model(&mut self, id: &str) -> bool;
+        fn sep_remove_model(&mut self, id: &str) -> Result<()>;
+        fn sep_remove_engine(&mut self) -> Result<()>;
+        fn sep_cancel(&mut self);
+        /// Answers the offer of tracks for separated clips.
+        fn sep_add_tracks(&mut self, yes: bool) -> bool;
+
         // --- Plug-ins (VST3 and VST 2, each in a host process) ---
         /// Starts as a plug-in host or scan process when the command line
         /// says so (never returning); -1 for a normal start.
@@ -977,6 +1028,7 @@ pub struct Editor {
     file_racks: racks::FileRacks,
     export_job: Option<export::ExportJob>,
     recording: record::Recording,
+    separation: stems::Separation,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -999,6 +1051,7 @@ fn new_editor() -> Box<Editor> {
         file_racks: racks::FileRacks::default(),
         export_job: None,
         recording: record::Recording::default(),
+        separation: stems::Separation::default(),
     })
 }
 
@@ -1531,6 +1584,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         file_racks: racks::FileRacks::default(),
         export_job: None,
         recording: record::Recording::default(),
+        separation: stems::Separation::default(),
     }
 }
 

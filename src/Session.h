@@ -227,6 +227,7 @@ Q_SIGNALS:
     void fileRackChanged();
     void exportProgress(float progress); // 0..1; negative: done
     void recordingChanged(bool on);
+    void separationReady(); // stems of clips are ready: offer tracks for them
     void recordingProgress(double seconds, float level);
     void multitrackEdited(); // the session changed through Session (undo, markers)
     void trackLevels(const QList<float> &peaks); // per track, while in the Multitrack
