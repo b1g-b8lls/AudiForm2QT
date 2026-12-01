@@ -79,9 +79,10 @@ Roughly by how much they'd matter to a user.
 - ✅ Spatialize to Surround in the Waveform editor (spot, upmixing choices,
   Preview folded to stereo); automated spots from Audiform sessions follow
   the playhead in the room (as upstream, they are not edited here)
-- 🟡 **Piano Roll**:
-  - built: Draw / Select, move / stretch / box select / delete, Quantize,
-    a velocity lane ✅
+- ✅ **Piano Roll**:
+  - Draw / Select, move / stretch / box select / delete, Quantize (with
+    strength and swing), cut / copy / paste / duplicate, Tools (set, scale
+    or randomize velocity, pan and tuning; channel; humanize) ✅
   - also built: pan, tuning and controller lanes (mod wheel, sustain, pitch
     bend and more), drum names on drum-kit tracks, notes heard as they are
     drawn and moved and the keys when clicked ✅

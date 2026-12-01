@@ -404,8 +404,8 @@ void PianoGrid::paintEvent(QPaintEvent *) {
     if (m_clip) {
         af2::Editor &ed = m_project->session()->editor();
         // The playhead: where playback is, or the cursor while stopped.
-    const double t = m_project->session()->isPlaying() ? m_project->session()->position() : m_project->cursor();
-    const double ph = ed.mt_midi_beats(m_clip, t);
+        const double t = m_project->session()->isPlaying() ? m_project->session()->position() : m_project->cursor();
+        const double ph = ed.mt_midi_beats(m_clip, t);
         if (ph >= 0 && ph <= m_length) {
             p.setPen(QPen(pal.color(QPalette::Accent), 2));
             p.drawLine(QPointF(beatToX(ph), 0), QPointF(beatToX(ph), height()));
