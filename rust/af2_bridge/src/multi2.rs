@@ -567,7 +567,7 @@ impl Editor {
 
     // --- Stems, bounces, mixdowns -------------------------------------------------
 
-    fn render_session(&self, s: &Session, from: f64, to: f64) -> AudioBuffer {
+    pub(crate) fn render_session(&self, s: &Session, from: f64, to: f64) -> AudioBuffer {
         let rate = s.rate;
         let program = af2_engine::mix_program(s, &|m| self.media_for_render(m), rate);
         af2_engine::render(program, rate, from, to)

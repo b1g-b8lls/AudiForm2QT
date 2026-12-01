@@ -51,6 +51,8 @@
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
+#include "widgets/AnalysisPanels.h"
+#include "views/TimeView.h"
 #include "dialogs/PreferencesDialog.h"
 #include "Prefs.h"
 #include "multitrack/MultitrackEditor.h"
@@ -1019,6 +1021,30 @@ void MainWindow::buildDocks() {
     QDockWidget *piano = addDock(tr("Piano Roll"), "PianoRollDock", m_pianoRoll, Qt::BottomDockWidgetArea);
     piano->hide(); // shown when a MIDI clip opens
     tabifyDockWidget(mixer, piano);
+    // The analysis panels: shown from the View menu, tabbed together.
+    m_viewMenu->addSeparator();
+    auto *range = new RangePanel(m_session, m_project);
+    range->viewRange = [this] {
+        TimeView *v = m_session->isMultitrack() ? m_multi->timeView() : m_editor->timeView();
+        return std::pair{v->start(), v->start() + v->length()};
+    };
+    range->setView = [this](double a, double b) {
+        TimeView *v = m_session->isMultitrack() ? m_multi->timeView() : m_editor->timeView();
+        v->setRange(a, b - a);
+    };
+    QDockWidget *analysis[] = {
+        addDock(tr("Levels"), "LevelsDock", new LevelsPanel(m_session), Qt::BottomDockWidgetArea),
+        addDock(tr("Loudness"), "LoudnessDock", new LoudnessPanel(m_session), Qt::BottomDockWidgetArea),
+        addDock(tr("Level Statistics"), "StatisticsDock", new StatisticsPanel(m_session), Qt::BottomDockWidgetArea),
+        addDock(tr("Phase Wheel"), "PhaseDock", new PhaseWheelPanel(m_session), Qt::BottomDockWidgetArea),
+        addDock(tr("Spectrum"), "SpectrumDock", new SpectrumPanel(m_session), Qt::BottomDockWidgetArea),
+        addDock(tr("Range"), "RangeDock", range, Qt::BottomDockWidgetArea),
+    };
+    for (QDockWidget *d : analysis) {
+        d->hide();
+        if (d != analysis[0])
+            tabifyDockWidget(analysis[0], d);
+    }
     QDockWidget *stems = addDock(tr("AI Stems"), "StemsDock", new StemsPanel(m_session), Qt::RightDockWidgetArea);
     stems->hide();
     tabifyDockWidget(rack, stems);

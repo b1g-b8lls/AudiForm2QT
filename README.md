@@ -169,6 +169,11 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   the channels switched on) or the selected clip, the stems open in the Files
   panel, and for a clip new tracks playing them can be added under its track
 
+**Analysis panels** (View menu): Loudness (momentary, short-term, integrated,
+range, true peak against a delivery target, the last minute as a line),
+Level Statistics (scan the selection, file or mix), Phase Wheel with
+correlation, Spectrum, Range (selection and view, editable) and Levels.
+
 **Preferences** (Edit > Preferences, upstream's pages with settings that do
 something here): start-up editor; theme; audio devices (output, input,
 sample rate, buffer size, the stereo mix's outputs); autosave of sessions

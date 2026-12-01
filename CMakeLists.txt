@@ -71,6 +71,7 @@ qt_add_library(af2qt_ui STATIC
     src/views/WaveformView.cpp src/views/WaveformView.h
     src/views/WheelInput.h
     src/widgets/LevelMeter.cpp src/widgets/LevelMeter.h
+    src/widgets/AnalysisPanels.cpp src/widgets/AnalysisPanels.h
     src/widgets/FileInfoPanel.cpp src/widgets/FileInfoPanel.h
     src/widgets/HistoryPanel.cpp src/widgets/HistoryPanel.h
     src/widgets/FilesPanel.cpp src/widgets/FilesPanel.h

@@ -57,6 +57,7 @@
 #include "widgets/StemsPanel.h"
 #include "dialogs/PreferencesDialog.h"
 #include "Prefs.h"
+#include "widgets/AnalysisPanels.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -1421,6 +1422,43 @@ private Q_SLOTS:
         // Right-click the clock: the same formats.
         Prefs::setTimeFormat(Prefs::MinSec);
         QVERIFY(clock->text().contains(':'));
+    }
+
+    void analysisPanels() {
+        for (const char *dock : {"LevelsDock", "LoudnessDock", "StatisticsDock", "PhaseDock", "SpectrumDock", "RangeDock"})
+            QVERIFY2(m_win->findChild<QDockWidget *>(dock), dock);
+        // Level Statistics of the file (tone.wav: a 0.5-peak tone on L).
+        auto *stats = m_win->findChild<StatisticsPanel *>();
+        QCOMPARE(stats->findChild<QPushButton *>("StatsScan")->text(), QStringLiteral("Scan File"));
+        stats->scan();
+        QVERIFY(stats->resultText().contains("Last scan: file"));
+        QVERIFY(stats->resultText().contains("dBFS"));
+        // Spectrum and Phase Wheel read the audio before the cursor.
+        s()->setCursor(1.5);
+        auto *spec = m_win->findChild<QDockWidget *>("SpectrumDock");
+        spec->show();
+        QApplication::processEvents();
+        auto *sp = m_win->findChild<SpectrumPanel *>();
+        QVERIFY(!sp->bins().empty());
+        QCOMPARE(sp->rate(), 8000);
+        m_win->findChild<QDockWidget *>("PhaseDock")->show();
+        QApplication::processEvents();
+        // Range: typing a selection selects it.
+        auto *rangeDock = m_win->findChild<QDockWidget *>("RangeDock");
+        rangeDock->show();
+        QApplication::processEvents();
+        auto *a = m_win->findChild<QDoubleSpinBox *>("RangeSelStart");
+        auto *b = m_win->findChild<QDoubleSpinBox *>("RangeSelEnd");
+        b->setValue(2.0);
+        a->setValue(0.5);
+        QVERIFY(s()->hasSelection());
+        QCOMPARE(s()->selectionStart(), 0.5);
+        QCOMPARE(s()->selectionEnd(), 2.0);
+        QCOMPARE(stats->findChild<QPushButton *>("StatsScan")->text(), QStringLiteral("Scan Selection"));
+        m_win->findChild<QDockWidget *>("LoudnessDock")->show();
+        QApplication::processEvents();
+        QVERIFY(!m_win->findChild<QLabel *>("LoudnessValues")->text().isEmpty());
+        shot("analysis-panels");
     }
 
     void autosaveOffersNothingFromThisRun() {

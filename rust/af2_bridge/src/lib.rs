@@ -31,6 +31,7 @@ mod themes;
 mod plugins;
 mod stems;
 mod prefs;
+mod analysis;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
@@ -376,6 +377,37 @@ mod ffi {
         length: f64,
         velocity: u8,
         channel: u8,
+    }
+
+    /// Level Statistics of a file, selection or mix (dB; -inf for none).
+    #[derive(Default)]
+    struct LevelStats {
+        valid: bool,
+        /// "file", "selection", "mix" or "mix selection".
+        what: String,
+        integrated: f64,
+        true_peak: f64,
+        sample_peak: f64,
+        rms: f64,
+        dc_offset: f64,
+        duration: f64,
+    }
+
+    /// The live loudness meter (LUFS; -inf until there is enough).
+    struct LoudnessInfo {
+        momentary: f64,
+        short_term: f64,
+        integrated: f64,
+        range: f64,
+        true_peak: f64,
+        seconds: f64,
+    }
+
+    /// The Phase Wheel: the correlation, and per band [phase, level,
+    /// pitch, coherence] one after another.
+    struct PhaseInfo {
+        correlation: f32,
+        bins: Vec<f32>,
     }
 
     /// The system driver's devices, for Preferences.
@@ -894,6 +926,14 @@ mod ffi {
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
 
+        // --- Analysis panels ---
+        /// `size` / 2 bins in dB, then the rate.
+        fn spectrum_now(&self, size: u32) -> Vec<f32>;
+        fn phase_now(&self, n: u32, a: u8, b: u8) -> PhaseInfo;
+        fn loudness_now(&mut self) -> LoudnessInfo;
+        fn loudness_reset(&mut self);
+        fn level_stats(&self) -> LevelStats;
+
         // --- Preferences: devices, autosave and backups ---
         fn audio_devices(output: &str) -> DeviceListing;
         fn device_setup(&self) -> DeviceSetup;
@@ -1093,6 +1133,7 @@ pub struct Editor {
     /// The devices Preferences asked for (defaults: the system's).
     device_choice: af2_engine::DeviceChoice,
     autosave: prefs::Autosave,
+    analysis: analysis::Analysis,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -1118,6 +1159,7 @@ fn new_editor() -> Box<Editor> {
         separation: stems::Separation::default(),
         device_choice: af2_engine::DeviceChoice::default(),
         autosave: prefs::Autosave::default(),
+        analysis: analysis::Analysis::default(),
     })
 }
 
@@ -1653,6 +1695,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         separation: stems::Separation::default(),
         device_choice: af2_engine::DeviceChoice::default(),
         autosave: prefs::Autosave::default(),
+        analysis: analysis::Analysis::default(),
     }
 }
 

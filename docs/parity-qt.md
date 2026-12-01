@@ -51,15 +51,9 @@ built, for example). Checked 2026-12-01 at commit `c11cbcf`.
 Roughly by how much they'd matter to a user.
 
 ### Analysis and metering
-- ⬜ **Loudness meter** panel (live momentary, short-term, integrated, LRA,
-  true peak), upstream `loudness_meter.rs`
-- ⬜ **Level Statistics** (integrated loudness, true peak, sample peak, RMS,
-  DC offset for a file or selection)
-- ⬜ **Phase Wheel** with correlation (`phasewheel.rs`)
-- ⬜ **Spectrum at the playhead** (analyzer panel)
-- ⬜ **Range** panel (selection and view start / end / length, editable)
-- 🟡 Level meters: status-bar and mixer meters with hold ✅; upstream's
-  Levels panel ⬜
+- ✅ Loudness, Level Statistics, Phase Wheel, Spectrum, Range and Levels
+  panels (View menu). While stopped in the Multitrack the live panels are
+  blank (upstream mixes the session in the background for them).
 
 ### Repair and spoken word
 - ⬜ **Diagnostics** (repair scanner: pauses, clicks, clipping, sound;
