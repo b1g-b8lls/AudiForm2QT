@@ -115,7 +115,7 @@ impl Theme {
             0.12,
         ));
         let lite = Theme::studio_lite();
-        let t = Theme {
+        Theme {
             name: crate::theme::SYSTEM_NAME.into(),
             author: crate::theme::SYSTEM_AUTHOR.into(),
             dark,
@@ -155,8 +155,7 @@ impl Theme {
             icon: String::new(),
             jingle: "system".into(),
             ..lite
-        };
-        t
+        }
     }
 
     /// Flat charcoal panels, a green waveform and blue highlights, like
