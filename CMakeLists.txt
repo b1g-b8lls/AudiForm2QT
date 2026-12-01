@@ -43,24 +43,38 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # --- Qt frontend ---------------------------------------------------------
-qt_add_executable(audiform2qt
-    src/main.cpp
+# Everything but main() is a library, so the GUI tests drive the same code.
+qt_add_library(af2qt_ui STATIC
     src/MainWindow.cpp src/MainWindow.h
     src/Session.cpp src/Session.h
     src/TimeFormat.h
+    src/dialogs/GenerateDialog.cpp src/dialogs/GenerateDialog.h
+    src/views/SpectralTools.h
+    src/views/SpectralView.cpp src/views/SpectralView.h
+    src/views/TimeLaneView.cpp src/views/TimeLaneView.h
+    src/views/TimeRuler.cpp src/views/TimeRuler.h
+    src/views/TimeView.cpp src/views/TimeView.h
+    src/views/WaveformEditor.cpp src/views/WaveformEditor.h
     src/views/WaveformView.cpp src/views/WaveformView.h
+    src/views/WheelInput.h
     src/widgets/LevelMeter.cpp src/widgets/LevelMeter.h
     src/widgets/FileInfoPanel.cpp src/widgets/FileInfoPanel.h
+    src/widgets/HistoryPanel.cpp src/widgets/HistoryPanel.h
+    src/widgets/FilesPanel.cpp src/widgets/FilesPanel.h
+    src/widgets/MarkersPanel.cpp src/widgets/MarkersPanel.h
 )
-target_include_directories(audiform2qt PRIVATE src)
-target_link_libraries(audiform2qt PRIVATE Qt6::Widgets af2_bridge_cxx)
-target_compile_definitions(audiform2qt PRIVATE
+target_include_directories(af2qt_ui PUBLIC src)
+target_link_libraries(af2qt_ui PUBLIC Qt6::Widgets af2_bridge_cxx)
+target_compile_definitions(af2qt_ui PUBLIC
     AF2QT_VERSION="${PROJECT_VERSION}"
     QT_NO_KEYWORDS
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(audiform2qt PRIVATE -Wall -Wextra)
+    target_compile_options(af2qt_ui PRIVATE -Wall -Wextra)
 endif()
+
+qt_add_executable(audiform2qt src/main.cpp)
+target_link_libraries(audiform2qt PRIVATE af2qt_ui)
 
 set_target_properties(audiform2qt PROPERTIES
     WIN32_EXECUTABLE ON
@@ -68,3 +82,15 @@ set_target_properties(audiform2qt PROPERTIES
 )
 
 install(TARGETS audiform2qt BUNDLE DESTINATION . RUNTIME DESTINATION bin)
+
+# --- Tests ---------------------------------------------------------------
+option(AF2QT_BUILD_TESTS "Build the GUI tests" ON)
+if(AF2QT_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(af2qt_gui_tests tests/gui_tests.cpp)
+    target_link_libraries(af2qt_gui_tests PRIVATE af2qt_ui Qt6::Test)
+    add_test(NAME gui_tests COMMAND af2qt_gui_tests)
+    # No display or audio device needed.
+    set_tests_properties(gui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

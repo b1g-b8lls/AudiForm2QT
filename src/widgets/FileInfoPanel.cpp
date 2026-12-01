@@ -28,6 +28,8 @@ FileInfoPanel::FileInfoPanel(Session *session, QWidget *parent)
     form->addRow(tr("Notes:"), m_notice);
 
     connect(session, &Session::loaded, this, &FileInfoPanel::refresh);
+    connect(session, &Session::currentChanged, this, &FileInfoPanel::refresh);
+    connect(session, &Session::audioChanged, this, &FileInfoPanel::refresh);
     refresh();
 }
 

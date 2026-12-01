@@ -2,55 +2,189 @@
 // Copyright (c) The AudiForm2QT contributors.
 #pragma once
 
+#include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <vector>
 
 #include "rust/cxx.h" // before the bridge header: it inlines only part of cxx.h
 #include "af2_bridge_cxx/lib.h"
 
-// The open file and its playback: owns the Rust player and turns its
-// polled state (position, meters, device health) into Qt signals.
-// UI thread only.
+// One marker of the file in front.
+struct Marker {
+    QString name;
+    double time = 0;
+    double length = 0; // 0 for a point
+    int kind = 0;      // index into Session::markerKindNames(); past it: kept as is
+};
+
+// The spectral selection's outline: seconds, and the internal frequency
+// axis (Session::hzToU).
+struct SpecBounds {
+    bool valid = false;
+    double t0 = 0, t1 = 0, u0 = 0, u1 = 0;
+};
+
+// The open files, their edits and playback. Owns the Rust editor and
+// turns its state, and what it polls (position, meters, device health,
+// background jobs), into Qt signals. UI thread only.
+//
+// Several files can be open; every per-file call works on the one in
+// front, and switching emits currentChanged() followed by every change
+// signal, so views can simply redraw.
 class Session : public QObject {
     Q_OBJECT
 public:
     explicit Session(QObject *parent = nullptr);
 
-    // Decodes `path` and makes it the file to play. On failure the
-    // previous file stays loaded and `error` says why.
+    // --- Open documents ---
+    // Decodes `path` and brings it to the front (a file open already just
+    // comes forward). On failure nothing changes and `error` says why.
     bool load(const QString &path, QString *error);
+    void newDocument(int rate, int channels);
+    int documentCount() const;
+    int currentIndex() const; // -1: nothing open
+    void setCurrentIndex(int index);
+    void closeDocument(int index);
+    QString documentName(int index) const;
+    QString documentPath(int index) const;
+    bool isDocumentDirty(int index) const;
+    qint64 documentId(int index) const;
+    qint64 currentId() const { return documentId(currentIndex()); }
 
+    // --- The document in front ---
+    // `bits`: 16, 24 or 32 (float); ignored for MP3.
+    bool saveAs(const QString &path, int bits, QString *error);
     bool isLoaded() const;
-    QString path() const { return m_path; }
+    QString name() const;
+    QString path() const;
     QString notice() const { return m_notice; }
+    bool isDirty() const;
+    quint64 version() const;
     double duration() const;
     int channels() const;
     quint64 frames() const;
     int rate() const;
 
-    // (min, max) pairs for `columns` columns of one channel over frames
-    // [start, end).
-    std::vector<float> overview(int channel, quint64 start, quint64 end, int columns) const;
+    // Drawing data: see af2_bridge's overview() and samples().
+    std::vector<float> overview(int channel, double startFrame, double perColumn, int columns) const;
+    std::vector<float> samples(int channel, quint64 start, int count) const;
+    // A snapshot of the audio for rendering on another thread.
+    rust::Box<af2::SpectrumJob> spectrumJob() const { return m_editor->spectrum_job(); }
 
+    // --- Cursor and selection (seconds) ---
+    double cursor() const;
+    bool hasSelection() const;
+    double selectionStart() const;
+    double selectionEnd() const;
+
+    // --- History ---
+    bool canUndo() const;
+    bool canRedo() const;
+    QString undoLabel() const;
+    QString redoLabel() const;
+    QStringList undoLabels() const; // oldest first
+    QStringList redoLabels() const; // next first
+    bool hasClipboard() const;
+
+    // --- Channels switched on (heard and edited) ---
+    bool isChannelOn(int k) const;
+    QString channelName(int k) const;     // "L", "R", "C"...
+    QString channelLongName(int k) const; // "Left", "Right"...
+
+    // --- Markers ---
+    QList<Marker> markers() const;
+    static QStringList markerKindNames();
+    int newMarkerKind() const { return m_newMarkerKind; }
+    void setNewMarkerKind(int kind) { m_newMarkerKind = kind; }
+
+    // --- Spectral selection ---
+    static double hzToU(double hz);
+    static double uToHz(double u);
+    bool hasSpecSelection() const;
+    quint64 specVersion() const;
+    SpecBounds specBounds() const;
+    // A spectral edit is running.
+    bool isSpecBusy() const { return m_editor->spec_progress() >= 0.0f; }
+    // Drawing calls straight through (the view keeps the gesture).
+    af2::Editor &editor() { return *m_editor; }
+    const af2::Editor &editor() const { return *m_editor; }
+
+    // --- Device and transport ---
     bool hasDevice() const;
     QString deviceDescription() const;
-
     bool isPlaying() const;
     double position() const;
-    // Where playback starts, in seconds.
-    double cursor() const { return m_cursor; }
+    bool isLooping() const { return m_loop; }
 
 public Q_SLOTS:
     void setCursor(double seconds);
+    void setSelection(double a, double b);
+    void clearSelection();
+    void selectAll();
+
+    void copy();
+    void cut();
+    void paste();
+    void deleteSelection();
+    void crop();
+    void silence();
+    void insertSilence(double seconds);
+    void undo();
+    void redo();
+    // Jumps through the history: negative undoes, positive redoes.
+    void stepHistory(int steps);
+
+    void toggleChannel(int k);
+    void soloChannel(int k);
+
+    // Markers: each one undo step.
+    void addMarker(double seconds);
+    void addMarkerAtPlayhead();
+    void updateMarker(int index, const Marker &m);
+    void removeMarker(int index);
+    // A marker picked: a range selects its span, a point clears the
+    // selection and puts the cursor there.
+    void goToMarker(int index);
+
+    // The spectral selection changed through editor(): tell the views.
+    void specSelectionEdited();
+    void clearSpecSelection();
+    void setHarmonics(quint64 set);
+    quint64 harmonics() const { return m_harmonics; }
+    void setSpectralFft(int fft);
+    // 0 Reduce 12 dB, 1 Reduce 24 dB, 2 Remove, 3 Repair.
+    void runSpectral(int action, const QString &label, bool clearAfter = false);
+    // Plays the spectral selection's stretch of time, its sounds alone.
+    void playSelectedArea();
+
+    // Generate: `place` 0 Replace, 1 Insert, 2 Overlap; `keep` the
+    // channels written (missing: on).
+    void generateNoise(const af2::NoiseParams &p, double secs, int place, const QList<bool> &keep);
+    void generateTones(const af2::ToneParams &p, double secs, int place, const QList<bool> &keep);
+    void previewNoise(const af2::NoiseParams &p, double secs);
+    void previewTones(const af2::ToneParams &p, double secs);
+
     void play();
     void stop();
     void togglePlay();
+    void setLooping(bool on);
 
 Q_SIGNALS:
-    void loaded();
+    void documentsChanged(); // opened, closed, renamed, dirty flag
+    void currentChanged();   // another file came to the front (or none)
+    void loaded();           // a file was opened, or saved under a new name
+    void audioChanged();     // the samples changed (an edit, undo, redo)
     void cursorChanged(double seconds);
+    void selectionChanged();
+    void historyChanged(); // undo/redo state, dirty flag, clipboard
+    void markersChanged();
+    void revealRequested(double seconds); // show this time (a marker gone to)
+    void channelsChanged();
+    void specSelectionChanged();
+    void specProgress(float progress); // 0..1; negative: none running
     void playingChanged(bool playing);
     void positionChanged(double seconds);
     void levels(float left, float right);
@@ -59,12 +193,20 @@ Q_SIGNALS:
 
 private:
     void tick();
+    // After an edit attempt: the signals for whatever changed.
+    void afterEdit(bool changed, const QString &nothingDone = {});
+    // Everything about the file in front changed (a switch).
+    void emitAll();
+    void playingStopped();
+    static rust::Vec<uint8_t> keepVec(const QList<bool> &keep);
 
-    rust::Box<af2::Player> m_player;
+    rust::Box<af2::Editor> m_editor;
     QTimer m_timer;
-    QString m_path;
     QString m_notice;
-    double m_cursor = 0.0;
+    bool m_loop = false;
     bool m_wasPlaying = false;
+    bool m_wasBusy = false;
     int m_retryTicks = -1; // counting down to the next device reopen
+    int m_newMarkerKind = 0;
+    quint64 m_harmonics = 1u << 1; // just the shape drawn
 };

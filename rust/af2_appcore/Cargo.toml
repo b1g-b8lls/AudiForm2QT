@@ -1,0 +1,12 @@
+[package]
+name = "af2_appcore"
+description = "UI-free editor model for AudiForm2QT (documents, edits, undo)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+af2-core = { path = "../../upstream/crates/af2-core" }
+af2-dsp = { path = "../../upstream/crates/af2-dsp" }
+af2-io = { path = "../../upstream/crates/af2-io" }

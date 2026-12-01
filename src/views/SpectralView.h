@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+#pragma once
+
+#include <QImage>
+#include <QPointer>
+#include <vector>
+
+#include "views/SpectralTools.h"
+#include "views/TimeLaneView.h"
+
+class QFrame;
+class QToolButton;
+
+// Every channel's spectrogram, stacked, over the shown time. Pictures are
+// rendered on a worker thread from a snapshot of the audio; until a new
+// one arrives the last one is drawn stretched to where its time now
+// falls, so zooming and scrolling never wait. Right-click for the
+// frequency scale and analysis size.
+//
+// With a spectral tool chosen (upstream's spectral_select.rs): Box, Lasso
+// and Brush Select draw shapes in time x frequency (Shift adds to the
+// selection), Spot Repair paints and repairs on release, and dragging an
+// edge or corner of the selection's outline stretches it. A selection
+// drawn in one channel's band shows in every band; a small bar over it
+// offers Play and the edits.
+class SpectralView : public TimeLaneView {
+    Q_OBJECT
+public:
+    SpectralView(Session *session, TimeView *view, SpectralTools *tools, QWidget *parent = nullptr);
+    QSize sizeHint() const override { return {800, 220}; }
+
+    int logStep() const { return m_logStep; }
+    void setLogStep(int step);
+    int fftSize() const { return m_fft; }
+    void setFftSize(int size);
+    // A render is running (for tests).
+    bool isRendering() const { return m_busy; }
+    // The last picture and the state it shows (for tests).
+    const QImage &image() const { return m_image; }
+    // The selection's action bar (for tests).
+    QFrame *actionBar() const { return m_bar; }
+
+    // Screen <-> selection space, for band `k` (tests use them too).
+    QPointF toScreen(int band, double t, double u) const;
+    double uAt(int band, double y) const;
+
+Q_SIGNALS:
+    void rendered();
+
+protected:
+    void drawContent(QPainter &p, qreal dpr) override;
+    void paintOverlay(QPainter &p) override;
+    int laneCount() const override;
+    QColor cursorColor() const override { return QColor(255, 255, 255, 200); }
+    QColor dimColor() const override { return QColor(0, 0, 0, 175); }
+    void contextMenuEvent(QContextMenuEvent *) override;
+    void mousePressEvent(QMouseEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void mouseReleaseEvent(QMouseEvent *) override;
+    void leaveEvent(QEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
+
+private:
+    struct Key {
+        qint64 doc = -1; // versions count per file: two files can share one
+        quint64 version = 0;
+        double start = 0, length = 0;
+        int cols = 0, rows = 0, fft = 0, logStep = 0;
+        bool operator==(const Key &) const = default;
+    };
+    Key currentKey(qreal dpr) const;
+    void request(const Key &key);
+    void finished(const Key &key, const QImage &image);
+    void drawScale(QPainter &p, double top, double h);
+
+    // --- The spectral selection ---
+    struct Edges {
+        bool l = false, r = false, t = false, b = false;
+        bool any() const { return l || r || t || b; }
+    };
+    double bandHeight() const;
+    double nyquist() const;
+    bool stretchable() const;
+    // The outline's edges under `pos`, if any.
+    Edges edgeAt(const QPointF &pos) const;
+    Qt::CursorShape edgeCursor(Edges e) const;
+    void updateSelectionPicture();
+    void placeBar();
+    void runAction(int action, const QString &label);
+
+    int m_logStep;
+    int m_fft;
+    QImage m_image;
+    Key m_imageKey;
+    bool m_busy = false;
+
+    SpectralTools *m_tools;
+    enum class Gesture { None, Pending, Drawing, Stretching };
+    Gesture m_gesture = Gesture::None;
+    int m_band = 0;           // the band the gesture started in
+    QPointF m_pressPos;
+    QPointF m_lastPos;        // last point added to a lasso or stroke
+    bool m_shift = false;
+    QPointF m_hover{-1, -1};  // for the brush outline
+
+    // The selection drawn for one band, and what it was drawn for.
+    QImage m_selImage;
+    std::vector<QLineF> m_selLines; // 0..1 across and down
+    struct SelKey {
+        quint64 version = 0;
+        double start = 0, length = 0;
+        int cols = 0, rows = 0, logStep = 0;
+        bool operator==(const SelKey &) const = default;
+    } m_selKey;
+
+    QFrame *m_bar = nullptr;
+    QList<QToolButton *> m_barEdits;
+};

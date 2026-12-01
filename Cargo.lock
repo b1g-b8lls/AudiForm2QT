@@ -79,12 +79,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "af2_appcore"
+version = "0.1.0"
+dependencies = [
+ "af2-core",
+ "af2-dsp",
+ "af2-io",
+]
+
+[[package]]
 name = "af2_bridge"
 version = "0.1.0"
 dependencies = [
  "af2-core",
+ "af2-dsp",
  "af2-engine",
  "af2-io",
+ "af2_appcore",
  "cxx",
 ]
 

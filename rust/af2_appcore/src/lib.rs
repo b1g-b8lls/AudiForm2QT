@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+// Adapted from AudiForm 2's app/src/state.rs (Doc and the Waveform
+// editor's edits), © The Audiform2 contributors, GPL-3.0-or-later.
+
+//! The editor's model, with no UI in it: what upstream keeps inside its
+//! egui app crate, separated so the Qt frontend (through the bridge) and
+//! the tests share one implementation.
+
+pub mod channels;
+mod doc;
+pub mod spec_sel;
+pub mod spectral;
+
+pub use channels::ChannelSet;
+pub use doc::{Doc, Place, Snapshot};

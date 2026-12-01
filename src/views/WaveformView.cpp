@@ -2,157 +2,121 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/WaveformView.h"
 
-#include <QEvent>
-#include <QMouseEvent>
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
 
 #include "Session.h"
+#include "views/TimeView.h"
 
 namespace {
-constexpr int kLabelWidth = 22;
+// Zoom stops at this many pixels per sample (upstream's limit).
+constexpr double kMaxPxPerSample = 32.0;
+// Samples get a dot from this many pixels per sample.
+constexpr double kDotsFrom = 6.0;
+constexpr float kMinAmp = 0.25f, kMaxAmp = 16.0f;
 } // namespace
 
-WaveformView::WaveformView(Session *session, QWidget *parent)
-    : QWidget(parent), m_session(session) {
-    setAttribute(Qt::WA_OpaquePaintEvent);
-    setMinimumHeight(120);
-    setFocusPolicy(Qt::ClickFocus);
-
-    connect(session, &Session::loaded, this, &WaveformView::invalidate);
-    connect(session, &Session::cursorChanged, this, qOverload<>(&QWidget::update));
-    connect(session, &Session::positionChanged, this, [this](double t) {
-        m_playhead = t;
-        update();
-    });
-    connect(session, &Session::playingChanged, this, [this](bool playing) {
-        if (!playing) {
-            m_playhead = -1.0;
-            update();
-        }
-    });
+WaveformView::WaveformView(Session *session, TimeView *view, QWidget *parent)
+    : TimeLaneView(session, view, parent) {
+    setMinimumHeight(80);
+    connect(session, &Session::audioChanged, this, &WaveformView::updateMinLength);
 }
 
-void WaveformView::invalidate() {
-    m_dirty = true;
-    update();
+QString WaveformView::placeholderText() const { return tr("Open or drop an audio file"); }
+
+void WaveformView::updateMinLength() {
+    if (m_session->rate() > 0)
+        m_view->setMinLength((width() - kLabelWidth) / (kMaxPxPerSample * m_session->rate()));
 }
 
-void WaveformView::resizeEvent(QResizeEvent *) { m_dirty = true; }
-
-void WaveformView::changeEvent(QEvent *e) {
-    if (e->type() == QEvent::PaletteChange || e->type() == QEvent::StyleChange)
-        m_dirty = true;
-    QWidget::changeEvent(e);
+void WaveformView::resizeEvent(QResizeEvent *e) {
+    TimeLaneView::resizeEvent(e);
+    updateMinLength();
 }
 
-QString WaveformView::channelName(int index, int count) const {
-    if (count == 1)
-        return QStringLiteral("M");
-    if (count == 2)
-        return index == 0 ? QStringLiteral("L") : QStringLiteral("R");
-    // 5.1 / 7.1 in WAV order; anything else numbered.
-    static const char *surround[] = {"L", "R", "C", "LFE", "Ls", "Rs", "Lb", "Rb"};
-    if ((count == 6 || count == 8) && index < count)
-        return QString::fromLatin1(surround[index]);
-    return QString::number(index + 1);
-}
-
-void WaveformView::rebuild() {
-    m_dirty = false;
-    const qreal dpr = devicePixelRatioF();
-    m_trace = QPixmap((size() * dpr).expandedTo({1, 1}));
-    m_trace.setDevicePixelRatio(dpr);
-
-    const QPalette &pal = palette();
-    m_trace.fill(pal.color(QPalette::Base));
-    QPainter p(&m_trace);
-
-    const int channels = m_session->isLoaded() ? m_session->channels() : 0;
-    if (channels == 0) {
-        p.setPen(pal.color(QPalette::PlaceholderText));
-        p.drawText(rect(), Qt::AlignCenter, tr("Open or drop an audio file"));
-        return;
+void WaveformView::zoomAmp(double notches) {
+    const float a = std::clamp(m_amp * static_cast<float>(std::pow(std::sqrt(2.0), notches)), kMinAmp, kMaxAmp);
+    if (a != m_amp) {
+        m_amp = a;
+        invalidate();
     }
+}
 
-    const QRectF area(kLabelWidth, 0, width() - kLabelWidth, height());
-    const int columns = std::max(1, static_cast<int>(std::lround(area.width() * dpr)));
-    const double laneH = area.height() / channels;
-    const QColor wave = pal.color(QPalette::Highlight);
-    const QColor grid = pal.color(QPalette::Mid);
+void WaveformView::resetAmp() {
+    m_amp = 1.0f;
+    invalidate();
+}
 
+void WaveformView::drawContent(QPainter &p, qreal dpr) {
+    const QPalette &pal = palette();
+    const int channels = m_session->channels();
+    const double laneH = laneHeight();
+    const int columns = std::max(1, static_cast<int>(std::lround((width() - kLabelWidth) * dpr)));
     for (int ch = 0; ch < channels; ++ch) {
-        const double top = ch * laneH;
-        const double mid = top + laneH / 2.0;
-        const double half = laneH / 2.0 - 2.0;
-
+        const QRectF lane(kLabelWidth, ch * laneH, width() - kLabelWidth, laneH);
         if (ch > 0) {
-            p.setPen(grid);
-            p.drawLine(QPointF(0, top), QPointF(width(), top));
+            p.setPen(pal.color(QPalette::Mid));
+            p.drawLine(QPointF(0, lane.top()), QPointF(width(), lane.top()));
         }
-        p.setPen(pal.color(QPalette::Text));
-        p.drawText(QRectF(0, top, kLabelWidth, laneH), Qt::AlignCenter, channelName(ch, channels));
+        p.setPen(pal.color(QPalette::WindowText));
+        p.drawText(QRectF(0, lane.top(), kLabelWidth, laneH), Qt::AlignCenter, channelName(ch));
+        drawChannel(p, ch, lane, columns, dpr);
+    }
+    if (m_amp != 1.0f) {
+        p.setPen(pal.color(QPalette::PlaceholderText));
+        p.drawText(rect().adjusted(0, 2, -6, 0), Qt::AlignTop | Qt::AlignRight, tr("×%1").arg(m_amp, 0, 'g', 3));
+    }
+}
 
-        p.setPen(QPen(grid, 0, Qt::DotLine));
-        p.drawLine(QPointF(area.left(), mid), QPointF(area.right(), mid));
+void WaveformView::drawChannel(QPainter &p, int ch, const QRectF &lane, int columns, qreal dpr) {
+    const QPalette &pal = palette();
+    const double mid = lane.center().y();
+    const double half = lane.height() / 2.0 - 2.0;
+    const double rate = m_session->rate();
+    auto yOf = [&](float s) { return mid - std::clamp(s * m_amp, -1.0f, 1.0f) * half; };
 
-        const std::vector<float> mm = m_session->overview(ch, 0, m_session->frames(), columns);
+    p.save();
+    p.setClipRect(lane);
+    p.setPen(QPen(pal.color(QPalette::Mid), 0, Qt::DotLine));
+    p.drawLine(QPointF(lane.left(), mid), QPointF(lane.right(), mid));
+
+    const QColor wave = pal.color(QPalette::Highlight);
+    const double startFrame = m_view->start() * rate;
+    const double perColumn = m_view->length() * rate / columns;
+
+    if (perColumn >= 1.0) {
+        // Zoomed out: a min/max bar per device pixel.
+        const std::vector<float> mm = m_session->overview(ch, startFrame, perColumn, columns);
         p.setPen(QPen(wave, 0)); // cosmetic: one device pixel wide
         for (int c = 0; c * 2 + 1 < static_cast<int>(mm.size()); ++c) {
-            const double x = area.left() + c / dpr;
-            const double lo = std::clamp(mm[c * 2], -1.0f, 1.0f);
-            const double hi = std::clamp(mm[c * 2 + 1], -1.0f, 1.0f);
+            if (std::isnan(mm[c * 2]))
+                continue;
+            const double x = lane.left() + c / dpr;
+            const double y1 = yOf(mm[c * 2 + 1]);
             // At least one device pixel tall, so silence still shows a line.
-            const double y1 = mid - hi * half;
-            const double y2 = std::max(mid - lo * half, y1 + 1.0 / dpr);
+            const double y2 = std::max(yOf(mm[c * 2]), y1 + 1.0 / dpr);
             p.drawLine(QPointF(x, y1), QPointF(x, y2));
         }
+    } else {
+        // Zoomed in: the samples joined up, with dots once they spread out.
+        const quint64 first = static_cast<quint64>(std::max(0.0, std::floor(startFrame)));
+        const int count = static_cast<int>(std::ceil(m_view->length() * rate)) + 2;
+        const std::vector<float> s = m_session->samples(ch, first, count);
+        QPolygonF line;
+        line.reserve(static_cast<qsizetype>(s.size()));
+        for (size_t i = 0; i < s.size(); ++i)
+            line << QPointF(timeToX((first + i) / rate), yOf(s[i]));
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(wave, 1.25));
+        p.drawPolyline(line);
+        const double pxPerSample = lane.width() / (m_view->length() * rate);
+        if (pxPerSample >= kDotsFrom) {
+            p.setBrush(wave);
+            p.setPen(Qt::NoPen);
+            for (const QPointF &pt : line)
+                p.drawEllipse(pt, 2.25, 2.25);
+        }
     }
-}
-
-double WaveformView::xToTime(double x) const {
-    const double w = width() - kLabelWidth;
-    if (w <= 0)
-        return 0;
-    return std::clamp((x - kLabelWidth) / w, 0.0, 1.0) * m_session->duration();
-}
-
-double WaveformView::timeToX(double t) const {
-    const double d = m_session->duration();
-    if (d <= 0)
-        return kLabelWidth;
-    return kLabelWidth + (t / d) * (width() - kLabelWidth);
-}
-
-void WaveformView::paintEvent(QPaintEvent *) {
-    if (m_dirty)
-        rebuild();
-    QPainter p(this);
-    p.drawPixmap(0, 0, m_trace);
-    if (!m_session->isLoaded())
-        return;
-
-    const QPalette &pal = palette();
-    const double cx = timeToX(m_session->cursor());
-    p.setPen(QPen(pal.color(QPalette::Text), 0, Qt::DashLine));
-    p.drawLine(QPointF(cx, 0), QPointF(cx, height()));
-
-    if (m_playhead >= 0) {
-        const double px = timeToX(m_playhead);
-        p.setPen(QPen(pal.color(QPalette::Accent), 2));
-        p.drawLine(QPointF(px, 0), QPointF(px, height()));
-    }
-}
-
-void WaveformView::mousePressEvent(QMouseEvent *e) {
-    if (e->button() == Qt::LeftButton && m_session->isLoaded())
-        m_session->setCursor(xToTime(e->position().x()));
-}
-
-void WaveformView::mouseMoveEvent(QMouseEvent *e) {
-    // Scrubbing the cursor while stopped; while playing a drag would
-    // restart playback on every move, so it waits for the press.
-    if ((e->buttons() & Qt::LeftButton) && m_session->isLoaded() && !m_session->isPlaying())
-        m_session->setCursor(xToTime(e->position().x()));
+    p.restore();
 }

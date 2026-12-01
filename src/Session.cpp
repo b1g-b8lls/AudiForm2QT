@@ -2,100 +2,495 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "Session.h"
 
+#include <QFileInfo>
 #include <QtGlobal>
 #include <algorithm>
 
 namespace {
-constexpr int kTickMs = 16;        // ~60 Hz: playhead, meters, device health
+constexpr int kTickMs = 16; // ~60 Hz: playhead, meters, device health
 constexpr int kRetryTicks = 3000 / kTickMs;
 
 QString toQString(const rust::String &s) {
     return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size()));
 }
+
+rust::String toRust(const QString &s) {
+    const QByteArray utf8 = s.toUtf8();
+    return rust::String(utf8.constData(), static_cast<size_t>(utf8.size()));
+}
+
+QStringList toQStringList(const rust::Vec<rust::String> &v) {
+    QStringList out;
+    out.reserve(static_cast<qsizetype>(v.size()));
+    for (const rust::String &s : v)
+        out << toQString(s);
+    return out;
+}
 } // namespace
 
 Session::Session(QObject *parent)
-    : QObject(parent), m_player(af2::new_player()) {
+    : QObject(parent), m_editor(af2::new_editor()) {
     connect(&m_timer, &QTimer::timeout, this, &Session::tick);
     m_timer.setTimerType(Qt::PreciseTimer);
     m_timer.start(kTickMs);
-    if (!m_player->has_engine())
+    if (!m_editor->has_engine())
         m_retryTicks = kRetryTicks;
 }
 
+// --- Open documents ------------------------------------------------------------
+
+void Session::emitAll() {
+    playingStopped();
+    Q_EMIT currentChanged();
+    Q_EMIT documentsChanged();
+    Q_EMIT audioChanged();
+    Q_EMIT cursorChanged(cursor());
+    Q_EMIT selectionChanged();
+    Q_EMIT historyChanged();
+    Q_EMIT markersChanged();
+    Q_EMIT channelsChanged();
+    Q_EMIT specSelectionChanged();
+}
+
 bool Session::load(const QString &path, QString *error) {
+    bool already = false;
     try {
         const QByteArray utf8 = path.toUtf8();
-        af2::FileSummary s = m_player->load(rust::Str(utf8.constData(), utf8.size()));
-        m_path = path;
+        af2::FileSummary s = m_editor->load(rust::Str(utf8.constData(), utf8.size()));
         m_notice = toQString(s.notice);
+        already = s.already_open;
     } catch (const rust::Error &e) {
         if (error)
             *error = QString::fromUtf8(e.what());
         return false;
     }
-    m_wasPlaying = false;
-    Q_EMIT playingChanged(false);
-    m_cursor = 0.0;
-    Q_EMIT loaded();
-    Q_EMIT cursorChanged(m_cursor);
+    emitAll();
+    if (!already)
+        Q_EMIT loaded();
     if (!m_notice.isEmpty())
         Q_EMIT message(m_notice);
     return true;
 }
 
-bool Session::isLoaded() const { return m_player->is_loaded(); }
-double Session::duration() const { return m_player->duration(); }
-int Session::channels() const { return static_cast<int>(m_player->channels()); }
-quint64 Session::frames() const { return m_player->frames(); }
-int Session::rate() const { return static_cast<int>(m_player->rate()); }
+void Session::newDocument(int rate, int channels) {
+    m_editor->new_document(static_cast<uint32_t>(rate), static_cast<uint32_t>(channels));
+    m_notice.clear();
+    emitAll();
+    Q_EMIT loaded();
+}
 
-std::vector<float> Session::overview(int channel, quint64 start, quint64 end, int columns) const {
+int Session::documentCount() const { return static_cast<int>(m_editor->doc_count()); }
+int Session::currentIndex() const { return m_editor->current_doc(); }
+
+void Session::setCurrentIndex(int index) {
+    if (index == currentIndex() || index < 0)
+        return;
+    if (m_editor->set_current_doc(static_cast<uint32_t>(index)))
+        emitAll();
+}
+
+void Session::closeDocument(int index) {
+    if (index < 0)
+        return;
+    const bool front = index == currentIndex();
+    if (!m_editor->close_doc(static_cast<uint32_t>(index)))
+        return;
+    if (front)
+        emitAll();
+    else
+        Q_EMIT documentsChanged();
+}
+
+QString Session::documentName(int index) const {
+    return index < 0 ? QString() : toQString(m_editor->doc_name(static_cast<uint32_t>(index)));
+}
+
+QString Session::documentPath(int index) const {
+    return index < 0 ? QString() : toQString(m_editor->doc_path(static_cast<uint32_t>(index)));
+}
+
+bool Session::isDocumentDirty(int index) const {
+    return index >= 0 && m_editor->doc_dirty(static_cast<uint32_t>(index));
+}
+
+qint64 Session::documentId(int index) const {
+    return index < 0 ? -1 : m_editor->doc_id(static_cast<uint32_t>(index));
+}
+
+// --- The document in front -------------------------------------------------------
+
+bool Session::saveAs(const QString &path, int bits, QString *error) {
+    try {
+        const QByteArray utf8 = path.toUtf8();
+        af2::SaveReport r = m_editor->save_as(rust::Str(utf8.constData(), utf8.size()),
+                                              static_cast<uint32_t>(bits));
+        QString text = tr("Saved %1").arg(QFileInfo(path).fileName());
+        if (r.clipped > 0)
+            text += tr(" (%n sample(s) clipped)", nullptr, static_cast<int>(r.clipped));
+        Q_EMIT message(text);
+    } catch (const rust::Error &e) {
+        if (error)
+            *error = QString::fromUtf8(e.what());
+        return false;
+    }
+    Q_EMIT loaded(); // the path and name changed
+    Q_EMIT documentsChanged();
+    Q_EMIT historyChanged();
+    return true;
+}
+
+bool Session::isLoaded() const { return m_editor->is_loaded(); }
+QString Session::name() const { return toQString(m_editor->name()); }
+QString Session::path() const { return toQString(m_editor->path()); }
+bool Session::isDirty() const { return m_editor->is_dirty(); }
+quint64 Session::version() const { return m_editor->version(); }
+double Session::duration() const { return m_editor->duration(); }
+int Session::channels() const { return static_cast<int>(m_editor->channels()); }
+quint64 Session::frames() const { return m_editor->frames(); }
+int Session::rate() const { return static_cast<int>(m_editor->rate()); }
+
+std::vector<float> Session::overview(int channel, double startFrame, double perColumn, int columns) const {
     if (channel < 0 || columns <= 0)
         return {};
-    rust::Vec<float> v = m_player->overview(static_cast<uint32_t>(channel), start, end,
+    rust::Vec<float> v = m_editor->overview(static_cast<uint32_t>(channel), startFrame, perColumn,
                                             static_cast<uint32_t>(columns));
-    return std::vector<float>(v.begin(), v.end());
+    return {v.begin(), v.end()};
 }
 
-bool Session::hasDevice() const { return m_player->has_engine(); }
-
-QString Session::deviceDescription() const {
-    if (!m_player->has_engine())
-        return tr("No audio output: %1").arg(toQString(m_player->engine_error()));
-    return tr("%1 · %2 Hz").arg(toQString(m_player->device_name())).arg(m_player->device_rate());
+std::vector<float> Session::samples(int channel, quint64 start, int count) const {
+    if (channel < 0 || count <= 0)
+        return {};
+    rust::Vec<float> v = m_editor->samples(static_cast<uint32_t>(channel), start, static_cast<uint32_t>(count));
+    return {v.begin(), v.end()};
 }
 
-bool Session::isPlaying() const { return m_player->is_playing(); }
-double Session::position() const { return m_player->position(); }
+// --- Cursor and selection ----------------------------------------------------
+
+double Session::cursor() const { return m_editor->cursor(); }
+bool Session::hasSelection() const { return m_editor->has_selection(); }
+double Session::selectionStart() const { return m_editor->selection_start(); }
+double Session::selectionEnd() const { return m_editor->selection_end(); }
 
 void Session::setCursor(double seconds) {
-    seconds = std::clamp(seconds, 0.0, duration());
-    if (seconds == m_cursor)
+    const double before = cursor();
+    m_editor->set_cursor(seconds);
+    if (cursor() == before)
         return;
-    m_cursor = seconds;
-    Q_EMIT cursorChanged(m_cursor);
+    Q_EMIT cursorChanged(cursor());
     // Moving the cursor while playing restarts from there, as upstream does.
     if (isPlaying())
-        m_player->play(m_cursor);
+        play();
 }
+
+void Session::setSelection(double a, double b) {
+    m_editor->set_selection(a, b);
+    Q_EMIT selectionChanged();
+}
+
+void Session::clearSelection() {
+    if (!hasSelection())
+        return;
+    m_editor->clear_selection();
+    Q_EMIT selectionChanged();
+}
+
+void Session::selectAll() {
+    m_editor->select_all();
+    Q_EMIT selectionChanged();
+}
+
+// --- Edits ---------------------------------------------------------------------
+
+void Session::afterEdit(bool changed, const QString &nothingDone) {
+    if (!changed) {
+        if (!nothingDone.isEmpty())
+            Q_EMIT message(nothingDone);
+        return;
+    }
+    playingStopped(); // edits stop playback (the engine got new audio)
+    Q_EMIT audioChanged();
+    Q_EMIT cursorChanged(cursor());
+    Q_EMIT selectionChanged();
+    Q_EMIT historyChanged();
+    Q_EMIT markersChanged(); // they move with the audio, and undo with it
+    Q_EMIT channelsChanged(); // an undo past a channel change resets them
+    Q_EMIT documentsChanged(); // the dirty flag
+}
+
+void Session::copy() {
+    if (m_editor->copy())
+        Q_EMIT historyChanged(); // Paste becomes available
+    else
+        Q_EMIT message(tr("Select some audio to copy."));
+}
+
+void Session::cut() { afterEdit(m_editor->cut(), tr("Select some audio to cut.")); }
+void Session::paste() { afterEdit(m_editor->paste(), tr("Nothing to paste: copy some audio first.")); }
+void Session::deleteSelection() { afterEdit(m_editor->delete_selection(), tr("Select some audio to delete.")); }
+void Session::crop() { afterEdit(m_editor->crop(), tr("Select the audio to keep.")); }
+void Session::silence() { afterEdit(m_editor->silence(), tr("Select some audio to silence.")); }
+void Session::insertSilence(double seconds) { afterEdit(m_editor->insert_silence(seconds)); }
+void Session::undo() { afterEdit(m_editor->undo()); }
+void Session::redo() { afterEdit(m_editor->redo()); }
+
+void Session::stepHistory(int steps) {
+    bool changed = false;
+    for (; steps < 0 && m_editor->undo(); ++steps)
+        changed = true;
+    for (; steps > 0 && m_editor->redo(); --steps)
+        changed = true;
+    afterEdit(changed);
+}
+
+bool Session::canUndo() const { return m_editor->can_undo(); }
+bool Session::canRedo() const { return m_editor->can_redo(); }
+QString Session::undoLabel() const { return toQString(m_editor->undo_label()); }
+QString Session::redoLabel() const { return toQString(m_editor->redo_label()); }
+QStringList Session::undoLabels() const { return toQStringList(m_editor->history_labels()); }
+QStringList Session::redoLabels() const { return toQStringList(m_editor->redo_labels()); }
+bool Session::hasClipboard() const { return m_editor->has_clipboard(); }
+
+// --- Channels ---------------------------------------------------------------------
+
+bool Session::isChannelOn(int k) const { return k < 0 || m_editor->channel_on(static_cast<uint32_t>(k)); }
+QString Session::channelName(int k) const { return toQString(m_editor->channel_name(static_cast<uint32_t>(k))); }
+
+QString Session::channelLongName(int k) const {
+    return toQString(m_editor->channel_long_name(static_cast<uint32_t>(k)));
+}
+
+void Session::toggleChannel(int k) {
+    if (k < 0 || channels() < 2)
+        return;
+    m_editor->toggle_channel(static_cast<uint32_t>(k));
+    Q_EMIT channelsChanged();
+}
+
+void Session::soloChannel(int k) {
+    if (k < 0 || channels() < 2)
+        return;
+    m_editor->solo_channel(static_cast<uint32_t>(k));
+    Q_EMIT channelsChanged();
+}
+
+// --- Markers -----------------------------------------------------------------------
+
+QList<Marker> Session::markers() const {
+    QList<Marker> out;
+    for (const af2::MarkerInfo &m : m_editor->markers())
+        out.append({toQString(m.name), m.time, m.length, m.kind});
+    return out;
+}
+
+QStringList Session::markerKindNames() { return toQStringList(af2::marker_kind_names()); }
+
+void Session::addMarker(double seconds) {
+    if (!isLoaded())
+        return;
+    if (m_editor->add_marker(seconds, static_cast<uint8_t>(m_newMarkerKind))) {
+        Q_EMIT markersChanged();
+        Q_EMIT historyChanged();
+        Q_EMIT documentsChanged();
+    }
+}
+
+void Session::addMarkerAtPlayhead() { addMarker(isPlaying() ? position() : cursor()); }
+
+void Session::updateMarker(int index, const Marker &m) {
+    af2::MarkerInfo info{toRust(m.name), m.time, m.length, static_cast<uint8_t>(std::clamp(m.kind, 0, 255))};
+    if (index >= 0 && m_editor->update_marker(static_cast<uint32_t>(index), std::move(info))) {
+        Q_EMIT markersChanged();
+        Q_EMIT historyChanged();
+        Q_EMIT documentsChanged();
+    }
+}
+
+void Session::removeMarker(int index) {
+    if (index >= 0 && m_editor->remove_marker(static_cast<uint32_t>(index))) {
+        Q_EMIT markersChanged();
+        Q_EMIT historyChanged();
+        Q_EMIT documentsChanged();
+    }
+}
+
+void Session::goToMarker(int index) {
+    const QList<Marker> ms = markers();
+    if (index < 0 || index >= ms.size())
+        return;
+    const Marker &m = ms[index];
+    if (m.length > 1e-6) {
+        setSelection(m.time, m.time + m.length);
+    } else {
+        clearSelection();
+    }
+    setCursor(m.time);
+    Q_EMIT revealRequested(m.time);
+}
+
+// --- Spectral selection -----------------------------------------------------------
+
+double Session::hzToU(double hz) { return af2::hz_to_u(hz); }
+double Session::uToHz(double u) { return af2::u_to_hz(u); }
+bool Session::hasSpecSelection() const { return !m_editor->spec_is_empty(); }
+quint64 Session::specVersion() const { return m_editor->spec_version(); }
+
+SpecBounds Session::specBounds() const {
+    const af2::SpecBounds b = m_editor->spec_bounds();
+    return {b.valid, b.t0, b.t1, b.u0, b.u1};
+}
+
+void Session::specSelectionEdited() {
+    Q_EMIT specSelectionChanged();
+    Q_EMIT selectionChanged(); // drawing a shape clears the time selection
+}
+
+void Session::clearSpecSelection() {
+    if (!hasSpecSelection())
+        return;
+    m_editor->spec_clear();
+    Q_EMIT specSelectionChanged();
+}
+
+void Session::setHarmonics(quint64 set) {
+    constexpr quint64 kAll = ~quint64(1);
+    if ((set & kAll) == 0)
+        set = 1u << 1; // never none at all: the shape itself
+    m_harmonics = set;
+    if (hasSpecSelection()) {
+        m_editor->spec_set_harmonics(set);
+        Q_EMIT specSelectionChanged();
+    }
+}
+
+void Session::setSpectralFft(int fft) { m_editor->set_spectral_fft(static_cast<uint32_t>(std::max(0, fft))); }
+
+void Session::runSpectral(int action, const QString &label, bool clearAfter) {
+    const QByteArray utf8 = label.toUtf8();
+    const QString why = toQString(m_editor->spec_run(static_cast<uint8_t>(action),
+                                                     rust::Str(utf8.constData(), utf8.size()), clearAfter));
+    if (!why.isEmpty()) {
+        Q_EMIT message(why);
+        return;
+    }
+    m_wasBusy = true;
+    Q_EMIT specProgress(0.0f);
+}
+
+void Session::playSelectedArea() {
+    const SpecBounds b = specBounds();
+    if (!b.valid)
+        return;
+    const double a = std::clamp(b.t0, 0.0, duration());
+    const double e = std::clamp(b.t1, 0.0, duration());
+    if (e - a <= 1e-6)
+        return;
+    if (isPlaying())
+        stop();
+    m_editor->set_cursor(a);
+    Q_EMIT cursorChanged(cursor());
+    play();
+}
+
+// --- Generate ---------------------------------------------------------------------
+
+rust::Vec<uint8_t> Session::keepVec(const QList<bool> &keep) {
+    rust::Vec<uint8_t> v;
+    for (bool k : keep)
+        v.push_back(k ? 1 : 0);
+    return v;
+}
+
+void Session::generateNoise(const af2::NoiseParams &p, double secs, int place, const QList<bool> &keep) {
+    const bool had = isLoaded();
+    const rust::Vec<uint8_t> k = keepVec(keep);
+    const bool changed = m_editor->generate_noise(p, secs, static_cast<uint8_t>(place),
+                                                  rust::Slice<const uint8_t>(k.data(), k.size()));
+    if (!had && changed) {
+        emitAll();
+        Q_EMIT loaded();
+    } else {
+        afterEdit(changed);
+    }
+}
+
+void Session::generateTones(const af2::ToneParams &p, double secs, int place, const QList<bool> &keep) {
+    const bool had = isLoaded();
+    const rust::Vec<uint8_t> k = keepVec(keep);
+    const bool changed = m_editor->generate_tones(p, secs, static_cast<uint8_t>(place),
+                                                  rust::Slice<const uint8_t>(k.data(), k.size()));
+    if (!had && changed) {
+        emitAll();
+        Q_EMIT loaded();
+    } else {
+        afterEdit(changed);
+    }
+}
+
+void Session::previewNoise(const af2::NoiseParams &p, double secs) {
+    if (!m_editor->has_engine()) {
+        Q_EMIT message(deviceDescription());
+        return;
+    }
+    m_editor->preview_noise(p, secs);
+    m_wasPlaying = true;
+    Q_EMIT playingChanged(true);
+}
+
+void Session::previewTones(const af2::ToneParams &p, double secs) {
+    if (!m_editor->has_engine()) {
+        Q_EMIT message(deviceDescription());
+        return;
+    }
+    m_editor->preview_tones(p, secs);
+    m_wasPlaying = true;
+    Q_EMIT playingChanged(true);
+}
+
+// --- Device and transport ---------------------------------------------------
+
+bool Session::hasDevice() const { return m_editor->has_engine(); }
+
+QString Session::deviceDescription() const {
+    if (!m_editor->has_engine())
+        return tr("No audio output: %1").arg(toQString(m_editor->engine_error()));
+    return tr("%1 · %2 Hz").arg(toQString(m_editor->device_name())).arg(m_editor->device_rate());
+}
+
+bool Session::isPlaying() const { return m_editor->is_playing(); }
+double Session::position() const { return m_editor->position(); }
 
 void Session::play() {
     if (!isLoaded())
         return;
-    if (!m_player->has_engine()) {
+    if (!m_editor->has_engine()) {
         Q_EMIT message(deviceDescription());
         return;
     }
-    // From the very end, start over.
-    double from = m_cursor >= duration() ? 0.0 : m_cursor;
-    m_player->play(from);
+    const SpecBounds spec = specBounds();
+    if (spec.valid) {
+        // A spectral selection plays its sounds alone, over its time.
+        const double a = std::clamp(spec.t0, 0.0, duration());
+        const double b = std::clamp(spec.t1, 0.0, duration());
+        const double from = (cursor() > a && cursor() < b) ? cursor() : a;
+        m_editor->play_range(from, b, m_loop);
+    } else if (hasSelection()) {
+        // A selection plays (or loops) just itself.
+        m_editor->play_range(selectionStart(), selectionEnd(), m_loop);
+    } else {
+        // From the very end, start over.
+        const double from = cursor() >= duration() ? 0.0 : cursor();
+        m_editor->play_range(from, 0.0, m_loop);
+    }
     m_wasPlaying = true;
     Q_EMIT playingChanged(true);
 }
 
 void Session::stop() {
-    m_player->stop();
+    m_editor->stop();
+    playingStopped();
+}
+
+void Session::playingStopped() {
     if (m_wasPlaying) {
         m_wasPlaying = false;
         Q_EMIT playingChanged(false);
@@ -109,18 +504,25 @@ void Session::togglePlay() {
         play();
 }
 
+void Session::setLooping(bool on) {
+    if (m_loop == on)
+        return;
+    m_loop = on;
+    if (isPlaying())
+        play(); // pick the new mode up from the start of the range
+}
+
 void Session::tick() {
-    const QString problem = toQString(m_player->tick());
+    const QString problem = toQString(m_editor->tick());
     if (!problem.isEmpty()) {
         Q_EMIT message(problem);
-        m_wasPlaying = false;
-        Q_EMIT playingChanged(false);
-        m_player->reopen();
+        playingStopped();
+        m_editor->reopen();
         Q_EMIT deviceChanged();
-        if (!m_player->has_engine())
+        if (!m_editor->has_engine())
             m_retryTicks = kRetryTicks;
     } else if (m_retryTicks >= 0 && --m_retryTicks < 0) {
-        if (m_player->reopen()) {
+        if (m_editor->reopen()) {
             Q_EMIT deviceChanged();
             Q_EMIT message(tr("Audio output reopened: %1").arg(deviceDescription()));
         } else {
@@ -128,14 +530,26 @@ void Session::tick() {
         }
     }
 
-    const bool playing = m_player->is_playing();
-    if (playing) {
-        Q_EMIT positionChanged(m_player->position());
-    } else if (m_wasPlaying) {
-        // Reached the end of the file.
-        m_wasPlaying = false;
-        Q_EMIT playingChanged(false);
+    const af2::JobEvent ev = m_editor->poll_jobs();
+    if (ev.applied) {
+        afterEdit(true);
+        Q_EMIT specSelectionChanged(); // Spot Repair clears it after
     }
-    const af2::Peaks p = m_player->take_peaks();
+    if (!ev.message.empty())
+        Q_EMIT message(toQString(ev.message));
+    const float progress = m_editor->spec_progress();
+    if (progress >= 0.0f) {
+        m_wasBusy = true;
+        Q_EMIT specProgress(progress);
+    } else if (m_wasBusy) {
+        m_wasBusy = false;
+        Q_EMIT specProgress(-1.0f);
+    }
+
+    if (m_editor->is_playing())
+        Q_EMIT positionChanged(m_editor->position());
+    else
+        playingStopped(); // reached the end
+    const af2::Peaks p = m_editor->take_peaks();
     Q_EMIT levels(p.left, p.right);
 }

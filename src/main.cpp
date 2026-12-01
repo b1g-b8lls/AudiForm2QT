@@ -17,7 +17,8 @@ int main(int argc, char *argv[]) {
     parser.setApplicationDescription(QApplication::translate("main", "Qt frontend for AudiForm 2"));
     parser.addHelpOption();
     parser.addVersionOption();
-    parser.addPositionalArgument(QStringLiteral("file"), QApplication::translate("main", "Audio file to open."));
+    parser.addPositionalArgument(QStringLiteral("files"), QApplication::translate("main", "Audio files to open."),
+                                 QStringLiteral("[files...]"));
     QCommandLineOption screenshot(QStringLiteral("screenshot"),
                                   QApplication::translate("main", "Save a picture of the window to <path> and quit (for testing)."),
                                   QStringLiteral("path"));
@@ -26,8 +27,8 @@ int main(int argc, char *argv[]) {
 
     MainWindow window;
     window.show();
-    if (!parser.positionalArguments().isEmpty())
-        window.openFile(parser.positionalArguments().constFirst());
+    for (const QString &file : parser.positionalArguments())
+        window.openFile(file);
     if (parser.isSet(screenshot)) {
         const QString out = parser.value(screenshot);
         QTimer::singleShot(800, &window, [&window, out] {

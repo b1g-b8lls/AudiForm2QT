@@ -1,0 +1,819 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+// Adapted from AudiForm 2's app/src/state.rs and app/src/generate_ui.rs
+// (place_generated), © The Audiform2 contributors, GPL-3.0-or-later.
+
+//! One audio file open in the Waveform editor.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use af2_core::{AudioBuffer, History, Marker, Range};
+use af2_dsp::peaks::Peaks;
+
+use crate::channels::ChannelSet;
+use crate::spec_sel::SpecSel;
+
+/// What an undo step brings back: the audio and the markers as they
+/// were (markers are saved in the file, so they undo with it).
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    pub buf: Arc<AudioBuffer>,
+    pub markers: Vec<Marker>,
+}
+
+/// Selections shorter than this are a click, not a selection.
+const MIN_SELECTION_SECS: f64 = 1e-6;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// How generated audio meets the file (Generate Tones / Noise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// In place of the selection (inserted at the cursor without one).
+    Replace,
+    /// In at the cursor or the selection's start, the rest moving later.
+    Insert,
+    /// Mixed into what is there from the cursor or the selection's start.
+    Overlap,
+}
+
+pub struct Doc {
+    /// Unique among the documents of this run.
+    pub id: u64,
+    /// What the Files list and the title bar call it.
+    pub name: String,
+    pub path: Option<PathBuf>,
+    buf: Arc<AudioBuffer>,
+    peaks: Arc<Peaks>,
+    history: History<Snapshot>,
+    /// The redo steps' labels, next redo last (History keeps only the
+    /// top one visible).
+    redo_labels: Vec<String>,
+    /// Changed since it was opened or last saved.
+    pub dirty: bool,
+    /// Bumps on every change of the audio or the markers, for caches.
+    version: u64,
+    /// Time selection in seconds, start < end.
+    sel: Option<(f64, f64)>,
+    cursor: f64,
+    markers: Vec<Marker>,
+    /// Which channels are switched on (heard and edited). A view
+    /// setting, never saved into the file.
+    pub chans: ChannelSet,
+    /// The spectral selection (time x frequency shapes).
+    pub spec_sel: SpecSel,
+}
+
+impl Doc {
+    pub fn new(path: Option<PathBuf>, buf: AudioBuffer) -> Doc {
+        let name = path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_owned());
+        let peaks = Arc::new(Peaks::build(&buf));
+        Doc {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            name,
+            path,
+            chans: ChannelSet::all(buf.num_channels()),
+            buf: Arc::new(buf),
+            peaks,
+            history: History::new(100),
+            redo_labels: Vec::new(),
+            dirty: false,
+            version: 1,
+            sel: None,
+            cursor: 0.0,
+            markers: Vec::new(),
+            spec_sel: SpecSel::default(),
+        }
+    }
+
+    // --- The audio --------------------------------------------------------
+
+    pub fn buf(&self) -> &Arc<AudioBuffer> {
+        &self.buf
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.buf.duration_secs()
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.buf.rate
+    }
+
+    pub fn frames(&self) -> usize {
+        self.buf.frames()
+    }
+
+    pub fn channels(&self) -> usize {
+        self.buf.num_channels()
+    }
+
+    /// (min, max) of channel `ch` over frames `start..end`, from the peak
+    /// pyramid for long spans.
+    pub fn min_max(&self, ch: usize, start: usize, end: usize) -> (f32, f32) {
+        match self.buf.channels.get(ch) {
+            Some(data) => self.peaks.range(data, ch, start, end),
+            None => (0.0, 0.0),
+        }
+    }
+
+    /// What playback hears: the channels switched off are silent.
+    pub fn audible(&self) -> Arc<AudioBuffer> {
+        self.chans
+            .audible(&self.buf)
+            .map_or_else(|| self.buf.clone(), Arc::new)
+    }
+
+    // --- Cursor and selection --------------------------------------------
+
+    pub fn cursor(&self) -> f64 {
+        self.cursor
+    }
+
+    pub fn set_cursor(&mut self, t: f64) {
+        self.cursor = t.clamp(0.0, self.duration());
+    }
+
+    pub fn selection(&self) -> Option<(f64, f64)> {
+        self.sel
+    }
+
+    /// Selects `a..b` (either order), kept inside the file; a span too
+    /// short to hold anything clears the selection.
+    pub fn set_selection(&mut self, a: f64, b: f64) {
+        let d = self.duration();
+        let (a, b) = (a.min(b).clamp(0.0, d), a.max(b).clamp(0.0, d));
+        self.sel = (b - a >= MIN_SELECTION_SECS).then_some((a, b));
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.sel = None;
+    }
+
+    pub fn select_all(&mut self) {
+        self.set_selection(0.0, self.duration());
+    }
+
+    fn frame_at(&self, t: f64) -> usize {
+        ((t * self.buf.rate as f64).round().max(0.0) as usize).min(self.frames())
+    }
+
+    pub fn frames_of(&self, (a, b): (f64, f64)) -> Range {
+        Range::new(self.frame_at(a), self.frame_at(b))
+    }
+
+    /// The selection, or the whole file when nothing is selected.
+    pub fn target(&self) -> Range {
+        match self.sel {
+            Some(s) => self.frames_of(s),
+            None => Range::new(0, self.frames()),
+        }
+    }
+
+    fn secs(&self, frame: usize) -> f64 {
+        frame as f64 / self.buf.rate.max(1) as f64
+    }
+
+    // --- Markers ----------------------------------------------------------
+
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    /// The markers found in the file when it was opened (no undo step).
+    pub fn set_file_markers(&mut self, mut markers: Vec<Marker>) {
+        markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+        self.markers = markers;
+    }
+
+    /// Changes the markers as one undo step (they are saved in the file,
+    /// so the file then has unsaved changes). False when nothing changed.
+    pub fn edit_markers(&mut self, label: &str, f: impl FnOnce(&mut Vec<Marker>)) -> bool {
+        let before = self.markers.clone();
+        f(&mut self.markers);
+        if self.markers == before {
+            return false;
+        }
+        self.history.push(
+            label,
+            Snapshot {
+                buf: self.buf.clone(),
+                markers: before,
+            },
+        );
+        self.redo_labels.clear();
+        self.dirty = true;
+        self.version += 1;
+        true
+    }
+
+    /// The markers after an edit that put `new_len` frames in place of the
+    /// frames `r` (at the rate the file has before it): those after it
+    /// move with the audio, those inside stay with it (squeezed or
+    /// stretched), and cues in a part taken out go with it.
+    fn markers_follow(&mut self, r: Range, new_len: usize) {
+        let rate = f64::from(self.buf.rate.max(1));
+        let (a, b) = (r.start as f64 / rate, r.end as f64 / rate);
+        let n = new_len as f64 / rate;
+        if (n - (b - a)).abs() < 1e-12 {
+            return;
+        }
+        let map = |t: f64| {
+            if t < a {
+                t
+            } else if t >= b {
+                t + n - (b - a)
+            } else {
+                a + (t - a) * n / (b - a)
+            }
+        };
+        self.markers.retain_mut(|m| {
+            let gone = n == 0.0 && m.time >= a && m.time < b;
+            let end = map(m.time + m.length);
+            m.time = map(m.time);
+            m.length = (end - m.time).max(0.0);
+            // A range keeps what is left of it.
+            !(gone && m.length <= 1e-9)
+        });
+    }
+
+    // --- Edits ------------------------------------------------------------
+
+    /// Replaces the audio as one undo step named `label`.
+    pub fn set_buffer(&mut self, label: &str, buf: AudioBuffer) {
+        self.history.push(label, self.snapshot());
+        self.redo_labels.clear();
+        self.buf = Arc::new(buf);
+        self.after_change();
+    }
+
+    /// [`Doc::set_buffer`] for an edit that put `new_len` frames in place
+    /// of the frames `r`: the markers move with the audio, and undo
+    /// brings them back with it.
+    pub fn set_buffer_moving(&mut self, label: &str, buf: AudioBuffer, r: Range, new_len: usize) {
+        let before = self.markers.clone();
+        self.markers_follow(r, new_len);
+        let moved = std::mem::replace(&mut self.markers, before);
+        self.set_buffer(label, buf);
+        self.markers = moved;
+    }
+
+    /// [`Doc::set_buffer`] for an edit of the channels that are on: the
+    /// channels switched off keep their audio, and the history names the
+    /// channels edited.
+    pub fn set_buffer_on(&mut self, label: &str, buf: AudioBuffer) {
+        let buf = self.chans.merge(&self.buf, buf);
+        let label = format!("{label}{}", self.chans.edit_suffix());
+        self.set_buffer(&label, buf);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            buf: self.buf.clone(),
+            markers: self.markers.clone(),
+        }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.buf = s.buf;
+        self.markers = s.markers;
+        self.after_change();
+    }
+
+    fn after_change(&mut self) {
+        self.chans = self.chans.fit(self.buf.num_channels());
+        self.peaks = Arc::new(Peaks::build(&self.buf));
+        self.dirty = true;
+        self.version += 1;
+        let d = self.duration();
+        self.cursor = self.cursor.min(d);
+        if let Some((a, b)) = self.sel {
+            self.set_selection(a, b);
+        }
+    }
+
+    /// A copy of the selection (the whole file without one), of the
+    /// channels switched on.
+    pub fn copy(&self) -> AudioBuffer {
+        self.chans.pick(&self.buf.slice(self.target()))
+    }
+
+    /// Removes the selection; the cursor lands where it was. With some
+    /// channels off the length stays and the channels on fall silent
+    /// there instead. Nothing happens without a selection.
+    pub fn delete(&mut self, label: &str) -> bool {
+        if self.sel.is_none() {
+            return false;
+        }
+        let r = self.target();
+        let mut b = (*self.buf).clone();
+        if self.chans.some_off() {
+            self.chans.silence(&mut b, r);
+            self.set_buffer_on(label, b);
+            return true;
+        }
+        b.cut(r);
+        self.set_buffer_moving(label, b, r, 0);
+        self.cursor = self.secs(r.start);
+        self.sel = None;
+        true
+    }
+
+    /// Copy, then Delete. None without a selection.
+    pub fn cut(&mut self) -> Option<AudioBuffer> {
+        self.sel?;
+        let clip = self.copy();
+        self.delete("Cut");
+        Some(clip)
+    }
+
+    /// Puts `clip` in place of the selection, or in at the cursor, matched
+    /// to this file's rate and channels; the pasted audio is selected.
+    /// With some channels off it is written over the channels on, from
+    /// the selection's start or the cursor.
+    pub fn paste(&mut self, clip: &AudioBuffer) -> bool {
+        if clip.frames() == 0 {
+            return false;
+        }
+        let mut c = af2_dsp::resample::resample(clip, self.buf.rate);
+        let at = match self.sel {
+            Some(_) => self.target().start,
+            None => self.frame_at(self.cursor),
+        };
+        if self.chans.some_off() {
+            let on = self.chans.on().len();
+            if c.num_channels() != 1 {
+                c = af2_dsp::resample::remix(&c, on);
+            }
+            let mut b = (*self.buf).clone();
+            self.chans.overwrite(&mut b, at, &c);
+            let n = c.frames();
+            self.set_buffer_on("Paste", b);
+            self.set_selection(self.secs(at), self.secs(at + n));
+            return true;
+        }
+        let c = af2_dsp::resample::remix(&c, self.channels());
+        let mut b = (*self.buf).clone();
+        let over = match self.sel {
+            Some(_) => {
+                let r = self.target();
+                b.cut(r);
+                r
+            }
+            None => Range::new(at, at),
+        };
+        b.insert(at, &c);
+        let n = c.frames();
+        self.set_buffer_moving("Paste", b, over, n);
+        self.set_selection(self.secs(at), self.secs(at + n));
+        self.cursor = self.secs(at);
+        true
+    }
+
+    /// Keeps only the selection (with some channels off: silences the
+    /// channels on around it, the length staying).
+    pub fn crop(&mut self) -> bool {
+        if self.sel.is_none() {
+            return false;
+        }
+        let r = self.target();
+        if self.chans.some_off() {
+            let mut b = (*self.buf).clone();
+            self.chans.silence_outside(&mut b, r);
+            self.set_buffer_on("Crop", b);
+            return true;
+        }
+        let b = self.buf.slice(r);
+        let before = self.markers.clone();
+        self.markers_follow(Range::new(r.end, self.frames()), 0);
+        self.markers_follow(Range::new(0, r.start), 0);
+        let moved = std::mem::replace(&mut self.markers, before);
+        self.set_buffer("Crop", b);
+        self.markers = moved;
+        self.sel = None;
+        self.cursor = 0.0;
+        true
+    }
+
+    /// Silences the selection in place (the length stays), on the
+    /// channels switched on.
+    pub fn silence(&mut self) -> bool {
+        if self.sel.is_none() {
+            return false;
+        }
+        let r = self.target();
+        let mut b = (*self.buf).clone();
+        for c in &mut b.channels {
+            c[r.start..r.end].fill(0.0);
+        }
+        self.set_buffer_on("Silence", b);
+        true
+    }
+
+    /// Inserts `secs` of silence at the selection's start (or the cursor),
+    /// and selects it. Every channel grows, so every channel gets it.
+    pub fn insert_silence(&mut self, secs: f64) -> bool {
+        let n = (secs.max(0.0) * self.buf.rate as f64).round() as usize;
+        if n == 0 {
+            return false;
+        }
+        let at = match self.sel {
+            Some((a, _)) => self.frame_at(a),
+            None => self.frame_at(self.cursor),
+        };
+        let mut b = (*self.buf).clone();
+        b.insert(at, &AudioBuffer::new(self.buf.rate, self.channels(), n));
+        self.set_buffer_moving("Insert Silence", b, Range::new(at, at), n);
+        self.set_selection(self.secs(at), self.secs(at + n));
+        true
+    }
+
+    /// Puts generated audio into the file: replacing the selection,
+    /// inserted, or mixed over what is there, on the channels `keep`
+    /// says (missing ones count as on). One undo step; the generated
+    /// audio is selected.
+    pub fn place_generated(&mut self, label: &str, buf: &AudioBuffer, place: Place, keep: &[bool]) -> bool {
+        if buf.frames() == 0 {
+            return false;
+        }
+        let mut g = af2_dsp::resample::remix(
+            &af2_dsp::resample::resample(buf, self.buf.rate),
+            self.channels(),
+        );
+        let mut b = (*self.buf).clone();
+        let sel = self.sel.map(|_| self.target());
+        let at = sel.map_or(self.frame_at(self.cursor), |r| r.start).min(b.frames());
+        let len = g.frames();
+        let keep = |k: usize| keep.get(k).copied().unwrap_or(true);
+        let (over, new_len) = match place {
+            Place::Overlap => {
+                if at + len > b.frames() {
+                    let extra = AudioBuffer::new(b.rate, b.num_channels(), at + len - b.frames());
+                    let end = b.frames();
+                    b.insert(end, &extra);
+                }
+                for (k, ch) in b.channels.iter_mut().enumerate() {
+                    if keep(k) {
+                        for (o, v) in ch[at..at + len].iter_mut().zip(&g.channels[k]) {
+                            *o = (*o + v).clamp(-1.0, 1.0);
+                        }
+                    }
+                }
+                // Mixed in: what was there stays where it was.
+                (Range::new(at, at), 0)
+            }
+            _ => {
+                let cut = if place == Place::Replace { sel } else { None };
+                let old = cut.map(|r| b.cut(r));
+                // Channels left alone keep what was there (the replaced
+                // audio, or silence when inserting).
+                for (k, ch) in g.channels.iter_mut().enumerate() {
+                    if !keep(k) {
+                        for (i, v) in ch.iter_mut().enumerate() {
+                            *v = old
+                                .as_ref()
+                                .and_then(|o| o.channels.get(k)?.get(i).copied())
+                                .unwrap_or(0.0);
+                        }
+                    }
+                }
+                b.insert(at, &g);
+                (cut.unwrap_or(Range::new(at, at)), len)
+            }
+        };
+        self.set_buffer_moving(label, b, over, new_len);
+        self.set_selection(self.secs(at), self.secs(at + len));
+        true
+    }
+
+    // --- Undo -------------------------------------------------------------
+
+    pub fn undo(&mut self) -> bool {
+        let label = self.history.undo_label().map(str::to_owned);
+        match self.history.undo(self.snapshot()) {
+            Some(s) => {
+                self.redo_labels.extend(label);
+                self.restore(s);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        match self.history.redo(self.snapshot()) {
+            Some(s) => {
+                self.redo_labels.pop();
+                self.restore(s);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo_label(&self) -> Option<&str> {
+        self.history.undo_label()
+    }
+
+    pub fn redo_label(&self) -> Option<&str> {
+        self.history.redo_label()
+    }
+
+    /// The undo steps, oldest first.
+    pub fn history_labels(&self) -> Vec<String> {
+        self.history.labels().map(str::to_owned).collect()
+    }
+
+    /// The redo steps, next one first.
+    pub fn redo_labels(&self) -> Vec<String> {
+        self.redo_labels.iter().rev().cloned().collect()
+    }
+
+    /// After a save: the file on disk matches.
+    pub fn mark_saved(&mut self, path: PathBuf) {
+        if let Some(n) = path.file_name() {
+            self.name = n.to_string_lossy().into_owned();
+        }
+        self.path = Some(path);
+        self.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 10 frames at 10 Hz (1 s), stereo, sample i = i (L) and -i (R).
+    fn ramp() -> Doc {
+        let mut b = AudioBuffer::new(10, 2, 10);
+        for i in 0..10 {
+            b.channels[0][i] = i as f32;
+            b.channels[1][i] = -(i as f32);
+        }
+        Doc::new(None, b)
+    }
+
+    fn left(d: &Doc) -> Vec<f32> {
+        d.buf().channels[0].clone()
+    }
+
+    #[test]
+    fn selection_is_ordered_clamped_and_cleared_when_empty() {
+        let mut d = ramp();
+        d.set_selection(0.8, 0.2);
+        assert_eq!(d.selection(), Some((0.2, 0.8)));
+        d.set_selection(-1.0, 5.0);
+        assert_eq!(d.selection(), Some((0.0, 1.0)));
+        d.set_selection(0.5, 0.5);
+        assert_eq!(d.selection(), None);
+        assert_eq!(d.target(), Range::new(0, 10));
+    }
+
+    #[test]
+    fn cut_removes_and_undo_redo_round_trip() {
+        let mut d = ramp();
+        d.set_selection(0.2, 0.5);
+        let clip = d.cut().unwrap();
+        assert_eq!(clip.channels[0], vec![2.0, 3.0, 4.0]);
+        assert_eq!(left(&d), vec![0.0, 1.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+        assert!((d.cursor() - 0.2).abs() < 1e-9);
+        assert_eq!(d.selection(), None);
+        assert!(d.dirty);
+        assert_eq!(d.undo_label(), Some("Cut"));
+
+        assert!(d.undo());
+        assert_eq!(left(&d), (0..10).map(|i| i as f32).collect::<Vec<_>>());
+        assert!(d.redo());
+        assert_eq!(d.frames(), 7);
+        assert!(!d.redo());
+    }
+
+    #[test]
+    fn delete_needs_a_selection() {
+        let mut d = ramp();
+        assert!(!d.delete("Delete"));
+        assert!(d.cut().is_none());
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn paste_inserts_at_cursor_and_selects_it() {
+        let mut d = ramp();
+        let mut clip = AudioBuffer::new(10, 2, 2);
+        clip.channels[0].fill(42.0);
+        d.set_cursor(0.3);
+        assert!(d.paste(&clip));
+        assert_eq!(&left(&d)[..6], &[0.0, 1.0, 2.0, 42.0, 42.0, 3.0]);
+        assert_eq!(d.selection(), Some((0.3, 0.5)));
+    }
+
+    #[test]
+    fn paste_replaces_the_selection() {
+        let mut d = ramp();
+        let clip = AudioBuffer::new(10, 2, 1);
+        d.set_selection(0.0, 0.5);
+        d.paste(&clip);
+        assert_eq!(left(&d), vec![0.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn paste_matches_channels_and_rate() {
+        let mut d = ramp();
+        // Mono at twice the rate: 4 frames -> about 2 frames, both channels.
+        let clip = AudioBuffer::from_interleaved(20, 1, &[0.5; 4]);
+        d.paste(&clip);
+        assert_eq!(d.channels(), 2);
+        assert_eq!(d.frames(), 12);
+    }
+
+    #[test]
+    fn crop_keeps_the_selection() {
+        let mut d = ramp();
+        d.set_selection(0.3, 0.6);
+        assert!(d.crop());
+        assert_eq!(left(&d), vec![3.0, 4.0, 5.0]);
+        assert_eq!(d.selection(), None);
+        assert_eq!(d.cursor(), 0.0);
+    }
+
+    #[test]
+    fn silence_keeps_the_length() {
+        let mut d = ramp();
+        d.set_selection(0.1, 0.3);
+        d.silence();
+        assert_eq!(&left(&d)[..4], &[0.0, 0.0, 0.0, 3.0]);
+        assert_eq!(d.frames(), 10);
+        assert_eq!(d.selection(), Some((0.1, 0.3)));
+    }
+
+    #[test]
+    fn insert_silence_at_cursor() {
+        let mut d = ramp();
+        d.set_cursor(0.5);
+        assert!(d.insert_silence(0.3));
+        assert_eq!(d.frames(), 13);
+        assert_eq!(&left(&d)[4..9], &[4.0, 0.0, 0.0, 0.0, 5.0]);
+        assert_eq!(d.selection(), Some((0.5, 0.8)));
+    }
+
+    #[test]
+    fn edits_clamp_cursor_and_selection_and_bump_version() {
+        let mut d = ramp();
+        let v = d.version();
+        d.set_cursor(0.9);
+        d.set_selection(0.0, 0.8);
+        d.crop();
+        assert!(d.cursor() <= d.duration());
+        assert!(d.version() > v);
+        d.undo();
+        d.set_cursor(1.0);
+        d.set_selection(0.6, 1.0);
+        d.undo(); // nothing left; state unchanged
+        assert_eq!(d.selection(), Some((0.6, 1.0)));
+    }
+
+    #[test]
+    fn min_max_reads_the_pyramid() {
+        let d = ramp();
+        assert_eq!(d.min_max(0, 0, 10), (0.0, 9.0));
+        assert_eq!(d.min_max(1, 2, 4), (-3.0, -2.0));
+        assert_eq!(d.min_max(5, 0, 10), (0.0, 0.0));
+    }
+
+    #[test]
+    fn history_labels_in_order() {
+        let mut d = ramp();
+        d.set_selection(0.0, 0.1);
+        d.silence();
+        d.insert_silence(0.1);
+        assert_eq!(d.history_labels(), vec!["Silence", "Insert Silence"]);
+        d.undo();
+        d.undo();
+        assert_eq!(d.redo_labels(), vec!["Silence", "Insert Silence"]);
+        d.redo();
+        assert_eq!(d.history_labels(), vec!["Silence"]);
+        assert_eq!(d.redo_labels(), vec!["Insert Silence"]);
+        d.set_selection(0.0, 0.1);
+        d.silence();
+        assert!(d.redo_labels().is_empty());
+        d.mark_saved("x.wav".into());
+        assert!(!d.dirty);
+    }
+
+    fn marker(name: &str, time: f64, length: f64) -> Marker {
+        Marker {
+            name: name.into(),
+            time,
+            length,
+            kind: Default::default(),
+            ext_id: None,
+        }
+    }
+
+    #[test]
+    fn markers_move_with_the_audio_and_come_back_on_undo() {
+        let mut d = ramp();
+        d.set_file_markers(vec![marker("b", 0.8, 0.0), marker("a", 0.1, 0.0), marker("in", 0.3, 0.0)]);
+        assert_eq!(d.markers()[0].name, "a");
+        d.set_selection(0.2, 0.5);
+        d.delete("Delete");
+        let names: Vec<_> = d.markers().iter().map(|m| (m.name.as_str(), m.time)).collect();
+        assert_eq!(names.len(), 2, "the one inside went: {names:?}");
+        assert!((d.markers()[1].time - 0.5).abs() < 1e-9);
+        d.undo();
+        assert_eq!(d.markers().len(), 3);
+        // Inserting before a marker pushes it later.
+        d.set_cursor(0.0);
+        d.insert_silence(0.2);
+        assert!((d.markers()[0].time - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn editing_markers_is_an_undoable_unsaved_change() {
+        let mut d = ramp();
+        assert!(!d.edit_markers("Nothing", |_| {}));
+        assert!(d.edit_markers("Add marker", |ms| ms.push(marker("m", 0.4, 0.0))));
+        assert!(d.dirty);
+        assert_eq!(d.undo_label(), Some("Add marker"));
+        d.undo();
+        assert!(d.markers().is_empty());
+        d.redo();
+        assert_eq!(d.markers().len(), 1);
+    }
+
+    #[test]
+    fn crop_keeps_the_markers_inside_from_the_new_start() {
+        let mut d = ramp();
+        d.set_file_markers(vec![marker("x", 0.1, 0.0), marker("y", 0.5, 0.0)]);
+        d.set_selection(0.3, 0.8);
+        d.crop();
+        assert_eq!(d.markers().len(), 1);
+        assert!((d.markers()[0].time - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn edits_pass_by_channels_switched_off() {
+        let mut d = ramp();
+        d.chans = d.chans.toggle(1); // right off
+        d.set_selection(0.2, 0.5);
+        let clip = d.copy();
+        assert_eq!(clip.num_channels(), 1);
+        d.delete("Delete");
+        assert_eq!(d.frames(), 10, "the length stays");
+        assert_eq!(&left(&d)[1..6], &[1.0, 0.0, 0.0, 0.0, 5.0]);
+        assert_eq!(d.buf().channels[1][3], -3.0);
+        assert_eq!(d.undo_label(), Some("Delete (L)"));
+        // Paste over the left only.
+        d.set_cursor(0.0);
+        d.clear_selection();
+        d.paste(&clip);
+        assert_eq!(&left(&d)[..3], &[2.0, 3.0, 4.0]);
+        assert_eq!(d.buf().channels[1][0], 0.0);
+        // Playback hears the right channel silent.
+        assert!(d.audible().channels[1].iter().all(|v| *v == 0.0));
+        assert_eq!(d.buf().channels[1][1], -1.0);
+    }
+
+    #[test]
+    fn generated_audio_replaces_inserts_or_overlaps() {
+        let tone = AudioBuffer::from_interleaved(10, 1, &[0.5; 3]);
+        let mut d = ramp();
+        d.set_cursor(0.2);
+        assert!(d.place_generated("Generate", &tone, Place::Insert, &[]));
+        assert_eq!(d.frames(), 13);
+        assert_eq!(&left(&d)[1..6], &[1.0, 0.5, 0.5, 0.5, 2.0]);
+        assert_eq!(d.selection(), Some((0.2, 0.5)));
+        // Replace the selection, right channel left alone.
+        let mut d = ramp();
+        d.set_selection(0.0, 0.5);
+        d.place_generated("Generate", &tone, Place::Replace, &[true, false]);
+        assert_eq!(d.frames(), 8);
+        assert_eq!(&left(&d)[..4], &[0.5, 0.5, 0.5, 5.0]);
+        assert_eq!(&d.buf().channels[1][..4], &[0.0, -1.0, -2.0, -5.0]);
+        // Overlap mixes in (clamped) and grows past the end.
+        let mut d = ramp();
+        d.set_cursor(0.9);
+        d.place_generated("Generate", &tone, Place::Overlap, &[]);
+        assert_eq!(d.frames(), 12);
+        assert_eq!(left(&d)[9], 1.0, "9.5 clamped to full scale");
+        assert_eq!(left(&d)[11], 0.5);
+    }
+}

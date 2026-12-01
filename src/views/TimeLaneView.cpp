@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+#include "views/TimeLaneView.h"
+
+#include <QEvent>
+#include <QHelpEvent>
+#include <QToolTip>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QWheelEvent>
+#include <algorithm>
+#include <cmath>
+
+#include "Session.h"
+#include "views/TimeView.h"
+#include "views/WheelInput.h"
+
+namespace {
+// A press must move this far to start a selection.
+constexpr double kDragThreshold = 3.0;
+} // namespace
+
+TimeLaneView::TimeLaneView(Session *session, TimeView *view, QWidget *parent)
+    : QWidget(parent), m_session(session), m_view(view) {
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setFocusPolicy(Qt::ClickFocus);
+
+    connect(view, &TimeView::changed, this, &TimeLaneView::invalidate);
+    connect(session, &Session::audioChanged, this, &TimeLaneView::invalidate);
+    connect(session, &Session::cursorChanged, this, qOverload<>(&QWidget::update));
+    connect(session, &Session::selectionChanged, this, qOverload<>(&QWidget::update));
+    connect(session, &Session::markersChanged, this, qOverload<>(&QWidget::update));
+    connect(session, &Session::channelsChanged, this, &TimeLaneView::invalidate);
+    connect(session, &Session::positionChanged, this, [this](double t) {
+        m_playhead = t;
+        update();
+    });
+    connect(session, &Session::playingChanged, this, [this](bool playing) {
+        if (!playing) {
+            m_playhead = -1.0;
+            update();
+        }
+    });
+}
+
+void TimeLaneView::invalidate() {
+    m_dirty = true;
+    update();
+}
+
+void TimeLaneView::resizeEvent(QResizeEvent *) { m_dirty = true; }
+
+void TimeLaneView::changeEvent(QEvent *e) {
+    if (e->type() == QEvent::PaletteChange || e->type() == QEvent::StyleChange)
+        m_dirty = true;
+    QWidget::changeEvent(e);
+}
+
+bool TimeLaneView::event(QEvent *e) {
+    if (e->type() == QEvent::ToolTip && hasChannelSwitches() && m_session->isLoaded()) {
+        auto *help = static_cast<QHelpEvent *>(e);
+        if (help->pos().x() < kLabelWidth) {
+            const int ch = laneAt(help->pos().y());
+            const QString name = m_session->channelLongName(ch);
+            QString tip;
+            if (m_session->channels() < 2)
+                tip = tr("Mono: the only channel, always on");
+            else if (m_session->isChannelOn(ch))
+                tip = tr("%1: click to switch this channel off (silent in playback; edits pass it by). "
+                         "Ctrl+click: this channel alone.")
+                          .arg(name);
+            else
+                tip = tr("%1 is off: click to switch it back on. Ctrl+click: this channel alone.").arg(name);
+            QToolTip::showText(help->globalPos(), tip, this);
+            return true;
+        }
+    }
+    return QWidget::event(e);
+}
+
+QColor TimeLaneView::dimColor() const {
+    QColor dim = palette().color(QPalette::Window);
+    dim.setAlpha(170);
+    return dim;
+}
+
+QColor TimeLaneView::cursorColor() const { return palette().color(QPalette::Text); }
+
+QString TimeLaneView::channelName(int index) const { return m_session->channelName(index); }
+
+int TimeLaneView::laneCount() const { return std::max(1, m_session->channels()); }
+
+int TimeLaneView::laneAt(double y) const {
+    const double h = static_cast<double>(height()) / laneCount();
+    return std::clamp(static_cast<int>(y / std::max(1.0, h)), 0, laneCount() - 1);
+}
+
+double TimeLaneView::xToTime(double x) const {
+    const double w = width() - kLabelWidth;
+    return w > 0 ? m_view->start() + (x - kLabelWidth) / w * m_view->length() : 0.0;
+}
+
+double TimeLaneView::timeToX(double t) const {
+    return kLabelWidth + (t - m_view->start()) / m_view->length() * (width() - kLabelWidth);
+}
+
+double TimeLaneView::laneHeight() const { return static_cast<double>(height()) / laneCount(); }
+
+// --- Painting ----------------------------------------------------------------
+
+void TimeLaneView::rebuild() {
+    m_dirty = false;
+    const qreal dpr = devicePixelRatioF();
+    m_cache = QPixmap((size() * dpr).expandedTo({1, 1}));
+    m_cache.setDevicePixelRatio(dpr);
+    const QPalette &pal = palette();
+    m_cache.fill(pal.color(QPalette::Base));
+    QPainter p(&m_cache);
+    if (!m_session->isLoaded()) {
+        p.setPen(pal.color(QPalette::PlaceholderText));
+        p.drawText(rect(), Qt::AlignCenter, placeholderText());
+        return;
+    }
+    p.fillRect(QRectF(0, 0, kLabelWidth, height()), pal.color(QPalette::Window));
+    drawContent(p, dpr);
+}
+
+void TimeLaneView::paintEvent(QPaintEvent *) {
+    if (m_dirty)
+        rebuild();
+    QPainter p(this);
+    p.drawPixmap(0, 0, m_cache);
+    if (!m_session->isLoaded())
+        return;
+
+    const QPalette &pal = palette();
+
+    // Channels switched off: dimmed, their names struck through.
+    const int lanes = laneCount();
+    const double laneH = laneHeight();
+    for (int ch = 0; ch < lanes && m_session->channels() > 1; ++ch) {
+        if (m_session->isChannelOn(ch))
+            continue;
+        p.fillRect(QRectF(0, ch * laneH, width(), laneH), dimColor());
+        if (hasChannelSwitches()) {
+            const double y = ch * laneH + laneH / 2;
+            p.setPen(QPen(pal.color(QPalette::WindowText), 1));
+            p.drawLine(QPointF(7, y), QPointF(kLabelWidth - 7, y));
+        }
+    }
+
+    p.setClipRect(QRectF(kLabelWidth, 0, width() - kLabelWidth, height()));
+
+    // Markers: a line each, ranges shaded.
+    const QColor markerColor = pal.color(QPalette::Link);
+    for (const Marker &m : m_session->markers()) {
+        const double x = timeToX(m.time);
+        if (m.length > 1e-9) {
+            QColor band = markerColor;
+            band.setAlpha(28);
+            p.fillRect(QRectF(x, 0, timeToX(m.time + m.length) - x, height()), band);
+        }
+        QColor line = markerColor;
+        line.setAlpha(170);
+        p.setPen(QPen(line, 0));
+        p.drawLine(QPointF(x, 0), QPointF(x, height()));
+    }
+
+    if (m_session->hasSelection()) {
+        const double a = timeToX(m_session->selectionStart());
+        const double b = timeToX(m_session->selectionEnd());
+        QColor fill = pal.color(QPalette::Highlight);
+        fill.setAlpha(60);
+        p.fillRect(QRectF(a, 0, b - a, height()), fill);
+        p.setPen(QPen(pal.color(QPalette::Highlight), 0));
+        p.drawLine(QPointF(a, 0), QPointF(a, height()));
+        p.drawLine(QPointF(b, 0), QPointF(b, height()));
+    }
+
+    paintOverlay(p);
+
+    const double cx = timeToX(m_session->cursor());
+    p.setPen(QPen(cursorColor(), 0, Qt::DashLine));
+    p.drawLine(QPointF(cx, 0), QPointF(cx, height()));
+
+    if (m_playhead >= 0) {
+        const double px = timeToX(m_playhead);
+        p.setPen(QPen(pal.color(QPalette::Accent), 2));
+        p.drawLine(QPointF(px, 0), QPointF(px, height()));
+    }
+}
+
+// --- Mouse -------------------------------------------------------------------
+
+void TimeLaneView::mousePressEvent(QMouseEvent *e) {
+    if (e->button() != Qt::LeftButton || !m_session->isLoaded())
+        return;
+    if (hasChannelSwitches() && e->position().x() < kLabelWidth) {
+        const int ch = laneAt(e->position().y());
+        if (e->modifiers() & Qt::ControlModifier)
+            m_session->soloChannel(ch);
+        else
+            m_session->toggleChannel(ch);
+        return;
+    }
+    const double t = xToTime(e->position().x());
+    // A time selection or a click ends the spectral selection.
+    m_session->clearSpecSelection();
+    m_dragging = true;
+    m_moved = false;
+    m_pressPos = e->position();
+    if (e->modifiers() & Qt::ShiftModifier) {
+        // Extend: keep the end of the selection (or the cursor) farther
+        // from the click.
+        if (m_session->hasSelection()) {
+            const double a = m_session->selectionStart(), b = m_session->selectionEnd();
+            m_anchor = std::abs(t - a) < std::abs(t - b) ? b : a;
+        } else {
+            m_anchor = m_session->cursor();
+        }
+        m_moved = true;
+        m_session->setSelection(m_anchor, t);
+    } else {
+        m_anchor = t;
+    }
+}
+
+void TimeLaneView::mouseMoveEvent(QMouseEvent *e) {
+    if (!m_dragging)
+        return;
+    const double x = e->position().x();
+    if (!m_moved && std::abs(x - m_pressPos.x()) < kDragThreshold)
+        return;
+    m_moved = true;
+    // Dragging past an edge scrolls that way.
+    if (x < kLabelWidth)
+        m_view->scrollBy(-m_view->length() * 0.02);
+    else if (x > width())
+        m_view->scrollBy(m_view->length() * 0.02);
+    m_session->setSelection(m_anchor, xToTime(std::clamp<double>(x, kLabelWidth, width())));
+}
+
+void TimeLaneView::mouseReleaseEvent(QMouseEvent *e) {
+    if (e->button() != Qt::LeftButton || !m_dragging)
+        return;
+    m_dragging = false;
+    if (!m_moved) {
+        m_session->clearSelection();
+        m_session->setCursor(xToTime(e->position().x()));
+    }
+}
+
+void TimeLaneView::wheelEvent(QWheelEvent *e) {
+    if (!m_session->isLoaded())
+        return;
+    const WheelInput w(e);
+    if (w.ctrl)
+        m_view->zoomAt(w.zoomFactor(), xToTime(e->position().x()));
+    else if (w.alt)
+        wheelAlt(w.notches);
+    else
+        m_view->scrollBy(w.scrollFraction() * m_view->length());
+    e->accept();
+}
