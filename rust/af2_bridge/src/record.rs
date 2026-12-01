@@ -32,6 +32,9 @@ pub enum Target {
     Tracks(f64),
 }
 
+/// A take file being written: (document, path, result).
+type TakeSave = (u64, PathBuf, Receiver<Result<(), String>>);
+
 #[derive(Default)]
 pub struct Recording {
     /// The source by the Record button (the default for the Waveform
@@ -43,7 +46,7 @@ pub struct Recording {
     /// Where take files are written.
     pub dir: Option<PathBuf>,
     /// Take files being written: (document, path, result).
-    saves: Vec<(u64, PathBuf, Receiver<Result<(), String>>)>,
+    saves: Vec<TakeSave>,
     /// Takes made so far (for their names).
     count: usize,
 }

@@ -94,10 +94,6 @@ pub fn inputs_map(n: usize) -> Vec<af2_core::session::ChannelSend> {
         .collect()
 }
 
-// ----------------------------------------------------------------- UI
-
-/// At most `n` characters, with an ellipsis when cut.
-
 impl Doc {
     /// The take into this file from `at` seconds: an empty file takes it
     /// whole, otherwise it records over what is there and runs on past the
