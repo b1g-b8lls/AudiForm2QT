@@ -118,7 +118,7 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     if (m_name->isReadOnly())
         m_name->setText(t.name);
     const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan), b5(m_arm);
-    m_arm->setVisible(!t.isBus() && !t.isMidi());
+    m_arm->setVisible(!t.isBus());
     m_arm->setChecked(m_project->session()->editor().mt_armed(t.id));
     m_mute->setChecked(t.mute);
     m_solo->setChecked(t.solo);
@@ -374,6 +374,32 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
             a->setChecked(curPlug.isEmpty() && cur.size() == 2 && cur[1] == k);
             grp->addAction(a);
             ++k;
+        }
+        // What it listens to: every MIDI input, one, or none.
+        QMenu *in = menu.addMenu(QObject::tr("MIDI Input"));
+        const rust::String curIn = ed.mt_midi_input(id);
+        const QString curInput = QString::fromUtf8(curIn.data(), static_cast<qsizetype>(curIn.size()));
+        auto *inGroup = new QActionGroup(in);
+        auto pickIn = [p, id](const QString &v) {
+            const QByteArray b = v.toUtf8();
+            if (p->session()->editor().mt_set_midi_input(id, rust::Str(b.constData(), static_cast<size_t>(b.size()))))
+                p->notifyEdited();
+        };
+        QStringList choices = {QString(), QStringLiteral("none")};
+        for (const rust::String &n : af2::midi_inputs())
+            choices << QString::fromUtf8(n.data(), static_cast<qsizetype>(n.size()));
+        if (!curInput.isEmpty() && !choices.contains(curInput))
+            choices << curInput;
+        for (const QString &c : choices) {
+            const QString label = c.isEmpty() ? QObject::tr("All Inputs") : c == QLatin1String("none") ? QObject::tr("None") : c;
+            QAction *a = in->addAction(label, parent, [pickIn, c] { pickIn(c); });
+            a->setCheckable(true);
+            a->setChecked(c == curInput);
+            inGroup->addAction(a);
+        }
+        if (choices.size() == 2) {
+            in->addSeparator();
+            in->addAction(QObject::tr("No MIDI keyboard found"))->setEnabled(false);
         }
         inst->addSeparator();
         inst->addAction(QObject::tr("Edit Instrument…"), parent, [p, id, parent] {

@@ -27,6 +27,7 @@ mod multi2;
 mod racks;
 mod record;
 mod midi;
+mod midi_in;
 mod themes;
 mod plugins;
 mod stems;
@@ -48,6 +49,7 @@ use plugins::{
 use prefs::audio_devices;
 use stems::sep_folders;
 use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
+use midi_in::midi_inputs;
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response};
@@ -1160,6 +1162,11 @@ mod ffi {
         fn gm_drum_name(key: u8) -> String;
         /// "number\tname" of the controllers offered as lanes.
         fn midi_controllers() -> Vec<String>;
+        /// The MIDI inputs present now.
+        fn midi_inputs() -> Vec<String>;
+        /// A MIDI track's input: "" every input, "none", or an input's name.
+        fn mt_midi_input(&self, track: u64) -> String;
+        fn mt_set_midi_input(&mut self, track: u64, input: &str) -> bool;
         fn mt_audition_on(&mut self, track: u64, pitch: u8, velocity: u8, pan: f32);
         /// 255: every note.
         fn mt_audition_off(&mut self, pitch: u8);
@@ -1300,6 +1307,7 @@ pub struct Editor {
     audition_key: Option<String>,
     noise_prints: repair::NoisePrints,
     media_prefs: media::MediaPrefs,
+    midi_in: midi_in::MidiIn,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -1329,6 +1337,7 @@ fn new_editor() -> Box<Editor> {
         audition_key: None,
         noise_prints: repair::NoisePrints::default(),
         media_prefs: media::MediaPrefs::default(),
+        midi_in: midi_in::MidiIn::default(),
     })
 }
 
@@ -1868,6 +1877,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         audition_key: None,
         noise_prints: repair::NoisePrints::default(),
         media_prefs: media::MediaPrefs::default(),
+        midi_in: midi_in::MidiIn::default(),
     }
 }
 

@@ -79,7 +79,9 @@ Roughly by how much they'd matter to a user.
   - also built: pan, tuning and controller lanes (mod wheel, sustain, pitch
     bend and more), drum names on drum-kit tracks, notes heard as they are
     drawn and moved and the keys when clicked ✅
-  - not yet ⬜: MIDI keyboard input (`midi_in.rs`)
+  - MIDI keyboard input ✅: armed MIDI tracks listen to every input or one,
+    the first armed track's instrument plays what is heard, and Record turns
+    what each heard into a bar-aligned clip (untested here: no MIDI device)
 - ✅ **Instrument window**: every control of the built-in synth (upstream's
   sections and ranges) and each drum part's level and tuning; upstream's
   live waveform picture and drawn filter/envelope curves are not drawn

@@ -304,6 +304,10 @@ impl Editor {
         self.poll_audition(&mut ev);
         self.auto_tick();
         self.autosave_tick();
+        let midi_note = self.midi_tick();
+        if !midi_note.is_empty() {
+            ev.message = midi_note;
+        }
         ev.session_changed = std::mem::take(&mut self.multi.writing.landed);
         let (saved, problem) = self.poll_takes();
         ev.exported |= saved;

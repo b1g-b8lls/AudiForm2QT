@@ -204,7 +204,7 @@ impl Editor {
     }
 
     pub(crate) fn is_recording(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.is_recording())
+        self.engine.as_ref().is_some_and(|e| e.is_recording()) || self.midi_in.recording
     }
 
     pub(crate) fn recording_secs(&self) -> f64 {
@@ -236,7 +236,8 @@ impl Editor {
             .filter(|t| t.armed && t.kind == TrackKind::Audio)
             .map(|t| t.id)
             .collect();
-        if tracks.is_empty() {
+        let midi = p.session.tracks.iter().any(|t| t.armed && t.kind == TrackKind::Midi);
+        if tracks.is_empty() && !midi {
             match p.selected_track.filter(|id| p.session.tracks.iter().any(|t| t.id == *id && t.kind == TrackKind::Audio)) {
                 Some(t) => tracks.push(t),
                 None => return Err("Arm a track (R) to record onto it.".into()),
@@ -265,7 +266,14 @@ impl Editor {
         }
         self.stop();
         let (target, sources) = self.plan_recording()?;
-        self.engine.as_mut().unwrap().start_recording_from(&sources)?;
+        // Armed MIDI tracks record what they hear, alongside any audio.
+        let midi = self.multitrack && self.midi_armed();
+        if !sources.is_empty() {
+            self.engine.as_mut().unwrap().start_recording_from(&sources)?;
+        }
+        if midi {
+            self.midi_record_start();
+        }
         self.recording.target = Some(target);
         if let Target::Tracks(at) = target {
             self.play_range(at, 0.0, false);
@@ -275,10 +283,15 @@ impl Editor {
 
     /// Stops recording; the takes land. Returns what to tell the user.
     pub(crate) fn record_stop(&mut self) -> String {
+        let stop_at = self.position();
         let Some(e) = &mut self.engine else { return String::new() };
-        let takes = e.stop_recording_all();
+        let takes = if e.is_recording() { e.stop_recording_all() } else { Vec::new() };
         e.stop();
+        let midi = self.midi_record_stop(stop_at);
         let target = self.recording.target.take();
+        if takes.is_empty() && midi > 0 {
+            return String::new();
+        }
         let takes = takes.into_iter().map(|t| (t.buf, t.source, t.note)).collect();
         self.finish_takes(takes, target)
     }

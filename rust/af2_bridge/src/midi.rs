@@ -209,17 +209,27 @@ impl Editor {
     /// Starts a note on track `track`'s built-in instrument (the Piano Roll
     /// sounding what is drawn and the keys clicked).
     pub(crate) fn mt_audition_on(&mut self, track: u64, pitch: u8, velocity: u8, pan: f32) {
+        if self.mt_audition_prepare(track) {
+            if let Some(e) = self.engine.as_mut() {
+                e.note_on(pitch, velocity, pan);
+            }
+        }
+    }
+
+    /// Points the engine's audition at track `track`'s instrument, built
+    /// only when the track or its settings changed.
+    pub(crate) fn mt_audition_prepare(&mut self, track: u64) -> bool {
         let Some(t) = self.multi.project.as_ref().and_then(|p| p.session.tracks.iter().find(|t| t.id == track)) else {
-            return;
+            return false;
         };
         let inst = t.instrument;
         let key = format!("{track}:{}", serde_json::to_string(&inst).unwrap_or_default());
-        let Some(e) = self.engine.as_mut() else { return };
+        let Some(e) = self.engine.as_mut() else { return false };
         if self.audition_key.as_deref() != Some(key.as_str()) {
             e.set_audition(af2_engine::soundfont::Audition::synth(inst, e.rate));
             self.audition_key = Some(key);
         }
-        e.note_on(pitch, velocity, pan);
+        true
     }
 
     pub(crate) fn mt_audition_off(&mut self, pitch: u8) {

@@ -21,3 +21,5 @@ af2_appcore = { path = "../af2_appcore" }
 serde_json = "1"
 af2-vst3 = { path = "../../upstream/crates/af2-vst3" }
 af2-separation = { path = "../../upstream/crates/af2-separation" }
+midir = "0.10.4"
+rtrb = "0.3"
