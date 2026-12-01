@@ -189,8 +189,27 @@ and linked crossfades; model and data folders; what Stop does, following
 the playhead, stopping at the selection's end, the time and frequency
 beside the mouse; the clock's time format (also on the clock's right-click).
 
-**Phase 5 (parity check):** done: [docs/parity-qt.md](docs/parity-qt.md) lists
-what matches upstream and what upstream has that this port doesn't yet.
+**Effects, MIDI and the Multitrack, continued**: the Parametric EQ's graph
+(drag band nodes; filters show their curve); file inputs for the Amp Model
+(.nam capture, cabinet) and Convolution Reverb (impulse response); generic
+controls for plug-ins without a window; the instrument window (every synth
+control, drum parts); Piano Roll pan, tuning and controller lanes, drum
+names, notes heard as drawn, cut / copy / paste / duplicate and note tools;
+MIDI keyboard input on armed MIDI tracks; the tempo map with glides, a
+bars-and-beats ruler, the overview strip; clip automation lanes.
+
+**3D Space**: layouts 2.0 to 7.1.4, headphones / stereo fold / speakers
+monitoring, the room panel, 3D buses, bed and binaural export, Channel
+Routing, and Spatialize to Surround in the Waveform editor.
+
+**Sessions and setup**: one-file sessions (`.audpack`), audio written into
+the session's media folder on save, Collect Session Media; workspaces,
+favorite effects, keyboard shortcuts; Audiform 1 import.
+
+**Phase 5 (parity check):** done, and the gaps it found are filled:
+[docs/parity-qt.md](docs/parity-qt.md) lists what matches upstream and the
+little that's still partial (upstream's custom-drawn windows for some
+effects use the generic controls window here).
 
 ## License
 
