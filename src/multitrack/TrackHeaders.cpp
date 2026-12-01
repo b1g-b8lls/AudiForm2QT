@@ -343,6 +343,8 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
         QMenu *inst = menu.addMenu(QObject::tr("Instrument"));
         af2::Editor &ed = p->session()->editor();
         const rust::Vec<int32_t> cur = ed.mt_instrument(id);
+        const rust::String plug = ed.mt_instrument_plugin(id);
+        const QString curPlug = QString::fromUtf8(plug.data(), static_cast<qsizetype>(plug.size()));
         auto *grp = new QActionGroup(inst);
         int k = 0;
         for (const rust::String &name : af2::synth_models()) {
@@ -352,7 +354,7 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
                                                  p->notifyEdited();
                                          });
             a->setCheckable(true);
-            a->setChecked(cur.size() == 2 && cur[1] < 0 && cur[0] == k);
+            a->setChecked(curPlug.isEmpty() && cur.size() == 2 && cur[1] < 0 && cur[0] == k);
             grp->addAction(a);
             ++k;
         }
@@ -365,9 +367,36 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
                                                  p->notifyEdited();
                                          });
             a->setCheckable(true);
-            a->setChecked(cur.size() == 2 && cur[1] == k);
+            a->setChecked(curPlug.isEmpty() && cur.size() == 2 && cur[1] == k);
             grp->addAction(a);
             ++k;
+        }
+        // Instrument plug-ins (VST3 / VST 2), each in a host process.
+        bool anyPlug = false;
+        for (const af2::PluginEntry &e : af2::plugin_list()) {
+            if (!e.instrument || !e.enabled)
+                continue;
+            if (!anyPlug)
+                inst->addSection(QObject::tr("Plug-ins"));
+            anyPlug = true;
+            const QString pid = QString::fromUtf8(e.id.data(), static_cast<qsizetype>(e.id.size()));
+            QAction *a = inst->addAction(QString::fromUtf8(e.name.data(), static_cast<qsizetype>(e.name.size())), parent,
+                                         [p, id, pid] {
+                                             const QByteArray b = pid.toUtf8();
+                                             if (p->session()->editor().mt_set_instrument_plugin(
+                                                     id, rust::Str(b.constData(), static_cast<size_t>(b.size()))))
+                                                 p->notifyEdited();
+                                         });
+            a->setCheckable(true);
+            a->setChecked(pid == curPlug);
+            grp->addAction(a);
+        }
+        if (!curPlug.isEmpty()) {
+            inst->addSeparator();
+            inst->addAction(QObject::tr("Back to the Built-in Synth"), parent, [p, id] {
+                if (p->session()->editor().mt_set_instrument_plugin(id, rust::Str()))
+                    p->notifyEdited();
+            });
         }
     }
     if (!t.isBus() && !t.isMidi()) {

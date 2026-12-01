@@ -54,6 +54,7 @@ qt_add_library(af2qt_ui STATIC
     src/dialogs/EffectDialog.cpp src/dialogs/EffectDialog.h
     src/dialogs/ExportDialog.cpp src/dialogs/ExportDialog.h
     src/dialogs/GenerateDialog.cpp src/dialogs/GenerateDialog.h
+    src/dialogs/PluginManagerDialog.cpp src/dialogs/PluginManagerDialog.h
     src/multitrack/MixerPanel.cpp src/multitrack/MixerPanel.h
     src/multitrack/MultitrackEditor.cpp src/multitrack/MultitrackEditor.h
     src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h

@@ -49,6 +49,7 @@
 #include "multitrack/MultitrackView.h"
 #include "multitrack/PianoRoll.h"
 #include "Theme.h"
+#include "dialogs/PluginManagerDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -1296,6 +1297,23 @@ private Q_SLOTS:
         // Back to System: the desktop's palette again.
         QVERIFY(Theme::instance()->apply("System"));
         QCOMPARE(QApplication::palette().color(QPalette::Window), systemWindow);
+    }
+
+    void pluginManagerAndRackPlugins() {
+        PluginManagerDialog dlg(m_win);
+        QVERIFY(dlg.findChild<QTableWidget *>("PluginTable"));
+        QCOMPARE(dlg.findChild<QLabel *>("PluginUnsupported") != nullptr, !af2::plugins_supported());
+        // The rack's Plug-ins menu says how to find some when none are known.
+        multitrackWithClip();
+        auto *rack = m_win->findChild<RackPanel *>();
+        QVERIFY(rack);
+        auto *plugs = rack->findChild<QMenu *>("RackPlugins");
+        QVERIFY(plugs);
+        Q_EMIT plugs->aboutToShow();
+        QVERIFY(!plugs->actions().isEmpty());
+        if (af2::plugin_list().empty())
+            QVERIFY(!plugs->actions().first()->isEnabled());
+        QVERIFY(m_win->findChild<QAction *>("PluginManager"));
     }
 
     void armingAndRecordingWithoutADevice() {

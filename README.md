@@ -143,7 +143,17 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   Current Theme As, Import Theme, Open Themes Folder. (Upstream's animated
   backdrops, pictures and glass are egui drawing and are not carried over.)
 
-Still to come in Phase 4: VST3 plug-ins and AI stem separation.
+- VST3 / VST 2 plug-ins through AudiForm 2's plug-in host: the app starts
+  itself again as a host process per maker (`--plugin-host`) and reads each
+  bundle in a scan process (`--plugin-scan`), so a crashing plug-in never
+  takes the app down. Effects > Audio Plug-in Manager (the plug-ins found,
+  on/off, your folders, Scan / Rescan All / Stop, what could not be read);
+  plug-ins in every rack's Add Effect > Plug-ins, opening their own window;
+  instrument plug-ins on MIDI tracks; their settings saved with the session.
+  **Note:** upstream's host loads plug-ins on Windows only so far, so on
+  Linux and macOS the manager says so and bundles are listed as unreadable.
+
+Still to come in Phase 4: AI stem separation.
 
 ## License
 

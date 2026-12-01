@@ -335,6 +335,8 @@ impl Editor {
             .filter_map(|m| Some((m.id, self.media_path(m.id)?)))
             .collect();
         let pr = self.project_mut().unwrap();
+        // Plug-ins' settings as their windows left them.
+        crate::plugins::capture_all(&mut pr.session);
         for (m, path) in paths {
             if let Some(item) = pr.session.media.iter_mut().find(|x| x.id == m) {
                 item.path = Some(path);

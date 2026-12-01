@@ -15,3 +15,4 @@ af2-fx = { path = "../../upstream/crates/af2-fx" }
 af2-engine = { path = "../../upstream/crates/af2-engine" }
 af2-interop = { path = "../../upstream/crates/af2-interop" }
 serde = { version = "1", features = ["derive"] }
+af2-vst3 = { path = "../../upstream/crates/af2-vst3" }

@@ -236,6 +236,15 @@ impl Editor {
         }
     }
 
+    /// Slot `slot` of rack `kind`/`id`, as it is.
+    pub(crate) fn rack_slot(&self, kind: u8, id: u64, slot: u32) -> Option<EffectSlot> {
+        if kind == FILE {
+            return self.file_rack().and_then(|(c, _)| c.get(slot as usize).cloned());
+        }
+        let p = self.multi.project.as_ref()?;
+        p.chain(owner(kind, id)?).and_then(|(c, _)| c.get(slot as usize).cloned())
+    }
+
     pub(crate) fn rack_slots(&self, kind: u8, id: u64) -> Vec<SlotInfo> {
         if kind == FILE {
             return self.file_rack().map(|(c, _)| c.iter().map(slot_info).collect()).unwrap_or_default();

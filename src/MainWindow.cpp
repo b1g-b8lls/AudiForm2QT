@@ -47,6 +47,7 @@
 #include "multitrack/MixerPanel.h"
 #include "multitrack/PianoRoll.h"
 #include "Theme.h"
+#include "dialogs/PluginManagerDialog.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
@@ -530,6 +531,12 @@ void MainWindow::buildEffectsMenu() {
     QAction *spot = menuAction(spec, tr("Spot Repair &Tool"), {}, this,
                                [this] { m_editor->tools()->setTool(SpectralTools::SpotRepair); });
     spot->setToolTip(tr("Paint over a sound in the spectrum; it is repaired when you let go"));
+    m->addSeparator();
+    QAction *pm = m->addAction(tr("Audio &Plug-in Manager…"), this, [this] {
+        PluginManagerDialog dlg(this);
+        dlg.exec();
+    });
+    pm->setObjectName("PluginManager");
 }
 
 void MainWindow::buildTransportMenu() {

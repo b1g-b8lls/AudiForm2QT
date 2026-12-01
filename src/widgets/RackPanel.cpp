@@ -64,6 +64,26 @@ RackPanel::RackPanel(Session *session, Project *project, QWidget *parent)
             sub->addAction(qs(e.name), this, [this, id] { addEffect(id, true); });
         }
     }
+    // Plug-ins (listed when shown: a scan may have found more).
+    QMenu *plugs = addMenu->addMenu(tr("Plug-ins"));
+    plugs->setObjectName("RackPlugins");
+    connect(plugs, &QMenu::aboutToShow, this, [this, plugs] {
+        plugs->clear();
+        QHash<QString, QMenu *> cats;
+        for (const af2::PluginEntry &p : af2::plugin_list()) {
+            if (p.instrument || !p.enabled)
+                continue;
+            const QString cat = qs(p.category);
+            QMenu *c = cats.value(cat);
+            if (!c)
+                cats.insert(cat, c = plugs->addMenu(cat));
+            const QString id = qs(p.id);
+            c->addAction(qs(p.name) + QStringLiteral(" (") + qs(p.maker) + QStringLiteral(")"), this,
+                         [this, id] { addEffect(id, true); });
+        }
+        if (plugs->isEmpty())
+            plugs->addAction(tr("None found: Effects > Audio Plug-in Manager scans for them"))->setEnabled(false);
+    });
     m_add->setMenu(addMenu);
     m_presets = new QToolButton(this);
     m_presets->setText(tr("Presets"));
@@ -323,6 +343,15 @@ int RackPanel::addEffect(const QString &id, bool open) {
 void RackPanel::openSlot(int index) {
     if (index < 0)
         return;
+    const rust::Vec<af2::SlotInfo> slots = m_session->editor().rack_slots(m_kind, m_id);
+    if (index < static_cast<int>(slots.size()) && qs(slots[index].effect).startsWith(QStringLiteral("vst3:"))) {
+        // A plug-in: its own window, from its host process.
+        const QByteArray title = qs(slots[index].name).toUtf8();
+        if (!m_session->editor().rack_open_plugin_window(m_kind, m_id, static_cast<uint32_t>(index),
+                                                         rust::Str(title.constData(), static_cast<size_t>(title.size()))))
+            Q_EMIT m_session->message(tr("This plug-in has no window of its own, or is not installed."));
+        return;
+    }
     auto *dlg = new EffectDialog(m_session, m_project, m_kind, m_id, index, this);
     dlg->setAttribute(Qt::WA_DeleteOnClose);
     dlg->show();

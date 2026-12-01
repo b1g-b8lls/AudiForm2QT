@@ -28,6 +28,7 @@ mod racks;
 mod record;
 mod midi;
 mod themes;
+mod plugins;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
@@ -35,6 +36,10 @@ use extras::{
     generator_noise_names, generator_wave_names, marker_kind_names, noise_psd_db, wave_at,
 };
 use record::rec_sources;
+use plugins::{
+    plugin_failed, plugin_folders, plugin_list, plugin_main, plugin_scan_start, plugin_scan_state, plugin_scan_stop,
+    plugin_set_enabled, plugin_set_user_folders, plugin_user_folders, plugins_init, plugins_supported,
+};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
@@ -365,6 +370,26 @@ mod ffi {
         length: f64,
         velocity: u8,
         channel: u8,
+    }
+
+    /// A scanned plug-in. `id` is its effect id (`vst3:<class id>`).
+    struct PluginEntry {
+        id: String,
+        name: String,
+        maker: String,
+        category: String,
+        instrument: bool,
+        enabled: bool,
+        has_editor: bool,
+        bundle: String,
+    }
+
+    #[derive(Default)]
+    struct ScanState {
+        running: bool,
+        done: u32,
+        total: u32,
+        current: String,
     }
 
     /// A theme in the list: its group ("" for the first, unheaded one).
@@ -791,6 +816,28 @@ mod ffi {
         fn export_progress(&self) -> f32;
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
+
+        // --- Plug-ins (VST3 and VST 2, each in a host process) ---
+        /// Starts as a plug-in host or scan process when the command line
+        /// says so (never returning); -1 for a normal start.
+        fn plugin_main(args: Vec<String>) -> i32;
+        fn plugins_init(data: &str);
+        /// AudiForm 2's plug-in host loads plug-ins on Windows only so far.
+        fn plugins_supported() -> bool;
+        fn plugin_list() -> Vec<PluginEntry>;
+        fn plugin_failed() -> Vec<String>;
+        fn plugin_set_enabled(id: &str, on: bool);
+        fn plugin_folders() -> Vec<String>;
+        fn plugin_user_folders() -> Vec<String>;
+        fn plugin_set_user_folders(folders: Vec<String>);
+        fn plugin_scan_start(all: bool) -> bool;
+        fn plugin_scan_state() -> ScanState;
+        fn plugin_scan_stop();
+        /// A plug-in slot's own window (false: none, or not a plug-in).
+        fn rack_open_plugin_window(&mut self, kind: u8, target: u64, slot: u32, title: &str) -> bool;
+        /// A MIDI track's instrument plug-in ("" for the built-in synth).
+        fn mt_set_instrument_plugin(&mut self, track: u64, id: &str) -> bool;
+        fn mt_instrument_plugin(&self, track: u64) -> String;
 
         // --- Themes (`data` is the app's data folder) ---
         fn theme_list(data: &str) -> Vec<ThemeEntry>;

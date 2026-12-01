@@ -167,6 +167,9 @@ pub fn catalog() -> Vec<(String, Vec<(String, String)>)> {
 }
 
 pub fn name(id: &str) -> String {
+    if af2_core::plugin::is_plugin(id) {
+        return plugin_found(id).map_or_else(|| "Missing plug-in".to_string(), |f| f.label());
+    }
     if let Some(e) = Effect::from_id(id) {
         return e.name().to_string();
     }
@@ -180,6 +183,9 @@ pub fn description(id: &str) -> String {
 /// Runs live in a chain (some built-ins only apply to a file: Normalize,
 /// Reverse...).
 pub fn is_live(id: &str) -> bool {
+    if af2_core::plugin::is_plugin(id) {
+        return true;
+    }
     Effect::from_id(id).map_or_else(|| af2_fx::info(id).is_some(), |e| e.realtime())
 }
 
@@ -256,6 +262,25 @@ pub fn presets(id: &str) -> Vec<(String, Vec<f32>)> {
 
 /// A slot of effect `id` at its defaults.
 pub fn new_slot(id: &str) -> EffectSlot {
+    if af2_core::plugin::is_plugin(id) {
+        // A plug-in: its own running copy, named for the session file.
+        let f = plugin_found(id);
+        let d = af2_core::plugin::PluginData {
+            inst: af2_core::plugin::new_inst(),
+            name: f.as_ref().map(|f| f.info.name.clone()).unwrap_or_default(),
+            vendor: f.as_ref().map(|f| f.maker()).unwrap_or_default(),
+            ..Default::default()
+        };
+        return EffectSlot {
+            position: None,
+            values: Vec::new(),
+            effect: id.to_string(),
+            bypass: false,
+            sidechain: None,
+            data: Some(d.to_json()),
+            ext_id: Some(af2_core::session::new_uuid()),
+        };
+    }
     EffectSlot {
         position: None,
         values: defaults(id),
@@ -359,7 +384,16 @@ impl Live for FxLive {
     }
 }
 
+/// The scanned plug-in of a `vst3:<class id>` effect.
+pub fn plugin_found(id: &str) -> Option<af2_vst3::Found> {
+    af2_vst3::manager().find(af2_vst3::cid_of(id)?)
+}
+
 fn factory(slot: &EffectSlot, rate: u32) -> Option<Box<dyn Live>> {
+    if af2_core::plugin::is_plugin(&slot.effect) {
+        // Runs in a plug-in host process (see af2-vst3).
+        return af2_vst3::build_live(slot, rate);
+    }
     let info = af2_fx::info(&slot.effect)?;
     let params = params_for(&slot.effect, &slot.values)?;
     let p = af2_fx::build_with(&slot.effect, rate, &params, slot.data.as_deref(), None)?;
@@ -411,6 +445,7 @@ pub fn register() {
     ONCE.call_once(|| {
         af2_dsp::live::register_factory(factory);
         af2_dsp::wide::register_wide_factory(wide_factory);
+        af2_dsp::instrument::register_instrument_factory(af2_vst3::build_instrument);
     });
 }
 

@@ -1,17 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include <QApplication>
+#include <QStandardPaths>
 #include <QCommandLineParser>
 #include <QTimer>
 
 #include "MainWindow.h"
+#include "rust/cxx.h"
+#include "af2_bridge_cxx/lib.h"
 
 int main(int argc, char *argv[]) {
+    // Started again as a plug-in host or scanner (see af2-vst3): that
+    // runs here, without a window, and never returns.
+    {
+        rust::Vec<rust::String> args;
+        for (int i = 0; i < argc; ++i)
+            args.push_back(rust::String(argv[i]));
+        af2::plugin_main(std::move(args));
+    }
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("AudiForm2QT"));
     QApplication::setOrganizationName(QStringLiteral("AudiForm2QT"));
     QApplication::setApplicationVersion(QStringLiteral(AF2QT_VERSION));
     QApplication::setDesktopFileName(QStringLiteral("audiform2qt"));
+    {
+        const QByteArray data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation).toUtf8();
+        af2::plugins_init(rust::Str(data.constData(), static_cast<size_t>(data.size())));
+    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QApplication::translate("main", "Qt frontend for AudiForm 2"));
