@@ -18,31 +18,55 @@ use af2_core::{ClipId, Session, TrackId, TrackKind};
 use crate::project::Project;
 
 /// Where a lane lives: a track's lanes or the master's.
-pub fn lanes_of(s: &Session, owner: Owner) -> Option<&Vec<Lane>> {
-    match owner {
-        Owner::Master => Some(&s.master_lanes),
-        Owner::Track(id) => s.tracks.iter().find(|t| t.id == id).map(|t| &t.lanes),
+/// Whose automation a lane is: a track's, the master's, or a clip's own
+/// (its points count from the clip's left edge).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaneOwner {
+    Track(TrackId),
+    Master,
+    Clip(ClipId),
+}
+
+impl From<Owner> for LaneOwner {
+    fn from(o: Owner) -> Self {
+        match o {
+            Owner::Track(id) => LaneOwner::Track(id),
+            Owner::Master => LaneOwner::Master,
+        }
     }
 }
 
-pub fn lanes_of_mut(s: &mut Session, owner: Owner) -> Option<&mut Vec<Lane>> {
-    match owner {
-        Owner::Master => Some(&mut s.master_lanes),
-        Owner::Track(id) => s.track_mut(id).map(|t| &mut t.lanes),
+pub fn lanes_of(s: &Session, owner: impl Into<LaneOwner>) -> Option<&Vec<Lane>> {
+    match owner.into() {
+        LaneOwner::Master => Some(&s.master_lanes),
+        LaneOwner::Track(id) => s.tracks.iter().find(|t| t.id == id).map(|t| &t.lanes),
+        LaneOwner::Clip(id) => s.find_clip(id).map(|(ti, ci)| &s.tracks[ti].clips[ci].props.lanes),
+    }
+}
+
+pub fn lanes_of_mut(s: &mut Session, owner: impl Into<LaneOwner>) -> Option<&mut Vec<Lane>> {
+    match owner.into() {
+        LaneOwner::Master => Some(&mut s.master_lanes),
+        LaneOwner::Track(id) => s.track_mut(id).map(|t| &mut t.lanes),
+        LaneOwner::Clip(id) => {
+            let (ti, ci) = s.find_clip(id)?;
+            Some(&mut s.tracks[ti].clips[ci].props.lanes)
+        }
     }
 }
 
 /// The chain a lane's owner runs (a track's, or the master's).
-pub fn chain_of(s: &Session, owner: Owner) -> Option<&Vec<af2_core::EffectSlot>> {
-    match owner {
-        Owner::Master => Some(&s.master_chain),
-        Owner::Track(id) => s.tracks.iter().find(|t| t.id == id).map(|t| &t.chain),
+pub fn chain_of(s: &Session, owner: impl Into<LaneOwner>) -> Option<&Vec<af2_core::EffectSlot>> {
+    match owner.into() {
+        LaneOwner::Master => Some(&s.master_chain),
+        LaneOwner::Track(id) => s.tracks.iter().find(|t| t.id == id).map(|t| &t.chain),
+        LaneOwner::Clip(id) => s.find_clip(id).map(|(ti, ci)| &s.tracks[ti].clips[ci].props.chain),
     }
 }
 
 /// The range a lane's values cover: an effect value's own (from its
 /// control), else the target's.
-pub fn lane_range(s: &Session, owner: Owner, target: &LaneTarget) -> (f64, f64) {
+pub fn lane_range(s: &Session, owner: impl Into<LaneOwner> + Copy, target: &LaneTarget) -> (f64, f64) {
     if let LaneTarget::Effect { slot, param, .. } = target {
         if let Some(sl) = chain_of(s, owner).and_then(|c| c.iter().find(|x| x.ext_id.as_deref() == Some(slot.as_str()))) {
             if let Some(c) = crate::fx::controls(&sl.effect).get(*param) {
@@ -54,7 +78,7 @@ pub fn lane_range(s: &Session, owner: Owner, target: &LaneTarget) -> (f64, f64) 
 }
 
 /// A lane's name: "Volume", or "Reverb: Decay" for an effect value.
-pub fn lane_label(s: &Session, owner: Owner, target: &LaneTarget) -> String {
+pub fn lane_label(s: &Session, owner: impl Into<LaneOwner> + Copy, target: &LaneTarget) -> String {
     if let LaneTarget::Effect { slot, param, .. } = target {
         if let Some(sl) = chain_of(s, owner).and_then(|c| c.iter().find(|x| x.ext_id.as_deref() == Some(slot.as_str()))) {
             if let Some(c) = crate::fx::controls(&sl.effect).get(*param) {
@@ -229,7 +253,7 @@ impl Project {
 
     /// Adds a lane for `target` (none if there is one already); returns
     /// its index.
-    pub fn add_lane(&mut self, owner: Owner, target: LaneTarget) -> Option<usize> {
+    pub fn add_lane(&mut self, owner: impl Into<LaneOwner> + Copy, target: LaneTarget) -> Option<usize> {
         if let Some(i) = lanes_of(&self.session, owner)?.iter().position(|l| l.target == target) {
             return Some(i);
         }
@@ -239,7 +263,7 @@ impl Project {
                 ls.push(Lane::new(target));
                 index = Some(ls.len() - 1);
             }
-            if let Owner::Track(id) = owner {
+            if let LaneOwner::Track(id) = owner.into() {
                 if let Some(t) = s.track_mut(id) {
                     t.show_lanes = true;
                 }
@@ -248,7 +272,7 @@ impl Project {
         index
     }
 
-    pub fn remove_lane(&mut self, owner: Owner, lane: usize) -> bool {
+    pub fn remove_lane(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize) -> bool {
         self.edit("Remove lane", |s| {
             if let Some(ls) = lanes_of_mut(s, owner) {
                 if lane < ls.len() {
@@ -258,7 +282,7 @@ impl Project {
         })
     }
 
-    pub fn set_lane_enabled(&mut self, owner: Owner, lane: usize, on: bool) -> bool {
+    pub fn set_lane_enabled(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize, on: bool) -> bool {
         self.edit(if on { "Lane on" } else { "Lane off" }, |s| {
             if let Some(l) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)) {
                 l.enabled = on;
@@ -267,7 +291,7 @@ impl Project {
     }
 
     /// Adds a point; returns its index (points stay in time order).
-    pub fn add_point(&mut self, owner: Owner, lane: usize, t: f64, v: f64) -> Option<usize> {
+    pub fn add_point(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize, t: f64, v: f64) -> Option<usize> {
         let mut index = None;
         let range = lanes_of(&self.session, owner)
             .and_then(|ls| ls.get(lane))
@@ -286,7 +310,7 @@ impl Project {
 
     /// Moves a point (live: inside begin_live / end_drag). It stays
     /// between its neighbours. Returns its index.
-    pub fn move_point(&mut self, owner: Owner, lane: usize, index: usize, t: f64, v: f64) -> usize {
+    pub fn move_point(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize, index: usize, t: f64, v: f64) -> usize {
         let Some(range) = lanes_of(&self.session, owner)
             .and_then(|ls| ls.get(lane))
             .map(|l| lane_range(&self.session, owner, &l.target))
@@ -309,7 +333,7 @@ impl Project {
         index
     }
 
-    pub fn delete_point(&mut self, owner: Owner, lane: usize, index: usize) -> bool {
+    pub fn delete_point(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize, index: usize) -> bool {
         self.edit("Delete point", |s| {
             if let Some(l) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)) {
                 if index < l.points.len() {
@@ -319,7 +343,7 @@ impl Project {
         })
     }
 
-    pub fn set_point_curve(&mut self, owner: Owner, lane: usize, index: usize, curve: Curve) -> bool {
+    pub fn set_point_curve(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize, index: usize, curve: Curve) -> bool {
         self.edit("Point curve", |s| {
             if let Some(p) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)).and_then(|l| l.points.get_mut(index)) {
                 p.curve = curve;
@@ -328,14 +352,14 @@ impl Project {
     }
 
     /// A lane for value `param` of the owner's effect in slot `slot`.
-    pub fn add_effect_lane(&mut self, owner: Owner, slot: usize, param: usize) -> Option<usize> {
+    pub fn add_effect_lane(&mut self, owner: impl Into<LaneOwner> + Copy, slot: usize, param: usize) -> Option<usize> {
         let s = chain_of(&self.session, owner)?.get(slot)?.clone();
         let ext = s.ext_id.clone()?;
         let key = af2_fx::info(&s.effect).and_then(|i| i.params.get(param).map(|p| p.key.to_string()));
         self.add_lane(owner, LaneTarget::Effect { slot: ext, param, key })
     }
 
-    pub fn clear_lane(&mut self, owner: Owner, lane: usize) -> bool {
+    pub fn clear_lane(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize) -> bool {
         self.edit("Clear lane", |s| {
             if let Some(l) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)) {
                 l.points.clear();

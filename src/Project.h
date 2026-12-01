@@ -4,6 +4,7 @@
 
 #include <QColor>
 #include <QHash>
+#include <QSet>
 #include <QList>
 #include <QPointF>
 #include <QObject>
@@ -121,6 +122,19 @@ public:
         m_shownLane.insert(owner, lane);
         Q_EMIT changed();
     }
+
+    // Clip automation: lanes of a clip go by owner -2 - its id. Which
+    // clips show theirs is view state.
+    static qint64 clipOwner(quint64 clip) { return -2 - static_cast<qint64>(clip); }
+    bool clipLanesShown(quint64 clip) const { return m_clipLanesShown.contains(clip); }
+    void showClipLanes(quint64 clip, bool on) {
+        if (on)
+            m_clipLanesShown.insert(clip);
+        else
+            m_clipLanesShown.remove(clip);
+        Q_EMIT changed();
+    }
+    QList<quint64> clipsShowingLanes() const { return m_clipLanesShown.values(); }
 
     // --- Several sessions (the one in front first) ---
     int sessionCount() const;
@@ -245,4 +259,5 @@ private:
     Session *m_s;
     quint64 m_lastVersion = 0;
     QHash<qint64, int> m_shownLane;
+    QSet<quint64> m_clipLanesShown;
 };

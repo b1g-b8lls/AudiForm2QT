@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use af2_appcore::fx;
 use af2_appcore::project_ops::{lane_label, lane_range, RackOwner};
-use af2_core::automation::Owner;
 use af2_core::{AudioBuffer, EffectSlot, Rack, Session};
 
 use crate::ffi::{FxCategory, FxControl, FxEntry, FxPreset, RackInfo, SlotInfo};
@@ -581,7 +580,14 @@ impl Editor {
     /// A lane for value `param` of the effect in slot `slot` of a track's
     /// (or the master's, owner -1) rack.
     pub(crate) fn mt_add_effect_lane(&mut self, owner_id: i64, slot: u32, param: u32) -> i32 {
-        let o = if owner_id < 0 { Owner::Master } else { Owner::Track(owner_id as u64) };
+        use af2_appcore::project_ops::LaneOwner;
+        let o = if owner_id <= -2 {
+            LaneOwner::Clip((-owner_id - 2) as u64)
+        } else if owner_id < 0 {
+            LaneOwner::Master
+        } else {
+            LaneOwner::Track(owner_id as u64)
+        };
         let i = self
             .multi
             .project
@@ -592,7 +598,7 @@ impl Editor {
     }
 
     /// A lane's range and name as the lanes draw them.
-    pub(crate) fn lane_view(&self, o: Owner, target: &af2_core::automation::LaneTarget) -> ((f64, f64), String) {
+    pub(crate) fn lane_view(&self, o: af2_appcore::project_ops::LaneOwner, target: &af2_core::automation::LaneTarget) -> ((f64, f64), String) {
         match self.multi.project.as_ref() {
             Some(p) => (lane_range(&p.session, o, target), lane_label(&p.session, o, target)),
             None => (target.range(), target.label()),

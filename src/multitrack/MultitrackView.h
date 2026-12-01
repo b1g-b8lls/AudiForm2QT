@@ -115,6 +115,7 @@ private:
     QList<MtTrack> m_tracks;
     QList<MtClip> m_clips;
     QHash<quint64, QList<MtLane>> m_trackLanes; // tracks showing lanes
+    QHash<quint64, QList<MtLane>> m_clipLanes;  // clips showing their own
     QList<MtLane> m_masterLanes;
     double m_playhead = -1;
     // A lane point being dragged.

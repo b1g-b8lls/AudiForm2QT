@@ -85,7 +85,8 @@ Roughly by how much they'd matter to a user.
   live waveform picture and drawn filter/envelope curves are not drawn
 - ✅ **Tempo**: the tempo map (changes at bars, glides), a bars-and-beats
   ruler and clock
-- ⬜ Clip automation lanes (track lanes are done) (`clip_lanes.rs`)
+- ✅ Clip automation lanes: volume, pan and the clip's own effect values,
+  drawn over the clip (right-click > Clip Automation), moving with it
 
 ### Recording and setup
 - ✅ **Preferences**: audio devices, autosave with recovery, backups,

@@ -1681,6 +1681,30 @@ private Q_SLOTS:
         QCOMPARE(QSettings().value("shortcuts/Effects/Diagnostics").toString(), QStringLiteral("Ctrl+Alt+D"));
     }
 
+    void clipAutomationLanes() {
+        multitrackWithClip();
+        const MtClip c = pr()->clips().first();
+        const qint64 owner = Project::clipOwner(c.id);
+        const int lane = pr()->addLane(owner, 0); // Volume
+        QCOMPARE(lane, 0);
+        pr()->showClipLanes(c.id, true);
+        QVERIFY(pr()->clipLanesShown(c.id));
+        // A point half a second into the clip, given in timeline time.
+        QCOMPARE(pr()->addPoint(owner, 0, c.start + 0.5, -6.0), 0);
+        const QList<MtLane> lanes = pr()->lanes(owner);
+        QCOMPARE(lanes.size(), 1);
+        QVERIFY(std::abs(lanes[0].points[0].x() - (c.start + 0.5)) < 1e-6);
+        QCOMPARE(lanes[0].points[0].y(), -6.0);
+        QCOMPARE(lanes[0].label, QStringLiteral("Volume"));
+        // Moving the clip carries its lane along.
+        QVERIFY(pr()->beginMove(c.id, c.start, false));
+        pr()->dragMove(c.start + 2.0, 0, 0.0, 0.0);
+        pr()->endGesture("Move clip");
+        QVERIFY(std::abs(pr()->lanes(owner)[0].points[0].x() - (c.start + 2.5)) < 1e-3);
+        QApplication::processEvents();
+        shot("clip-lane");
+    }
+
     void autosaveOffersNothingFromThisRun() {
         multitrackWithClip();
         QVERIFY(s()->editor().autosave_now() >= 1);

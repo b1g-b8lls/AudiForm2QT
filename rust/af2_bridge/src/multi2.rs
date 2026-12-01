@@ -14,11 +14,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use af2_appcore::project_ops::{lanes_of, only_track, stem_tracks};
+use af2_appcore::project_ops::{lanes_of, only_track, stem_tracks, LaneOwner};
 use af2_appcore::Project;
 use af2_core::automation::{apply, AutoWriter, AutomationMode, Curve, LaneTarget, Owner, Written};
 use af2_core::session::{ChannelSend, StretchKind, StretchMode};
-use af2_core::{AudioBuffer, MediaId, Session, TrackId};
+use af2_core::{AudioBuffer, ClipId, MediaId, Session, TrackId};
 use af2_engine::mix::LaneKind;
 
 use crate::ffi::{ClipProps, LaneInfo, MasterOpts, TrackOptions};
@@ -45,11 +45,15 @@ pub struct Parked {
     pub media_docs: HashMap<MediaId, u64>,
 }
 
-fn owner_of(owner: i64) -> Owner {
-    if owner < 0 {
-        Owner::Master
+/// A lane owner as the UI names it: a track id, -1 the master, -2 - id a
+/// clip (its points shown on the timeline, kept from its left edge).
+fn owner_of(owner: i64) -> LaneOwner {
+    if owner <= -2 {
+        LaneOwner::Clip((-owner - 2) as ClipId)
+    } else if owner < 0 {
+        LaneOwner::Master
     } else {
-        Owner::Track(owner as TrackId)
+        LaneOwner::Track(owner as TrackId)
     }
 }
 
@@ -73,11 +77,13 @@ fn target_of(code: u8) -> Option<LaneTarget> {
 }
 
 /// A lane's control as it is now: the fader, the pan, the effect's value.
-fn control_value(s: &Session, o: Owner, target: &LaneTarget) -> f64 {
+fn control_value(s: &Session, o: LaneOwner, target: &LaneTarget) -> f64 {
     match (o, target) {
-        (Owner::Master, LaneTarget::Volume) => s.master_db as f64,
-        (Owner::Track(id), LaneTarget::Volume) => s.tracks.iter().find(|t| t.id == id).map_or(0.0, |t| t.volume_db as f64),
-        (Owner::Track(id), LaneTarget::Pan) => s.tracks.iter().find(|t| t.id == id).map_or(0.0, |t| t.pan as f64),
+        (LaneOwner::Master, LaneTarget::Volume) => s.master_db as f64,
+        (LaneOwner::Track(id), LaneTarget::Volume) => s.tracks.iter().find(|t| t.id == id).map_or(0.0, |t| t.volume_db as f64),
+        (LaneOwner::Track(id), LaneTarget::Pan) => s.tracks.iter().find(|t| t.id == id).map_or(0.0, |t| t.pan as f64),
+        // A clip's volume lane is on top of its gain; its pan from the middle.
+        (LaneOwner::Clip(_), LaneTarget::Volume | LaneTarget::Pan) => 0.0,
         (_, LaneTarget::Effect { slot, param, .. }) => af2_appcore::project_ops::chain_of(s, o)
             .and_then(|c| c.iter().find(|x| x.ext_id.as_deref() == Some(slot.as_str())))
             .and_then(|x| x.values.get(*param))
@@ -353,6 +359,7 @@ impl Editor {
         let Some(lanes) = lanes_of(&p.session, o) else {
             return Vec::new();
         };
+        let off = self.lane_offset(o);
         lanes
             .iter()
             .map(|l| {
@@ -364,7 +371,7 @@ impl Editor {
                     .writing
                     .writer
                     .drafts()
-                    .find(|(ow, t, _)| *ow == o && **t == l.target)
+                    .find(|(ow, t, _)| LaneOwner::from(*ow) == o && **t == l.target)
                     .map(|(_, _, pts)| pts.to_vec());
                 LaneInfo {
                     target: target_code(&l.target),
@@ -372,7 +379,7 @@ impl Editor {
                     enabled: l.enabled,
                     min: lo,
                     max: hi,
-                    points: l.points.iter().flat_map(|q| [q.time, q.value, curve_code(q.curve)]).collect(),
+                    points: l.points.iter().flat_map(|q| [q.time + off, q.value, curve_code(q.curve)]).collect(),
                     draft: draft
                         .unwrap_or_default()
                         .iter()
@@ -401,15 +408,27 @@ impl Editor {
         self.edited_mt(ok)
     }
 
+    /// Where a lane's times start on the timeline: a clip's left edge, else 0.
+    fn lane_offset(&self, o: LaneOwner) -> f64 {
+        match o {
+            LaneOwner::Clip(id) => self.proj().and_then(|p| p.clip(id)).map_or(0.0, |c| c.start),
+            _ => 0.0,
+        }
+    }
+
     pub(crate) fn mt_add_point(&mut self, owner: i64, lane: u32, t: f64, v: f64) -> i32 {
-        let i = self.proj_mut().and_then(|p| p.add_point(owner_of(owner), lane as usize, t, v));
+        let o = owner_of(owner);
+        let t = t - self.lane_offset(o);
+        let i = self.proj_mut().and_then(|p| p.add_point(o, lane as usize, t, v));
         self.edited_mt(i.is_some());
         i.map_or(-1, |i| i as i32)
     }
 
     pub(crate) fn mt_move_point(&mut self, owner: i64, lane: u32, index: u32, t: f64, v: f64) {
+        let o = owner_of(owner);
+        let t = t - self.lane_offset(o);
         if let Some(p) = self.proj_mut() {
-            p.move_point(owner_of(owner), lane as usize, index as usize, t, v);
+            p.move_point(o, lane as usize, index as usize, t, v);
         }
         self.edited_mt(true);
     }
@@ -872,5 +891,32 @@ mod tests {
         assert!(e.mt_clips().is_empty());
         assert!(e.mt_close_session(0));
         assert!(!e.has_session());
+    }
+
+    #[test]
+    fn clip_lanes_count_from_the_clip_and_move_with_it() {
+        let mut e = crate::new_editor_for_tests();
+        e.docs.push(af2_appcore::Doc::new(None, AudioBuffer::new(8000, 1, 16000)));
+        e.current = Some(0);
+        e.set_multitrack(true);
+        assert!(e.mt_add_doc_clip(0, 0, 1.0));
+        let clip = e.mt_clips()[0].id as i64;
+        let owner = -2 - clip;
+        let lane = e.mt_add_lane(owner, 0);
+        assert_eq!(lane, 0);
+        // A point at 1.5 s on the timeline: half a second into the clip.
+        assert_eq!(e.mt_add_point(owner, 0, 1.5, -6.0), 0);
+        let l = &e.mt_lanes(owner)[0];
+        assert_eq!(l.value, 0.0, "a clip's volume lane starts at its gain");
+        assert!((l.points[0] - 1.5).abs() < 1e-9);
+        let p = e.multi.project.as_ref().unwrap();
+        assert!((p.clip(clip as u64).unwrap().props.lanes[0].points[0].time - 0.5).abs() < 1e-9, "kept from the clip's edge");
+        // The clip moves: so does its lane.
+        assert!(e.mt_begin_move(clip as u64, 1.2, false));
+        e.mt_drag_move(3.2, 0, 0.0, 0.0);
+        e.mt_end_drag("Move clip");
+        assert!((e.mt_lanes(owner)[0].points[0] - 3.5).abs() < 1e-6);
+        assert!(e.mt_delete_point(owner, 0, 0));
+        assert!(e.mt_lanes(owner)[0].points.is_empty());
     }
 }

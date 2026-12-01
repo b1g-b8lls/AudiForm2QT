@@ -100,6 +100,9 @@ void MultitrackView::reload() {
         if (m_project->trackOptions(t.id).show_lanes)
             m_trackLanes.insert(t.id, m_project->lanes(static_cast<qint64>(t.id)));
     m_masterLanes = m_project->hasSession() ? m_project->lanes(-1) : QList<MtLane>();
+    m_clipLanes.clear();
+    for (quint64 c : m_project->clipsShowingLanes())
+        m_clipLanes.insert(c, m_project->lanes(Project::clipOwner(c)));
     setScroll(m_scroll); // the content may have shrunk
     update();
 }
@@ -182,6 +185,17 @@ double MultitrackView::yToValue(const QRectF &a, const MtLane &l, double y) {
 
 QList<MultitrackView::ShownLane> MultitrackView::shownLanes() const {
     QList<ShownLane> out;
+    // Clips' own lanes first: over their clip, they take the mouse.
+    for (const MtClip &c : m_clips) {
+        const auto it = m_clipLanes.constFind(c.id);
+        if (it == m_clipLanes.constEnd() || it->isEmpty())
+            continue;
+        const qint64 owner = Project::clipOwner(c.id);
+        const int lane = std::clamp(m_project->shownLane(owner), 0, int(it->size()) - 1);
+        const MtLane &l = (*it)[lane];
+        const QRectF r = clipRect(c);
+        out << ShownLane{owner, lane, l, r.height() >= 34 ? r.adjusted(0, kNameH, 0, 0) : r, l.value};
+    }
     for (int i = 0; i < m_tracks.size(); ++i) {
         const MtTrack &t = m_tracks[i];
         const auto it = m_trackLanes.constFind(t.id);
@@ -223,7 +237,7 @@ MultitrackView::HitResult MultitrackView::laneHit(const QPointF &pp) const {
             h.hit = Hit::LaneLine;
             return h;
         }
-        if (s.owner < 0) {
+        if (s.owner == -1) {
             h.hit = Hit::None; // the master row has no clips under it
             return h;
         }
@@ -448,9 +462,19 @@ void MultitrackView::paintEvent(QPaintEvent *) {
         p.setPen(pal.color(QPalette::Midlight));
         p.drawLine(r.bottomLeft(), r.bottomRight());
     }
-    for (const ShownLane &l : shownLanes())
-        if (l.row.bottom() >= 0 && l.row.top() <= height())
+    for (const ShownLane &l : shownLanes()) {
+        if (l.row.bottom() < 0 || l.row.top() > height())
+            continue;
+        if (l.owner <= -2) {
+            // A clip's own lane: within the clip.
+            p.save();
+            p.setClipRect(l.row);
             drawLane(p, l);
+            p.restore();
+        } else {
+            drawLane(p, l);
+        }
+    }
 
     // Time selection.
     if (m_project->hasSelection()) {
@@ -845,6 +869,49 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
             if (ok && !n.trimmed().isEmpty())
                 p->renameClip(c.id, n.trimmed());
         });
+        if (!c.midi) {
+            // The clip's own automation: volume, pan, its effects' values.
+            QMenu *autom = menu.addMenu(tr("Clip Automation"));
+            const qint64 owner = Project::clipOwner(c.id);
+            auto show = [this, p, c, owner](int lane) {
+                if (lane < 0)
+                    return;
+                p->setShownLane(owner, lane);
+                p->showClipLanes(c.id, true);
+                reload();
+            };
+            autom->addAction(tr("Volume"), this, [p, owner, show] { show(p->addLane(owner, 0)); });
+            autom->addAction(tr("Pan"), this, [p, owner, show] { show(p->addLane(owner, 1)); });
+            const rust::Vec<af2::SlotInfo> slots = p->session()->editor().rack_slots(2, c.id);
+            for (size_t si = 0; si < slots.size(); ++si) {
+                if (!slots[si].live)
+                    continue;
+                const QString effect = QString::fromUtf8(slots[si].effect.data(), static_cast<qsizetype>(slots[si].effect.size()));
+                QMenu *fx = autom->addMenu(QString::fromUtf8(slots[si].name.data(), static_cast<qsizetype>(slots[si].name.size())));
+                const QByteArray eb = effect.toUtf8();
+                int k = 0;
+                for (const af2::FxControl &ctl : af2::fx_controls(rust::Str(eb.constData(), static_cast<size_t>(eb.size())))) {
+                    if (!ctl.hidden)
+                        fx->addAction(QString::fromUtf8(ctl.name.data(), static_cast<qsizetype>(ctl.name.size())), this,
+                                      [p, owner, show, si, k] { show(p->addEffectLane(owner, static_cast<int>(si), k)); });
+                    ++k;
+                }
+            }
+            const QList<MtLane> have = p->lanes(owner);
+            if (!have.isEmpty()) {
+                autom->addSeparator();
+                for (int i = 0; i < have.size(); ++i) {
+                    QAction *a = autom->addAction(tr("Show %1").arg(have[i].label), this, [show, i] { show(i); });
+                    a->setCheckable(true);
+                    a->setChecked(p->clipLanesShown(c.id) && p->shownLane(owner) == i);
+                }
+            }
+            if (p->clipLanesShown(c.id))
+                autom->addAction(tr("Hide Clip Automation"), this, [this, p, c] {
+                    p->showClipLanes(c.id, false);
+                    reload();
+                });
+        }
         menu.addSeparator();
         menu.addAction(c.midi ? tr("Open in Piano Roll") : tr("Open in Waveform Editor"), this,
                        [this, c] { Q_EMIT openClip(c.id); });
