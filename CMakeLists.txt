@@ -14,7 +14,7 @@ if(NOT EXISTS "${CMAKE_SOURCE_DIR}/upstream/Cargo.toml")
     message(FATAL_ERROR "The upstream submodule is missing: run `git submodule update --init`")
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.7 REQUIRED COMPONENTS Widgets)
 qt_standard_project_setup()
 
 # --- Rust core -----------------------------------------------------------

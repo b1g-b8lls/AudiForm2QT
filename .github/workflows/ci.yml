@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (tests, clippy)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libudev-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust
+      - name: Tests
+        run: cargo test -p af2_appcore -p af2_bridge
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+  qt:
+    name: Qt app and GUI tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libudev-dev ninja-build \
+            libgl1-mesa-dev libxkbcommon-dev libfontconfig1-dev
+      - name: Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          cache: true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: qt
+          workspaces: ". -> build/cargo/build"
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --parallel
+      - name: GUI tests
+        run: ctest --test-dir build --output-on-failure
+        env:
+          QT_QPA_PLATFORM: offscreen
+          AF2QT_TEST_SHOTS: ${{ runner.temp }}/shots
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-test-screenshots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore

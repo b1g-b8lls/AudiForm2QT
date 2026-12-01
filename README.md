@@ -1,5 +1,7 @@
 # AudiForm2QT
 
+[![CI](https://github.com/b1g-b8lls/AudiForm2QT/actions/workflows/ci.yml/badge.svg)](https://github.com/b1g-b8lls/AudiForm2QT/actions/workflows/ci.yml)
+
 > **Work in progress.** This port is incomplete and not ready for everyday
 > use. Expect missing features, rough edges and breaking changes.
 > [docs/parity-qt.md](docs/parity-qt.md) lists what works and what's still
@@ -27,7 +29,7 @@ tests/               GUI tests (QtTest, offscreen)
 
 ## Build
 
-Needs Qt ≥ 6.5, CMake ≥ 3.22, Ninja, a Rust toolchain (≥ 1.80) and, on
+Needs Qt ≥ 6.7, CMake ≥ 3.22, Ninja, a Rust toolchain (≥ 1.80) and, on
 Linux, the ALSA headers. [Corrosion](https://github.com/corrosion-rs/corrosion)
 is fetched at configure time.
 
