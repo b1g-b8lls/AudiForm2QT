@@ -4,6 +4,8 @@
 // curve), © The Audiform2 contributors, GPL-3.0-or-later.
 #include "multitrack/MixerPanel.h"
 
+#include "Theme.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QContextMenuEvent>
@@ -69,7 +71,8 @@ protected:
         p.fillRect(rect(), palette().color(QPalette::Base).darker(115));
         const double pos = MixerPanel::faderPos(m_db);
         const int h = static_cast<int>(pos * height());
-        const QColor c = m_db > -0.1 ? QColor(220, 60, 50) : m_db > -6 ? QColor(230, 190, 60) : QColor(80, 190, 110);
+        const Theme::Colors &tc = Theme::instance()->colors();
+        const QColor c = m_db > -0.1 ? tc.meterHigh : m_db > -6 ? tc.meterMid : tc.meterLow;
         p.fillRect(QRect(0, height() - h, width(), h), c);
     }
 

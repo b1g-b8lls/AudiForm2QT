@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+#pragma once
+
+#include <QColor>
+#include <QList>
+#include <QObject>
+#include <QPalette>
+#include <QString>
+
+// Themes (upstream's, plus the user's own `.af2theme` files in the data
+// folder's `themes`): applied as the application's palette, plus the
+// colours views draw that a palette has no role for. "System" keeps the
+// desktop's own look.
+class Theme : public QObject {
+    Q_OBJECT
+public:
+    struct Entry {
+        QString name, author, group;
+    };
+    struct Colors {
+        bool system = true;
+        QColor wave, waveCentre, playhead, marker, grid, selection;
+        QColor meterLow, meterMid, meterHigh;
+        QColor quiet; // the spectrum's quietest colour
+        QList<QColor> trackColors;
+    };
+
+    static Theme *instance();
+    static QString dataDir();
+
+    QList<Entry> list() const;
+    QString current() const { return m_name; }
+    const Colors &colors() const { return m_colors; }
+    // Applies theme `name` (and remembers it). False when there is none.
+    bool apply(const QString &name);
+    void applySaved(); // the remembered theme, or System
+    // Saves the current theme as a file of the user's own; its path, or
+    // an error in `error`.
+    QString saveCurrentAs(const QString &name, QString *error);
+    // Copies a theme file in and applies it; its name ("" on failure).
+    QString import(const QString &path, QString *error);
+
+Q_SIGNALS:
+    void changed();
+
+private:
+    Theme();
+    QString m_name;
+    Colors m_colors;
+    QPalette m_systemPalette;
+    QString m_systemStyle;
+};

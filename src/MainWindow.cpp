@@ -4,6 +4,9 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QLineEdit>
+#include <QUrl>
+#include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QDoubleSpinBox>
 #include <QApplication>
@@ -43,6 +46,7 @@
 #include "TimeFormat.h"
 #include "multitrack/MixerPanel.h"
 #include "multitrack/PianoRoll.h"
+#include "Theme.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
@@ -120,6 +124,7 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_session(new Session(this)), m_project(new Project(m_session, this)),
       m_stack(new QStackedWidget(this)), m_editor(new WaveformEditor(m_session, m_stack)),
       m_multi(new MultitrackEditor(m_project, m_stack)) {
+    Theme::instance()->applySaved();
     m_stack->addWidget(m_editor);
     m_stack->addWidget(m_multi);
     setCentralWidget(m_stack);
@@ -382,6 +387,64 @@ void MainWindow::buildViewMenu() {
     m_spectralViewAction->setCheckable(true);
     m_spectralViewAction->setChecked(e->isSpectralVisible());
     connect(m_spectralViewAction, &QAction::toggled, e, &WaveformEditor::setSpectralVisible);
+    m->addSeparator();
+    // Themes: listed when shown (the user's own files come and go).
+    QMenu *themes = m->addMenu(tr("&Theme"));
+    themes->setObjectName("ThemeMenu");
+    connect(themes, &QMenu::aboutToShow, this, [this, themes] {
+        themes->clear();
+        Theme *th = Theme::instance();
+        auto *group = new QActionGroup(themes);
+        QString last = QStringLiteral("\x01");
+        for (const Theme::Entry &t : th->list()) {
+            if (t.group != last) {
+                if (last != QStringLiteral("\x01"))
+                    themes->addSeparator();
+                if (!t.group.isEmpty())
+                    themes->addSection(t.group);
+                last = t.group;
+            }
+            QAction *a = themes->addAction(t.name, this, [th, name = t.name] { th->apply(name); });
+            a->setObjectName("Theme:" + t.name);
+            a->setToolTip(t.author);
+            a->setCheckable(true);
+            a->setChecked(t.name == th->current());
+            group->addAction(a);
+        }
+        themes->addSeparator();
+        themes->addAction(tr("Save Current Theme As…"), this, [this, th] {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, tr("Save Theme"), tr("Name of your theme:"),
+                                                       QLineEdit::Normal, th->current() + tr(" (mine)"), &ok);
+            if (!ok || name.trimmed().isEmpty())
+                return;
+            QString error;
+            const QString path = th->saveCurrentAs(name.trimmed(), &error);
+            if (path.isEmpty())
+                QMessageBox::warning(this, tr("Save Theme"), error);
+            else
+                statusBar()->showMessage(tr("Saved as %1: edit it, then pick it from View > Theme.").arg(path), 8000);
+        });
+        themes->addAction(tr("Import Theme…"), this, [this, th] {
+            const QString path = QFileDialog::getOpenFileName(this, tr("Import Theme"), QString(),
+                                                              tr("AudiForm 2 themes (*.af2theme *.af27theme *.json)"));
+            if (path.isEmpty())
+                return;
+            QString error;
+            if (th->import(path, &error).isEmpty())
+                QMessageBox::warning(this, tr("Import Theme"), error);
+        });
+        themes->addAction(tr("Open Themes Folder"), this, [] {
+            const QString dir = Theme::dataDir() + "/themes";
+            QDir().mkpath(dir);
+            QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+        });
+    });
+    connect(Theme::instance(), &Theme::changed, this, [this] {
+        // Views with cached pictures redraw in the new colours.
+        for (QWidget *w : findChildren<QWidget *>())
+            w->update();
+    });
     m->addSeparator();
     m->addAction(m_toolBar->toggleViewAction());
 

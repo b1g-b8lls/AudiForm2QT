@@ -27,6 +27,7 @@ mod multi2;
 mod racks;
 mod record;
 mod midi;
+mod themes;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
@@ -34,6 +35,7 @@ use extras::{
     generator_noise_names, generator_wave_names, marker_kind_names, noise_psd_db, wave_at,
 };
 use record::rec_sources;
+use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
 use spec::{hz_to_u, u_to_hz, SpecState};
@@ -363,6 +365,44 @@ mod ffi {
         length: f64,
         velocity: u8,
         channel: u8,
+    }
+
+    /// A theme in the list: its group ("" for the first, unheaded one).
+    struct ThemeEntry {
+        name: String,
+        author: String,
+        group: String,
+    }
+
+    /// A theme's colours (0xRRGGBB).
+    #[derive(Default)]
+    struct ThemeColors {
+        found: bool,
+        /// The desktop's own colours (Qt's palette as it started).
+        system: bool,
+        dark: bool,
+        background: u32,
+        panel: u32,
+        panel_raised: u32,
+        border: u32,
+        text: u32,
+        text_dim: u32,
+        accent: u32,
+        accent_alt: u32,
+        wave_peak: u32,
+        wave_centre: u32,
+        wave_background: u32,
+        grid: u32,
+        selection: u32,
+        selection_alpha: u8,
+        playhead: u32,
+        marker: u32,
+        spectrum: Vec<u32>,
+        meter_low: u32,
+        meter_mid: u32,
+        meter_high: u32,
+        track_colors: Vec<u32>,
+        font_scale: f32,
     }
 
     #[derive(Default)]
@@ -751,6 +791,13 @@ mod ffi {
         fn export_progress(&self) -> f32;
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
+
+        // --- Themes (`data` is the app's data folder) ---
+        fn theme_list(data: &str) -> Vec<ThemeEntry>;
+        /// The theme's colours; the spectral display takes its spectrum.
+        fn theme_apply(data: &str, name: &str) -> ThemeColors;
+        fn theme_save_as(data: &str, name: &str, as_name: &str) -> Result<String>;
+        fn theme_import(data: &str, path: &str) -> Result<String>;
 
         // --- MIDI ---
         fn synth_models() -> Vec<String>;

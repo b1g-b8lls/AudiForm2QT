@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "widgets/LevelMeter.h"
 
+#include "Theme.h"
+
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
@@ -51,9 +53,8 @@ void LevelMeter::paintEvent(QPaintEvent *) {
         const Channel &c = m_ch[i];
         const QRectF lane(r.left() + 1, r.top() + 1 + i * (barH + 1), r.width() - 2, barH);
         const double f = fraction(c.db);
-        QColor fill = c.db > -0.1 ? QColor(220, 50, 47)
-                    : c.db > -6.0 ? QColor(230, 170, 30)
-                                  : pal.color(QPalette::Highlight);
+        const Theme::Colors &tc = Theme::instance()->colors();
+        QColor fill = c.db > -0.1 ? tc.meterHigh : c.db > -6.0 ? tc.meterMid : tc.meterLow;
         p.fillRect(QRectF(lane.left(), lane.top(), lane.width() * f, lane.height()), fill);
         if (c.holdDb > kFloorDb) {
             const double hx = lane.left() + lane.width() * fraction(c.holdDb);

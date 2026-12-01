@@ -6,6 +6,7 @@
 // editor works without one).
 
 #include <QAction>
+#include <QMenu>
 #include <QComboBox>
 #include <QDataStream>
 #include <QFile>
@@ -47,6 +48,7 @@
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "multitrack/PianoRoll.h"
+#include "Theme.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -182,6 +184,7 @@ private Q_SLOTS:
         QSettings().remove("multitrack/mixerShown");
         QSettings().remove("saveAs"); // the export dialog starts from its defaults
         QSettings().remove("export");
+        QSettings().remove("theme"); // the desktop's own look
         m_win = new MainWindow;
         m_win->resize(1000, 600);
         m_win->show();
@@ -1263,6 +1266,36 @@ private Q_SLOTS:
         pr()->deleteClips();
         QCOMPARE(roll->clip(), quint64(0));
         QVERIFY(!roll->isEnabled());
+    }
+
+    void themesRecolourTheApp() {
+        const QColor systemWindow = QApplication::palette().color(QPalette::Window);
+        auto *menu = m_win->findChild<QMenu *>("ThemeMenu");
+        QVERIFY(menu);
+        Q_EMIT menu->aboutToShow();
+        auto *lite = m_win->findChild<QAction *>("Theme:Studio Lite");
+        QVERIFY(lite);
+        QVERIFY(m_win->findChild<QAction *>("Theme:System")->isChecked());
+        lite->trigger();
+        QCOMPARE(Theme::instance()->current(), QStringLiteral("Studio Lite"));
+        QCOMPARE(QSettings().value("theme/name").toString(), QStringLiteral("Studio Lite"));
+        QVERIFY(!Theme::instance()->colors().system);
+        QCOMPARE(QApplication::style()->name().toLower(), QStringLiteral("fusion"));
+        QVERIFY(QApplication::palette().color(QPalette::Window) != systemWindow);
+        QApplication::processEvents();
+        shot("theme-studio-lite");
+        // Saved as a file of your own, it is listed under Your Themes.
+        QString error;
+        const QString path = Theme::instance()->saveCurrentAs("Test Lite", &error);
+        QVERIFY2(!path.isEmpty(), qPrintable(error));
+        bool listed = false;
+        for (const Theme::Entry &e : Theme::instance()->list())
+            listed |= e.name == "Test Lite" && e.group == "Your Themes";
+        QVERIFY(listed);
+        QFile::remove(path);
+        // Back to System: the desktop's palette again.
+        QVERIFY(Theme::instance()->apply("System"));
+        QCOMPARE(QApplication::palette().color(QPalette::Window), systemWindow);
     }
 
     void armingAndRecordingWithoutADevice() {

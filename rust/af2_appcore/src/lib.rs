@@ -18,6 +18,8 @@ pub mod rack_presets;
 pub mod record;
 pub mod spec_sel;
 pub mod spectral;
+pub mod classic_themes;
+pub mod theme;
 
 pub use channels::ChannelSet;
 pub use doc::{Doc, Place, Snapshot};

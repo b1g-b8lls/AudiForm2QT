@@ -48,6 +48,7 @@ qt_add_library(af2qt_ui STATIC
     src/MainWindow.cpp src/MainWindow.h
     src/Project.cpp src/Project.h
     src/Session.cpp src/Session.h
+    src/Theme.cpp src/Theme.h
     src/TimeFormat.h
     src/dialogs/ClipPropertiesDialog.cpp src/dialogs/ClipPropertiesDialog.h
     src/dialogs/EffectDialog.cpp src/dialogs/EffectDialog.h

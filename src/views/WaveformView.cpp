@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/WaveformView.h"
 
+#include "Theme.h"
+
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
@@ -81,7 +83,7 @@ void WaveformView::drawChannel(QPainter &p, int ch, const QRectF &lane, int colu
     p.setPen(QPen(pal.color(QPalette::Mid), 0, Qt::DotLine));
     p.drawLine(QPointF(lane.left(), mid), QPointF(lane.right(), mid));
 
-    const QColor wave = pal.color(QPalette::Highlight);
+    const QColor wave = Theme::instance()->colors().system ? pal.color(QPalette::Highlight) : Theme::instance()->colors().wave;
     const double startFrame = m_view->start() * rate;
     const double perColumn = m_view->length() * rate / columns;
 

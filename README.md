@@ -136,8 +136,14 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
 - Piano Roll dock (double-click a MIDI clip): Draw and Select tools, move and
   stretch notes on the grid (Alt leaves it), box select, right-click or Delete
   to remove, Quantize (Q), a velocity lane; every gesture one undo step
+- View > Theme: upstream's built-in themes (Zero Point, Studio Lite, the Neon,
+  Legacy and Aesthetics groups) and your own `.af2theme` files, applied as the
+  app's palette with the theme's waveform, playhead, marker, meter and
+  spectrogram colours; System (the default) keeps the desktop's look; Save
+  Current Theme As, Import Theme, Open Themes Folder. (Upstream's animated
+  backdrops, pictures and glass are egui drawing and are not carried over.)
 
-Still to come in Phase 4: VST3 plug-ins, themes, and AI stem separation.
+Still to come in Phase 4: VST3 plug-ins and AI stem separation.
 
 ## License
 

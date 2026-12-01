@@ -114,6 +114,7 @@ dependencies = [
  "af2-fx",
  "af2-interop",
  "af2-io",
+ "serde",
  "serde_json",
 ]
 

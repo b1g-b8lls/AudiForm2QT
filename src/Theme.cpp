@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+#include "Theme.h"
+
+#include "rust/cxx.h"
+#include "af2_bridge_cxx/lib.h"
+
+#include <QApplication>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStyle>
+#include <QStyleFactory>
+
+namespace {
+QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+QColor rgb(uint32_t c) { return QColor::fromRgb((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff); }
+QColor mix(const QColor &a, const QColor &b, double t) {
+    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
+                            a.blueF() + (b.blueF() - a.blueF()) * t);
+}
+struct Utf8 {
+    QByteArray b;
+    explicit Utf8(const QString &s) : b(s.toUtf8()) {}
+    operator rust::Str() const { return rust::Str(b.constData(), static_cast<size_t>(b.size())); }
+};
+} // namespace
+
+Theme *Theme::instance() {
+    static Theme *t = new Theme;
+    return t;
+}
+
+Theme::Theme() : QObject(qApp) {
+    m_systemPalette = QApplication::palette();
+    m_systemStyle = QApplication::style() ? QApplication::style()->name() : QString();
+    m_name = QStringLiteral("System");
+}
+
+QString Theme::dataDir() { return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation); }
+
+QList<Theme::Entry> Theme::list() const {
+    QList<Entry> out;
+    for (const af2::ThemeEntry &e : af2::theme_list(Utf8(dataDir())))
+        out << Entry{qs(e.name), qs(e.author), qs(e.group)};
+    return out;
+}
+
+bool Theme::apply(const QString &name) {
+    const af2::ThemeColors t = af2::theme_apply(Utf8(dataDir()), Utf8(name));
+    if (!t.found)
+        return false;
+    m_name = name;
+    QSettings().setValue("theme/name", name);
+    Colors c;
+    c.system = t.system;
+    for (uint32_t k : t.track_colors)
+        c.trackColors << rgb(k);
+    if (t.system) {
+        if (!m_systemStyle.isEmpty() && QApplication::style()->name() != m_systemStyle)
+            QApplication::setStyle(QStyleFactory::create(m_systemStyle));
+        QApplication::setPalette(m_systemPalette);
+        const QPalette &p = m_systemPalette;
+        c.wave = c.waveCentre = c.selection = p.color(QPalette::Highlight);
+        c.playhead = p.color(QPalette::Accent);
+        c.marker = p.color(QPalette::Link);
+        c.grid = p.color(QPalette::Mid);
+        c.meterLow = p.color(QPalette::Highlight);
+        c.meterMid = QColor(230, 170, 30);
+        c.meterHigh = QColor(220, 50, 47);
+        c.quiet = QColor(3, 5, 12);
+    } else {
+        if (QApplication::style()->name().compare("fusion", Qt::CaseInsensitive) != 0)
+            QApplication::setStyle(QStyleFactory::create("Fusion"));
+        const QColor panel = rgb(t.panel), raised = rgb(t.panel_raised), text = rgb(t.text), dim = rgb(t.text_dim);
+        const QColor view = rgb(t.wave_background), grid = rgb(t.grid), accent = rgb(t.accent);
+        QPalette p;
+        for (QPalette::ColorGroup g : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+            const bool off = g == QPalette::Disabled;
+            p.setColor(g, QPalette::Window, panel);
+            p.setColor(g, QPalette::WindowText, off ? dim : text);
+            p.setColor(g, QPalette::Base, view);
+            p.setColor(g, QPalette::AlternateBase, mix(view, grid, 0.5));
+            p.setColor(g, QPalette::Text, off ? dim : text);
+            p.setColor(g, QPalette::PlaceholderText, dim);
+            p.setColor(g, QPalette::Button, raised);
+            p.setColor(g, QPalette::ButtonText, off ? dim : text);
+            p.setColor(g, QPalette::BrightText, rgb(t.accent_alt));
+            p.setColor(g, QPalette::Highlight, off ? mix(accent, panel, 0.5) : accent);
+            p.setColor(g, QPalette::HighlightedText, t.dark ? QColor(10, 10, 14) : QColor(255, 255, 255));
+            p.setColor(g, QPalette::Accent, rgb(t.playhead));
+            p.setColor(g, QPalette::Link, rgb(t.marker));
+            p.setColor(g, QPalette::LinkVisited, rgb(t.accent_alt));
+            p.setColor(g, QPalette::ToolTipBase, raised);
+            p.setColor(g, QPalette::ToolTipText, text);
+            p.setColor(g, QPalette::Light, mix(raised, text, 0.25));
+            p.setColor(g, QPalette::Midlight, rgb(t.border));
+            p.setColor(g, QPalette::Mid, grid.lightnessF() == view.lightnessF() ? rgb(t.border) : mix(grid, text, 0.15));
+            p.setColor(g, QPalette::Dark, rgb(t.background));
+            p.setColor(g, QPalette::Shadow, rgb(t.background).darker(150));
+        }
+        QApplication::setPalette(p);
+        c.wave = rgb(t.wave_peak);
+        c.waveCentre = rgb(t.wave_centre);
+        c.playhead = rgb(t.playhead);
+        c.marker = rgb(t.marker);
+        c.grid = grid;
+        c.selection = rgb(t.selection);
+        c.selection.setAlpha(t.selection_alpha);
+        c.meterLow = rgb(t.meter_low);
+        c.meterMid = rgb(t.meter_mid);
+        c.meterHigh = rgb(t.meter_high);
+        c.quiet = t.spectrum.empty() ? QColor(3, 5, 12) : rgb(t.spectrum[0]);
+    }
+    m_colors = c;
+    Q_EMIT changed();
+    return true;
+}
+
+void Theme::applySaved() {
+    const QString saved = QSettings().value("theme/name", QStringLiteral("System")).toString();
+    if (!apply(saved))
+        apply(QStringLiteral("System"));
+}
+
+QString Theme::saveCurrentAs(const QString &name, QString *error) {
+    try {
+        return qs(af2::theme_save_as(Utf8(dataDir()), Utf8(m_name), Utf8(name)));
+    } catch (const rust::Error &e) {
+        if (error)
+            *error = QString::fromUtf8(e.what());
+        return {};
+    }
+}
+
+QString Theme::import(const QString &path, QString *error) {
+    try {
+        const QString name = qs(af2::theme_import(Utf8(dataDir()), Utf8(path)));
+        apply(name);
+        return name;
+    } catch (const rust::Error &e) {
+        if (error)
+            *error = QString::fromUtf8(e.what());
+        return {};
+    }
+}

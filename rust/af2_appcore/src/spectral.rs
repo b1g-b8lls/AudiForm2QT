@@ -103,17 +103,30 @@ const STOPS: [[u8; 3]; 7] = [
     [255, 255, 255],
 ];
 
-/// 256 colours from quiet to loud, as 0xFFRRGGBB. (Upstream also evens
-/// out the stops' lightness per theme; the default theme's stops already
-/// rise steadily, so plain interpolation is close.)
+/// The theme's spectrum colours (quietest first), when it has its own.
+static THEME_STOPS: std::sync::RwLock<Vec<[u8; 3]>> = std::sync::RwLock::new(Vec::new());
+
+/// The spectrum colours the display uses from now on (fewer than two:
+/// the default theme's).
+pub fn set_stops(stops: Vec<[u8; 3]>) {
+    if let Ok(mut s) = THEME_STOPS.write() {
+        *s = stops;
+    }
+}
+
+/// 256 colours from quiet to loud, as 0xFFRRGGBB, from the theme's stops.
+/// (Upstream also evens out the stops' lightness per theme; plain
+/// interpolation is close for the built-in themes.)
 pub fn color_lut() -> [u32; 256] {
+    let theme = THEME_STOPS.read().map(|s| s.clone()).unwrap_or_default();
+    let stops: &[[u8; 3]] = if theme.len() >= 2 { &theme } else { &STOPS };
     let mut lut = [0u32; 256];
-    let n = STOPS.len();
+    let n = stops.len();
     for (i, out) in lut.iter_mut().enumerate() {
         let t = i as f32 / 255.0 * (n - 1) as f32;
         let k = (t.floor() as usize).min(n - 2);
         let f = t - k as f32;
-        let (a, b) = (STOPS[k], STOPS[k + 1]);
+        let (a, b) = (stops[k], stops[k + 1]);
         let c = |j: usize| (a[j] as f32 + (b[j] as f32 - a[j] as f32) * f).round() as u32;
         *out = 0xFF00_0000 | (c(0) << 16) | (c(1) << 8) | c(2);
     }

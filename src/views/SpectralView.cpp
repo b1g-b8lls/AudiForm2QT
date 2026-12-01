@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/SpectralView.h"
 
+#include "Theme.h"
+
 #include <QActionGroup>
 #include <QContextMenuEvent>
 #include <QCoreApplication>
@@ -61,6 +63,12 @@ SpectralView::SpectralView(Session *session, TimeView *view, SpectralTools *tool
     m_logStep = std::clamp(settings.value("spectral/logStep", kDefaultLogStep).toInt(), 0, kLogSteps);
     m_fft = std::clamp(settings.value("spectral/fft", kDefaultFft).toInt(), 512, 16384);
     session->setSpectralFft(m_fft);
+    // A new theme: its spectrum colours.
+    connect(Theme::instance(), &Theme::changed, this, [this] {
+        m_image = QImage();
+        m_imageKey = Key();
+        invalidate();
+    });
 
     // The floating bar over a selection.
     m_bar = new QFrame(this);
@@ -148,7 +156,7 @@ SpectralView::Key SpectralView::currentKey(qreal dpr) const {
 void SpectralView::drawContent(QPainter &p, qreal dpr) {
     const Key key = currentKey(dpr);
     const QRectF area(kLabelWidth, 0, width() - kLabelWidth, height());
-    p.fillRect(area, QColor(3, 5, 12)); // the quietest colour
+    p.fillRect(area, Theme::instance()->colors().quiet); // the quietest colour
 
     if (!m_image.isNull() && m_imageKey.doc == key.doc && m_imageKey.version == key.version) {
         // The picture where its time falls now (exact when the view has
