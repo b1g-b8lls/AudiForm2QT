@@ -1401,7 +1401,7 @@ private Q_SLOTS:
     void preferencesPagesReachTheApp() {
         PreferencesDialog dlg(s(), m_win);
         QCOMPARE(dlg.pageNames(),
-                 QStringList({"General", "Appearance", "Audio Devices", "Autosave", "Multitrack", "Clips",
+                 QStringList({"General", "Appearance", "Audio Devices", "Autosave", "Session Media", "Multitrack", "Clips",
                               "Audio Separation", "Cache and Files", "Playback and Recording", "Time Display"}));
         // Time Display: the clock in samples (tone.wav is 8 kHz, cursor at 0).
         auto *clock = m_win->findChild<QLabel *>("Clock");

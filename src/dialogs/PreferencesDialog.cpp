@@ -9,6 +9,7 @@
 #include "af2_bridge_cxx/lib.h"
 
 #include <QCheckBox>
+#include <QLineEdit>
 #include <QUrl>
 #include <QDir>
 #include <QDesktopServices>
@@ -56,6 +57,13 @@ af2::DeviceSetup savedSetup() {
     return d;
 }
 
+void configureMedia(Session *session) {
+    const QSettings s;
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/cache");
+    session->editor().media_configure(s.value("prefs/copyOnSave", true).toBool(),
+                                      Utf8(s.value("prefs/mediaFolder", QStringLiteral("Audio")).toString()), Utf8(cache));
+}
+
 void configureAutosave(Session *session) {
     const QSettings s;
     session->editor().autosave_configure(Utf8(PreferencesDialog::autosaveDir()),
@@ -72,6 +80,7 @@ QString PreferencesDialog::autosaveDir() {
 
 void PreferencesDialog::applySaved(Session *session) {
     configureAutosave(session);
+    configureMedia(session);
     session->editor().set_clip_tails(Prefs::clipTails());
     session->editor().set_crossfade_prefs(Prefs::autoCrossfade(), Prefs::linkCrossfades());
     const af2::DeviceSetup d = savedSetup();
@@ -96,6 +105,7 @@ PreferencesDialog::PreferencesDialog(Session *session, QWidget *parent) : QDialo
     add(tr("Appearance"), appearancePage());
     add(tr("Audio Devices"), audioPage());
     add(tr("Autosave"), autosavePage());
+    add(tr("Session Media"), sessionMediaPage());
     add(tr("Multitrack"), multitrackPage());
     add(tr("Clips"), clipsPage());
     add(tr("Audio Separation"), separationPage());
@@ -179,6 +189,34 @@ QWidget *PreferencesDialog::appearancePage() {
         m_theme->addItem(t.group.isEmpty() ? t.name : QStringLiteral("%1 — %2").arg(t.group, t.name), t.name);
     g->layout()->addWidget(m_theme);
     g->layout()->addWidget(note(g, tr("Also in View > Theme, with Save Current Theme As and Import.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::sessionMediaPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("Saving sessions"));
+    g->layout()->addWidget(new QLabel(tr("New sessions save as:"), g));
+    m_storageGroup = new QButtonGroup(g);
+    auto *folder = new QRadioButton(tr("Audio in the session's folder (.audfrm)"), g);
+    auto *one = new QRadioButton(tr("Everything in one file (.audpack)"), g);
+    one->setObjectName("PrefOneFile");
+    m_storageGroup->addButton(folder, 0);
+    m_storageGroup->addButton(one, 1);
+    g->layout()->addWidget(folder);
+    g->layout()->addWidget(one);
+    QGroupBox *m = group(page, v, tr("Audio from elsewhere (folder sessions)"));
+    m->layout()->addWidget(flag(m, "copyOnSave", true, tr("Copy it into the session's audio folder when the session is saved")));
+    auto *row = new QHBoxLayout;
+    row->addWidget(new QLabel(tr("Audio folder name:"), m));
+    m_mediaFolder = new QLineEdit(m);
+    m_mediaFolder->setObjectName("PrefMediaFolder");
+    row->addWidget(m_mediaFolder);
+    static_cast<QVBoxLayout *>(m->layout())->addLayout(row);
+    m->layout()->addWidget(note(m, tr("Audio with no file of its own yet (a recording, a new or generated file) is always written "
+                                      "there when the session is saved. File > Collect Session Media copies in everything "
+                                      "the session uses.")));
     v->addStretch();
     return page;
 }
@@ -454,6 +492,8 @@ void PreferencesDialog::load() {
     m_theme->setCurrentIndex(std::max(0, m_theme->findData(Theme::instance()->current())));
     m_stopGroup->button(Prefs::returnOnStop() ? 1 : 0)->setChecked(true);
     m_timeGroup->button(Prefs::timeFormat())->setChecked(true);
+    m_storageGroup->button(s.value("prefs/onefile", false).toBool() ? 1 : 0)->setChecked(true);
+    m_mediaFolder->setText(s.value("prefs/mediaFolder", QStringLiteral("Audio")).toString());
     m_autosave->setChecked(s.value("prefs/autosave", kAutosave).toBool());
     m_minutes->setValue(s.value("prefs/autosaveMinutes", kMinutes).toInt());
     m_minutes->setEnabled(m_autosave->isChecked());
@@ -475,6 +515,9 @@ bool PreferencesDialog::apply() {
     s.setValue("prefs/startInMultitrack", m_startup->currentIndex() == 1);
     s.setValue("prefs/returnOnStop", m_stopGroup->checkedId() == 1);
     s.setValue("prefs/timeFormat", std::max(0, m_timeGroup->checkedId()));
+    s.setValue("prefs/onefile", m_storageGroup->checkedId() == 1);
+    s.setValue("prefs/mediaFolder", m_mediaFolder->text().trimmed().isEmpty() ? QStringLiteral("Audio") : m_mediaFolder->text().trimmed());
+    configureMedia(m_session);
     const QString theme = m_theme->currentData().toString();
     if (!theme.isEmpty() && theme != Theme::instance()->current())
         Theme::instance()->apply(theme);

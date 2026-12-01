@@ -264,7 +264,10 @@ impl Editor {
     /// `.aup3`, `.otio`); its media files open alongside.
     pub(crate) fn mt_open_session(&mut self, path: &str) -> Result<SessionSummary, String> {
         let p = PathBuf::from(path);
-        let imported = af2_interop::import(&p)?;
+        // A one-file session: unpacked, then read like any session file.
+        let pack = af2_appcore::session_pack::is_pack_path(&p);
+        let read_from = if pack { self.unpack(&p)? } else { p.clone() };
+        let imported = af2_interop::import(&read_from)?;
         let mut notices = imported.notices.clone();
         let mut media_docs = HashMap::new();
         let mut missing = 0u32;
@@ -289,7 +292,8 @@ impl Editor {
         project.base = imported.base;
         let native = p
             .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("audfrm"));
+            .is_some_and(|e| e.eq_ignore_ascii_case("audfrm"))
+            || pack;
         project.path = native.then(|| p.clone());
         let summary = SessionSummary {
             name: project.session.name.clone(),
@@ -329,26 +333,26 @@ impl Editor {
     /// back losslessly), media paths relative to it.
     pub(crate) fn mt_save_session(&mut self, path: &str) -> Result<(), String> {
         let p = PathBuf::from(path);
-        // Media made here and never saved has no file for the session to
-        // point at.
-        let unsaved: Vec<String> = {
-            let pr = self.project().ok_or("No session is open.")?;
-            pr.session
-                .media
-                .iter()
-                .filter(|m| {
-                    pr.session.tracks.iter().any(|t| t.clips.iter().any(|c| c.media == m.id))
-                        && self.media_path(m.id).is_none()
-                })
-                .map(|m| m.name.clone())
-                .collect()
-        };
-        if !unsaved.is_empty() {
-            return Err(format!(
-                "Save these files first (the session points at files on disk): {}",
-                unsaved.join(", ")
-            ));
+        self.project().ok_or("No session is open.")?;
+        let pack = af2_appcore::session_pack::is_pack_path(&p);
+        // Plug-ins' settings as their windows left them.
+        if let Some(pr) = self.project_mut() {
+            crate::plugins::capture_all(&mut pr.session);
         }
+        let key = self.project().unwrap().key;
+        if pack {
+            self.backup_before_save(&p);
+            self.save_pack(&p)?;
+            let pr = self.project_mut().unwrap();
+            pr.mark_saved(p);
+            self.forget_autosave(key);
+            return Ok(());
+        }
+        // Audio with no file yet goes into the media folder; audio that
+        // came from elsewhere is copied in (when the preference says so).
+        let dir = p.parent().map(PathBuf::from).unwrap_or_default();
+        self.write_unsaved_media(&dir.join(&self.media_prefs.folder))?;
+        self.copy_new_media_on_save(&p);
         let paths: Vec<(MediaId, PathBuf)> = self
             .project()
             .unwrap()
@@ -358,8 +362,6 @@ impl Editor {
             .filter_map(|m| Some((m.id, self.media_path(m.id)?)))
             .collect();
         let pr = self.project_mut().unwrap();
-        // Plug-ins' settings as their windows left them.
-        crate::plugins::capture_all(&mut pr.session);
         for (m, path) in paths {
             if let Some(item) = pr.session.media.iter_mut().find(|x| x.id == m) {
                 item.path = Some(path);
@@ -370,7 +372,6 @@ impl Editor {
         }
         let mut s = pr.session.clone();
         let base_in = pr.base.clone();
-        let key = pr.key;
         self.backup_before_save(&p);
         let base = af2_interop::audfrm::save(&mut s, base_in.as_ref(), &p)?;
         let pr = self.project_mut().unwrap();
@@ -1160,11 +1161,12 @@ mod tests {
         let mut e = crate::new_editor_for_tests();
         e.docs.push(tone_doc(8000, 1.0));
         e.current = Some(0);
-        // Unsaved media can't be pointed at.
+        // Audio with no file yet is written into the session's media folder.
         e.set_multitrack(true);
         e.mt_add_doc_clip(0, 0, 0.25);
         let s = dir.join("Show.audfrm");
-        assert!(e.mt_save_session(s.to_str().unwrap()).unwrap_err().contains("Save these files first"));
+        e.mt_save_session(s.to_str().unwrap()).unwrap();
+        assert!(std::fs::read_dir(dir.join("Audio")).unwrap().count() == 1);
         e.save_as(wav.to_str().unwrap(), 16).unwrap();
         e.mt_save_session(s.to_str().unwrap()).unwrap();
         assert!(!e.mt_dirty());

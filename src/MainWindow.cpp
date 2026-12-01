@@ -786,6 +786,19 @@ void MainWindow::buildMultitrackMenu() {
     });
     m_multiOnly << menuAction(m, tr("Export &Mixdown…"), {}, this, [this] { exportMixdown(); });
     m->addSeparator();
+    m_multiOnly << menuAction(m, tr("Collect Session &Media"), {}, this, [this] {
+        try {
+            const rust::Vec<uint32_t> r = m_session->editor().mt_collect_media();
+            m_project->notifyEdited();
+            QString msg = r[0] == 0 ? tr("Every file is already in the session folder.")
+                                    : tr("Copied %n file(s) into the session folder.", nullptr, static_cast<int>(r[0]));
+            if (r[1])
+                msg += tr(" %n could not be copied.", nullptr, static_cast<int>(r[1]));
+            statusBar()->showMessage(msg, 8000);
+        } catch (const rust::Error &e) {
+            QMessageBox::information(this, tr("Collect Session Media"), QString::fromUtf8(e.what()));
+        }
+    });
     m_multiOnly << menuAction(m, tr("Close Session"), {}, this, [this] { closeSession(0); });
 }
 
@@ -836,7 +849,7 @@ void MainWindow::chooseSession() {
     const QString dir = QSettings().value("files/lastSessionDir", QSettings().value("files/lastDir")).toString();
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Open Session"), dir,
-        tr("Sessions (*.audfrm *.altaudio *.altemplate *.sesx *.aup3 *.otio);;All files (*)"));
+        tr("Sessions (*.audfrm *.audpack *.altaudio *.altemplate *.sesx *.aup3 *.otio);;All files (*)"));
     if (!path.isEmpty())
         openSession(path);
 }
@@ -864,12 +877,21 @@ bool MainWindow::saveSession(bool askPath) {
     QString path = m_project->path();
     if (askPath || path.isEmpty()) {
         const QString dir = QSettings().value("files/lastSessionDir", QSettings().value("files/lastDir")).toString();
-        path = QFileDialog::getSaveFileName(this, tr("Save Session As"), dir + '/' + m_project->name() + ".audfrm",
-                                            tr("Audiform session (*.audfrm)"));
+        // New sessions save as the Session Media preference says; a session
+        // keeps its own kind.
+        const bool pack = m_project->path().isEmpty() ? QSettings().value("prefs/onefile", false).toBool()
+                                                      : m_project->path().endsWith(".audpack", Qt::CaseInsensitive);
+        const QString folderKind = tr("Audiform session, audio in its folder (*.audfrm)");
+        const QString packKind = tr("One-file session, audio inside (*.audpack)");
+        QString filter = pack ? packKind : folderKind;
+        path = QFileDialog::getSaveFileName(this, tr("Save Session As"),
+                                            dir + '/' + m_project->name() + (pack ? ".audpack" : ".audfrm"),
+                                            folderKind + ";;" + packKind, &filter);
         if (path.isEmpty())
             return false;
-        if (QFileInfo(path).suffix().toLower() != "audfrm")
-            path += ".audfrm";
+        const QString suffix = QFileInfo(path).suffix().toLower();
+        if (suffix != "audfrm" && suffix != "audpack")
+            path += filter == packKind ? ".audpack" : ".audfrm";
     }
     QString error;
     if (!m_project->save(path, &error)) {
@@ -1158,7 +1180,7 @@ TonesDialog *MainWindow::tonesDialog() {
 
 bool MainWindow::openFile(const QString &path) {
     // Session files open as sessions.
-    static const QStringList sessionExts = {"audfrm", "altaudio", "altemplate", "sesx", "aup3", "otio"};
+    static const QStringList sessionExts = {"audfrm", "audpack", "altaudio", "altemplate", "sesx", "aup3", "otio"};
     if (sessionExts.contains(QFileInfo(path).suffix().toLower()))
         return openSession(path);
     QString error;

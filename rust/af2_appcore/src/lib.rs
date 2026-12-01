@@ -20,6 +20,7 @@ pub mod project_ops;
 pub mod rack_presets;
 pub mod record;
 pub mod separate;
+pub mod session_pack;
 pub mod spec_sel;
 pub mod spoken;
 pub mod synth_params;

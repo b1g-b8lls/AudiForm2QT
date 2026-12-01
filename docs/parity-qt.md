@@ -90,12 +90,12 @@ Roughly by how much they'd matter to a user.
 ### Recording and setup
 - ✅ **Preferences**: audio devices, autosave with recovery, backups,
   playback, time display, solo, crossfades, clip tails, start-up editor
-- ⬜ Session Media and Channel Routing pages (they come with collect files
-  and 3D Space)
+- ✅ Session Media page; ⬜ Channel Routing page (comes with 3D Space)
 - ⬜ Named workspaces (`workspace.rs`), favourites, key customization
   (`keymap.rs`)
 - ✅ The Multitrack's overview strip (`overview.rs`)
-- ⬜ Collect files / session pack (`session_pack.rs`)
+- ✅ One-file sessions (`.audpack`), audio with no file written into the
+  session's media folder on save, new audio copied in, Collect Session Media
 - ⬜ Audiform 1 import (`af1_import.rs`)
 
 ### Deliberately not carried over

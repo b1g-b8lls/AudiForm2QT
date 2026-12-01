@@ -32,6 +32,7 @@ mod plugins;
 mod stems;
 mod prefs;
 mod analysis;
+mod media;
 mod repair;
 mod spec;
 
@@ -1024,6 +1025,13 @@ mod ffi {
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
 
+        // --- Session media ---
+        /// Copy audio from elsewhere into the session's `folder` on save;
+        /// where one-file sessions unpack (`cache`).
+        fn media_configure(&mut self, copy_on_save: bool, folder: &str, cache: &str);
+        /// File > Collect Session Media: [copied, failed].
+        fn mt_collect_media(&mut self) -> Result<Vec<u32>>;
+
         // --- Repair and spoken word ---
         fn diag_defaults() -> DiagSettings;
         /// "name\tquiet dB\tquiet ms\tsound dB\tsound ms\tkeep ms\tfix".
@@ -1291,6 +1299,7 @@ pub struct Editor {
     /// The track and instrument the engine's audition plays (built once).
     audition_key: Option<String>,
     noise_prints: repair::NoisePrints,
+    media_prefs: media::MediaPrefs,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -1319,6 +1328,7 @@ fn new_editor() -> Box<Editor> {
         analysis: analysis::Analysis::default(),
         audition_key: None,
         noise_prints: repair::NoisePrints::default(),
+        media_prefs: media::MediaPrefs::default(),
     })
 }
 
@@ -1857,6 +1867,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         analysis: analysis::Analysis::default(),
         audition_key: None,
         noise_prints: repair::NoisePrints::default(),
+        media_prefs: media::MediaPrefs::default(),
     }
 }
 

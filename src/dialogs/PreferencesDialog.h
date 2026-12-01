@@ -37,6 +37,7 @@ private:
     QWidget *appearancePage();
     QWidget *audioPage();
     QWidget *autosavePage();
+    QWidget *sessionMediaPage();
     QWidget *multitrackPage();
     QWidget *clipsPage();
     QWidget *playbackPage();
@@ -55,7 +56,8 @@ private:
     QHash<QString, QPair<QCheckBox *, bool>> m_flags;
     // General, Appearance, Playback, Time Display
     QComboBox *m_startup, *m_theme;
-    QButtonGroup *m_stopGroup, *m_timeGroup;
+    QButtonGroup *m_stopGroup, *m_timeGroup, *m_storageGroup;
+    class QLineEdit *m_mediaFolder;
     // Audio Devices
     QLabel *m_driver, *m_deviceStatus;
     QComboBox *m_output, *m_input, *m_rate, *m_buffer, *m_left, *m_right;

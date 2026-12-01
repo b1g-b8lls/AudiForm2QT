@@ -143,6 +143,7 @@ dependencies = [
  "af2-vst3",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]
