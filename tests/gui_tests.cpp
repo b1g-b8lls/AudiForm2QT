@@ -16,6 +16,7 @@
 #include <QListWidget>
 #include <QTableWidget>
 #include <QToolButton>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -23,8 +24,22 @@
 #include <QWheelEvent>
 #include <cmath>
 
+#include <QDropEvent>
+#include <QMimeData>
+#include <QSlider>
+#include <QStackedWidget>
+
 #include "MainWindow.h"
+#include "Project.h"
 #include "Session.h"
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+
+#include "dialogs/ClipPropertiesDialog.h"
+#include "multitrack/MixerPanel.h"
+#include "multitrack/MultitrackEditor.h"
+#include "multitrack/MultitrackView.h"
+#include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
 #include "views/SpectralView.h"
@@ -90,6 +105,34 @@ private:
         QTest::keyClick(m_win, static_cast<Qt::Key>(k), mods);
     }
 
+
+    // --- Multitrack helpers ---
+    Project *pr() const { return m_win->project(); }
+    MultitrackView *lanes() const { return m_win->multitrack()->lanes(); }
+
+    // The Multitrack in front, showing 0..10 s, with the open file on
+    // track 0 at 1 s (3 s long).
+    void multitrackWithClip() {
+        key(Qt::Key_2, Qt::AltModifier);
+        QVERIFY(s()->isMultitrack());
+        QVERIFY(pr()->addFileClip(0, 0, 1.0));
+        m_win->multitrack()->timeView()->setRange(0, 10);
+        QApplication::processEvents();
+    }
+
+    QPoint at(double t, int row, double down = 0.5) const {
+        const double top = lanes()->rowTop(row);
+        const double h = pr()->tracks().value(row).height;
+        return QPointF(lanes()->timeToX(t), top + h * down).toPoint();
+    }
+
+    void drag(QWidget *w, QPoint a, QPoint b, Qt::KeyboardModifiers mods = {}) {
+        QTest::mousePress(w, Qt::LeftButton, mods, a);
+        for (int i = 1; i <= 6; ++i)
+            QTest::mouseMove(w, a + (b - a) * i / 6);
+        QTest::mouseRelease(w, Qt::LeftButton, mods, b);
+    }
+
     SpectralView *spectral() const { return m_win->editor()->spectral(); }
 
     // Drags in the spectrum from (t0, hz0) to (t1, hz1) in band `band`.
@@ -128,6 +171,7 @@ private Q_SLOTS:
     }
 
     void init() {
+        QSettings().remove("multitrack/mixerShown");
         m_win = new MainWindow;
         m_win->resize(1000, 600);
         m_win->show();
@@ -510,7 +554,7 @@ private Q_SLOTS:
         QVERIFY(std::abs(ms[1].length - 0.5) < kEps);
 
         // Clicking a range marker on the ruler selects its span.
-        auto *ruler = m_win->findChild<TimeRuler *>();
+        auto *ruler = m_win->editor()->findChild<TimeRuler *>();
         s()->setCursor(0.0);
         const int x = WaveformView::kLabelWidth +
                       static_cast<int>(std::lround(2.0 / s()->duration() * (ruler->width() - WaveformView::kLabelWidth)));
@@ -621,6 +665,329 @@ private Q_SLOTS:
         tools->setTool(SpectralTools::BoxSelect);
         QVERIFY(m_win->editor()->isSpectralVisible());
         tools->setTool(SpectralTools::TimeSelect);
+    }
+
+    void multitrackModeAndPlacingFiles() {
+        key(Qt::Key_2, Qt::AltModifier);
+        QVERIFY(s()->isMultitrack());
+        auto *stack = m_win->findChild<QStackedWidget *>();
+        QCOMPARE(stack->currentWidget(), static_cast<QWidget *>(m_win->multitrack()));
+        QVERIFY(pr()->hasSession());
+        QCOMPARE(pr()->tracks().size(), 4);
+        QVERIFY(m_win->windowTitle().contains("Multitrack"));
+        // Drop the open file (from the Files panel) onto track 2 at 2 s.
+        m_win->multitrack()->timeView()->setRange(0, 10);
+        auto *mime = new QMimeData;
+        mime->setData(kDocMime, QByteArray::number(0));
+        const QPointF p = at(2.0, 2);
+        QDragEnterEvent enter(p.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, {});
+        QApplication::sendEvent(lanes(), &enter);
+        QVERIFY(enter.isAccepted());
+        QDragMoveEvent move(p.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, {});
+        QApplication::sendEvent(lanes(), &move);
+        QDropEvent drop(p, Qt::CopyAction, mime, Qt::LeftButton, {});
+        QApplication::sendEvent(lanes(), &drop);
+        QVERIFY(drop.isAccepted());
+        delete mime;
+        const QList<MtClip> cs = pr()->clips();
+        QCOMPARE(cs.size(), 1);
+        QCOMPARE(cs[0].track, 2);
+        QVERIFY(std::abs(cs[0].start - 2.0) < 0.05);
+        QVERIFY(std::abs(cs[0].length - 3.0) < kEps);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Add clip"));
+        auto *history = m_win->findChild<HistoryPanel *>()->findChild<QListWidget *>();
+        QCOMPARE(history->count(), 2); // Opened, Add clip
+        shot("multitrack");
+        // Undo with the key, in this mode: the session's history.
+        key(Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(pr()->clips().isEmpty());
+        QVERIFY(std::abs(s()->duration() - 3.0) < kEps); // the file is untouched
+        // Back to the Waveform editor: its own history again.
+        key(Qt::Key_1, Qt::AltModifier);
+        QVERIFY(!s()->isMultitrack());
+        QCOMPARE(stack->currentWidget(), static_cast<QWidget *>(m_win->editor()));
+        QCOMPARE(history->count(), 1);
+    }
+
+    void dragClipsTrimFadeAndGain() {
+        multitrackWithClip();
+        const quint64 id = pr()->clips()[0].id;
+        // Move: grab at 2 s, drop at 4.5 s on track 1 (3.5 s start).
+        drag(lanes(), at(2.0, 0, 0.6), at(4.5, 1, 0.6));
+        MtClip c = pr()->clips()[0];
+        QCOMPARE(c.track, 1);
+        QVERIFY2(std::abs(c.start - 3.5) < 0.05, qPrintable(QString::number(c.start)));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Move clip"));
+        // Trim the right end in to 5.5 s.
+        const QRectF r = lanes()->clipRect(c);
+        drag(lanes(), QPointF(r.right() - 1, r.center().y()).toPoint(), at(5.5, 1, 0.6));
+        c = pr()->clips()[0];
+        QVERIFY2(std::abs(c.end() - 5.5) < 0.05, qPrintable(QString::number(c.end())));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Trim clip"));
+        // Fade in by its handle (top left, under the name).
+        const QRectF r2 = lanes()->clipRect(c);
+        drag(lanes(), QPointF(r2.left() + 3, r2.top() + 15 + 3).toPoint(), at(c.start + 0.5, 1, 0.3));
+        c = pr()->clips()[0];
+        QVERIFY2(c.fadeIn > 0.3 && c.fadeIn < 0.7, qPrintable(QString::number(c.fadeIn)));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Fade"));
+        // Gain: the round handle at the top middle, dragged up.
+        const QRectF r3 = lanes()->clipRect(c);
+        const QPoint g(static_cast<int>(r3.center().x()), static_cast<int>(r3.top() + 15 + 3));
+        drag(lanes(), g, g - QPoint(0, 30));
+        c = pr()->clips()[0];
+        QVERIFY2(c.gainDb > 2.0, qPrintable(QString::number(c.gainDb)));
+        shot("multitrack-edits");
+        // Alt-drag leaves the original and moves a copy.
+        drag(lanes(), at(4.5, 1, 0.7), at(8.5, 1, 0.7), Qt::AltModifier);
+        QCOMPARE(pr()->clips().size(), 2);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Copy clip"));
+        // Undo all the way back.
+        for (int i = 0; i < 5; ++i)
+            key(Qt::Key_Z, Qt::ControlModifier);
+        c = pr()->clips()[0];
+        QCOMPARE(c.track, 0);
+        QVERIFY(std::abs(c.start - 1.0) < kEps);
+        QVERIFY(c.id == id);
+        // Dragging empty space selects time.
+        drag(lanes(), at(6.0, 2), at(8.0, 2));
+        QVERIFY(pr()->hasSelection());
+        QVERIFY(std::abs(pr()->selectionStart() - 6.0) < 0.05);
+    }
+
+    void razorSplitClipboardAndKeys() {
+        multitrackWithClip();
+        // R: the Razor; a click splits there.
+        key(Qt::Key_R);
+        QCOMPARE(lanes()->tool(), MultitrackView::Razor);
+        QTest::mouseClick(lanes(), Qt::LeftButton, {}, at(2.5, 0));
+        QCOMPARE(pr()->clips().size(), 2);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Split"));
+        // V back to Move; Ctrl+K splits under the playhead.
+        key(Qt::Key_V);
+        QCOMPARE(lanes()->tool(), MultitrackView::Move);
+        pr()->selectClip(-1);
+        pr()->setCursor(3.5);
+        key(Qt::Key_K, Qt::ControlModifier);
+        QCOMPARE(pr()->clips().size(), 3);
+        // Click a clip, copy, paste at the cursor; delete.
+        QTest::mouseClick(lanes(), Qt::LeftButton, {}, at(1.5, 0));
+        QCOMPARE(pr()->selectedClips().size(), 1);
+        key(Qt::Key_C, Qt::ControlModifier);
+        pr()->setCursor(6.0);
+        key(Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(pr()->clips().size(), 4);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Paste clip"));
+        key(Qt::Key_D, Qt::ControlModifier); // duplicate the pasted one
+        QCOMPARE(pr()->clips().size(), 5);
+        key(Qt::Key_Delete);
+        QCOMPARE(pr()->clips().size(), 4);
+        // T: Time Selection here (and not the spectral tool's T).
+        key(Qt::Key_T);
+        QCOMPARE(lanes()->tool(), MultitrackView::TimeSelect);
+        key(Qt::Key_Escape);
+        QVERIFY(pr()->selectedClips().isEmpty());
+    }
+
+    void mixerRoutingAndHeaders() {
+        multitrackWithClip();
+        auto *mixer = m_win->findChild<MixerPanel *>();
+        QVERIFY(mixer);
+        QVERIFY(mixer->isVisible()); // shown with the Multitrack the first time
+        const quint64 bus = pr()->addTrack(true);
+        QCOMPARE(pr()->tracks().size(), 5);
+        QVERIFY(mixer->strip(4));
+        const quint64 t0 = pr()->tracks()[0].id;
+        QVERIFY(pr()->setOutput(t0, static_cast<qint64>(bus)));
+        QCOMPARE(pr()->tracks()[0].output, static_cast<qint64>(bus));
+        QVERIFY(!pr()->setOutput(bus, static_cast<qint64>(bus)));
+        pr()->addSend(pr()->tracks()[1].id, bus);
+        QCOMPARE(pr()->sends(pr()->tracks()[1].id).size(), 1);
+        // The fader: one undo step, the session dirty.
+        QSlider *fader = mixer->findChildren<QSlider *>().value(0);
+        QVERIFY(fader);
+        auto *strip0 = mixer->strip(0);
+        QSlider *f0 = nullptr;
+        for (QSlider *sl : strip0->findChildren<QSlider *>())
+            if (sl->orientation() == Qt::Vertical)
+                f0 = sl;
+        QVERIFY(f0);
+        f0->setValue(static_cast<int>(MixerPanel::faderPos(-6.0) * 1000));
+        QVERIFY(std::abs(pr()->tracks()[0].volumeDb + 6.0f) < 0.2f);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Mixer"));
+        QVERIFY(pr()->isDirty());
+        QVERIFY(std::abs(MixerPanel::faderDb(MixerPanel::faderPos(-12.0)) + 12.0) < 1e-3);
+        // Header Mute and Solo.
+        TrackHeader *h1 = m_win->multitrack()->headers()->header(1);
+        h1->soloButton()->click();
+        QVERIFY(pr()->tracks()[1].solo);
+        QVERIFY(!pr()->tracks()[2].heard);
+        QVERIFY(pr()->tracks()[4].heard); // the bus it sends to
+        h1->muteButton()->click();
+        QVERIFY(pr()->tracks()[1].mute);
+        shot("mixer");
+        // Delete the bus: routes to it go.
+        pr()->deleteTrack(bus);
+        QCOMPARE(pr()->tracks()[0].output, qint64(-1));
+        QVERIFY(pr()->sends(pr()->tracks()[1].id).isEmpty());
+    }
+
+    void sessionSaveOpenAndMixdown() {
+        multitrackWithClip();
+        pr()->addFileClip(0, 1, 2.0);
+        s()->addMarkerAtPlayhead(); // the session's markers in this mode
+        QCOMPARE(s()->markers().size(), 1);
+        const QString path = m_dir.filePath("Show.audfrm");
+        QString error;
+        QVERIFY2(pr()->save(path, &error), qPrintable(error));
+        QVERIFY(!pr()->isDirty());
+        QCOMPARE(pr()->name(), QStringLiteral("Show"));
+        QVERIFY(m_win->windowTitle().contains("Show"));
+
+        const QString mix = m_dir.filePath("mix.wav");
+        QVERIFY2(pr()->mixdown(mix, 16, false, &error), qPrintable(error));
+        Session check;
+        QVERIFY(check.load(mix, &error));
+        QVERIFY2(std::abs(check.duration() - 5.0) < 0.01, qPrintable(QString::number(check.duration())));
+
+        // A fresh window opens it (by its extension) with its file.
+        MainWindow other;
+        QVERIFY(other.openFile(path));
+        QVERIFY(other.session()->isMultitrack());
+        QCOMPARE(other.project()->clips().size(), 2);
+        QCOMPARE(other.session()->documentCount(), 1);
+        QCOMPARE(other.session()->markers().size(), 1);
+        QVERIFY(!other.project()->clips()[0].missing);
+    }
+
+    void automationLanes() {
+        multitrackWithClip();
+        const quint64 t0 = pr()->tracks()[0].id;
+        pr()->showLanes(t0, true);
+        QList<MtLane> ls = pr()->lanes(static_cast<qint64>(t0));
+        QCOMPARE(ls.size(), 1);
+        QCOMPARE(ls[0].label, QStringLiteral("Volume"));
+        // The empty lane's line sits at the fader (0 dB): a click there
+        // adds a point, dragging it moves it.
+        const QRectF row(0, lanes()->rowTop(0), lanes()->width(), pr()->tracks()[0].height);
+        const QRectF area = MultitrackView::laneArea(row);
+        const double y0 = MultitrackView::valueToY(area, ls[0], 0.0);
+        const QPoint a(static_cast<int>(lanes()->timeToX(5.0)), static_cast<int>(std::lround(y0)));
+        const double yLow = MultitrackView::valueToY(area, ls[0], -30.0);
+        drag(lanes(), a, QPoint(static_cast<int>(lanes()->timeToX(6.0)), static_cast<int>(std::lround(yLow))));
+        ls = pr()->lanes(static_cast<qint64>(t0));
+        QCOMPARE(ls[0].points.size(), 1);
+        QVERIFY2(std::abs(ls[0].points[0].x() - 6.0) < 0.05, qPrintable(QString::number(ls[0].points[0].x())));
+        QVERIFY2(std::abs(ls[0].points[0].y() + 30.0) < 2.0, qPrintable(QString::number(ls[0].points[0].y())));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Move point"));
+        QCOMPARE(s()->undoLabels().mid(s()->undoLabels().size() - 3),
+                 QStringList({"Show lanes", "Add point", "Move point"}));
+        // A second point on the line, then a double-click deletes it.
+        const double y1 = MultitrackView::valueToY(area, ls[0], -30.0);
+        const QPoint b(static_cast<int>(lanes()->timeToX(8.0)), static_cast<int>(std::lround(y1)));
+        QTest::mouseClick(lanes(), Qt::LeftButton, {}, b);
+        QCOMPARE(pr()->lanes(static_cast<qint64>(t0))[0].points.size(), 2);
+        QTest::mouseDClick(lanes(), Qt::LeftButton, {}, b);
+        QCOMPARE(pr()->lanes(static_cast<qint64>(t0))[0].points.size(), 1);
+        // A Pan lane, shown instead.
+        const int pan = pr()->addLane(static_cast<qint64>(t0), 1);
+        pr()->setShownLane(static_cast<qint64>(t0), pan);
+        QCOMPARE(pr()->lanes(static_cast<qint64>(t0)).size(), 2);
+        pr()->setAutomationMode(t0, 3);
+        QCOMPARE(pr()->trackOptions(t0).automation, 3);
+        // The master's volume lane gets its own row under the tracks.
+        QVERIFY(!lanes()->hasMasterRow());
+        pr()->addLane(-1, 0);
+        QVERIFY(lanes()->hasMasterRow());
+        shot("automation");
+    }
+
+    void clipPropertiesWindow() {
+        multitrackWithClip();
+        const quint64 id = pr()->clips()[0].id;
+        ClipPropertiesDialog dlg(pr(), id, m_win);
+        auto boxes = dlg.findChildren<QCheckBox *>();
+        for (QCheckBox *c : boxes)
+            if (c->text() == QStringLiteral("Reversed"))
+                c->setChecked(true);
+        auto *mode = dlg.findChildren<QComboBox *>().value(0);
+        mode->setCurrentIndex(1); // live stretch
+        for (QDoubleSpinBox *sp : dlg.findChildren<QDoubleSpinBox *>())
+            if (sp->suffix() == QStringLiteral(" %"))
+                sp->setValue(200);
+        dlg.accept();
+        const af2::ClipProps p = pr()->clipProps(id);
+        QVERIFY(p.reversed);
+        QCOMPARE(p.stretch_mode, 1);
+        QVERIFY(std::abs(pr()->clips()[0].length - 6.0) < 1e-6); // twice as long
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Clip properties"));
+    }
+
+    void nudgeRippleAndTrackSwitches() {
+        multitrackWithClip();
+        pr()->addFileClip(0, 0, 5.0);
+        QList<MtClip> cs = pr()->clips();
+        pr()->selectClip(static_cast<qint64>(cs[0].id));
+        const double px = m_win->multitrack()->timeView()->length() / lanes()->width();
+        key(Qt::Key_Period, Qt::AltModifier);
+        QVERIFY(std::abs(pr()->clips()[0].start - (1.0 + px)) < 1e-6);
+        key(Qt::Key_Comma, Qt::AltModifier | Qt::ShiftModifier);
+        QVERIFY(std::abs(pr()->clips()[0].start - (1.0 - 4 * px)) < 1e-6);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Nudge"));
+        // Ripple delete: the later clip moves back by the deleted one's length.
+        s()->undo();
+        s()->undo();
+        pr()->selectClip(static_cast<qint64>(pr()->clips()[0].id));
+        pr()->rippleDeleteClips();
+        QCOMPARE(pr()->clips().size(), 1);
+        QVERIFY(std::abs(pr()->clips()[0].start - 2.0) < 1e-6);
+        // Track switches.
+        const quint64 t0 = pr()->tracks()[0].id;
+        pr()->setTrackFlag(t0, 0, true);
+        pr()->setTrackFlag(t0, 2, true);
+        QVERIFY(pr()->trackOptions(t0).mono && pr()->trackOptions(t0).solo_safe);
+        QCOMPARE(pr()->trackOptions(t0).stereo_clips, 1u);
+        QCOMPARE(pr()->setStereo(t0, true), 1);
+        pr()->setMasterFlag(false, true);
+        QVERIFY(pr()->masterOptions().mono);
+    }
+
+    void stemsBounceAndMixdownToFile() {
+        multitrackWithClip();
+        pr()->addFileClip(0, 1, 2.0);
+        QStringList files;
+        QString error;
+        QVERIFY2(pr()->exportStems(m_dir.path(), "wav", 16, &files, &error), qPrintable(error));
+        QCOMPARE(files.size(), 2);
+        for (const QString &f : files)
+            QVERIFY(QFile::exists(f));
+        const quint64 t1 = pr()->tracks()[1].id;
+        QVERIFY2(pr()->bounceTrack(t1, m_dir.filePath("bounce.wav"), &error), qPrintable(error));
+        QCOMPARE(pr()->tracks().size(), 5);
+        QCOMPARE(pr()->tracks()[4].name, QStringLiteral("Track 2 Bounce"));
+        QCOMPARE(s()->documentCount(), 2);
+        QVERIFY(pr()->mixdownToFile(false, &error));
+        QVERIFY(!s()->isMultitrack()); // the new file in the Waveform editor
+        QCOMPARE(s()->documentCount(), 3);
+        QVERIFY(s()->name().endsWith("Mixdown"));
+        QVERIFY(std::abs(s()->duration() - 5.0) < 0.01);
+    }
+
+    void severalSessions() {
+        multitrackWithClip();
+        const QString first = pr()->name();
+        key(Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        QCOMPARE(pr()->sessionCount(), 2);
+        QVERIFY(pr()->clips().isEmpty());
+        auto *list = m_win->findChild<FilesPanel *>()->sessions();
+        QCOMPARE(list->count(), 2);
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+        QCOMPARE(pr()->name(), first);
+        QCOMPARE(pr()->clips().size(), 1);
+        QCOMPARE(list->count(), 2);
+        // Closing the one in front (no unsaved-changes prompt for a clean one).
+        pr()->closeSession(1);
+        QCOMPARE(pr()->sessionCount(), 1);
+        QCOMPARE(pr()->name(), first);
     }
 
     void loadFailureKeepsTheFile() {

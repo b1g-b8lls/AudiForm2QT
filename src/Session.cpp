@@ -230,11 +230,35 @@ void Session::deleteSelection() { afterEdit(m_editor->delete_selection(), tr("Se
 void Session::crop() { afterEdit(m_editor->crop(), tr("Select the audio to keep.")); }
 void Session::silence() { afterEdit(m_editor->silence(), tr("Select some audio to silence.")); }
 void Session::insertSilence(double seconds) { afterEdit(m_editor->insert_silence(seconds)); }
-void Session::undo() { afterEdit(m_editor->undo()); }
-void Session::redo() { afterEdit(m_editor->redo()); }
+void Session::undo() {
+    if (m_multitrack)
+        return mtEdited(m_editor->mt_undo());
+    afterEdit(m_editor->undo());
+}
+
+void Session::redo() {
+    if (m_multitrack)
+        return mtEdited(m_editor->mt_redo());
+    afterEdit(m_editor->redo());
+}
+
+void Session::mtEdited(bool changed) {
+    if (!changed)
+        return;
+    Q_EMIT multitrackEdited();
+    Q_EMIT historyChanged();
+    Q_EMIT markersChanged();
+}
 
 void Session::stepHistory(int steps) {
     bool changed = false;
+    if (m_multitrack) {
+        for (; steps < 0 && m_editor->mt_undo(); ++steps)
+            changed = true;
+        for (; steps > 0 && m_editor->mt_redo(); --steps)
+            changed = true;
+        return mtEdited(changed);
+    }
     for (; steps < 0 && m_editor->undo(); ++steps)
         changed = true;
     for (; steps > 0 && m_editor->redo(); --steps)
@@ -242,12 +266,26 @@ void Session::stepHistory(int steps) {
     afterEdit(changed);
 }
 
-bool Session::canUndo() const { return m_editor->can_undo(); }
-bool Session::canRedo() const { return m_editor->can_redo(); }
-QString Session::undoLabel() const { return toQString(m_editor->undo_label()); }
-QString Session::redoLabel() const { return toQString(m_editor->redo_label()); }
-QStringList Session::undoLabels() const { return toQStringList(m_editor->history_labels()); }
-QStringList Session::redoLabels() const { return toQStringList(m_editor->redo_labels()); }
+bool Session::canUndo() const { return !undoLabel().isEmpty(); }
+bool Session::canRedo() const { return !redoLabel().isEmpty(); }
+
+QString Session::undoLabel() const {
+    return toQString(m_multitrack ? m_editor->mt_undo_label() : m_editor->undo_label());
+}
+
+QString Session::redoLabel() const {
+    return toQString(m_multitrack ? m_editor->mt_redo_label() : m_editor->redo_label());
+}
+
+QStringList Session::undoLabels() const {
+    return toQStringList(m_multitrack ? m_editor->mt_history_labels() : m_editor->history_labels());
+}
+
+QStringList Session::redoLabels() const {
+    return toQStringList(m_multitrack ? m_editor->mt_redo_labels() : m_editor->redo_labels());
+}
+
+bool Session::hasHistoryTarget() const { return m_multitrack ? m_editor->has_session() : isLoaded(); }
 bool Session::hasClipboard() const { return m_editor->has_clipboard(); }
 
 // --- Channels ---------------------------------------------------------------------
@@ -277,7 +315,7 @@ void Session::soloChannel(int k) {
 
 QList<Marker> Session::markers() const {
     QList<Marker> out;
-    for (const af2::MarkerInfo &m : m_editor->markers())
+    for (const af2::MarkerInfo &m : (m_multitrack ? m_editor->mt_markers() : m_editor->markers()))
         out.append({toQString(m.name), m.time, m.length, m.kind});
     return out;
 }
@@ -285,6 +323,8 @@ QList<Marker> Session::markers() const {
 QStringList Session::markerKindNames() { return toQStringList(af2::marker_kind_names()); }
 
 void Session::addMarker(double seconds) {
+    if (m_multitrack)
+        return mtEdited(m_editor->mt_add_marker(seconds, static_cast<uint8_t>(m_newMarkerKind)));
     if (!isLoaded())
         return;
     if (m_editor->add_marker(seconds, static_cast<uint8_t>(m_newMarkerKind))) {
@@ -294,10 +334,17 @@ void Session::addMarker(double seconds) {
     }
 }
 
-void Session::addMarkerAtPlayhead() { addMarker(isPlaying() ? position() : cursor()); }
+void Session::addMarkerAtPlayhead() {
+    addMarker(isPlaying() ? position() : m_multitrack ? m_editor->mt_cursor() : cursor());
+}
 
 void Session::updateMarker(int index, const Marker &m) {
     af2::MarkerInfo info{toRust(m.name), m.time, m.length, static_cast<uint8_t>(std::clamp(m.kind, 0, 255))};
+    if (m_multitrack) {
+        if (index >= 0)
+            mtEdited(m_editor->mt_update_marker(static_cast<uint32_t>(index), std::move(info)));
+        return;
+    }
     if (index >= 0 && m_editor->update_marker(static_cast<uint32_t>(index), std::move(info))) {
         Q_EMIT markersChanged();
         Q_EMIT historyChanged();
@@ -306,6 +353,11 @@ void Session::updateMarker(int index, const Marker &m) {
 }
 
 void Session::removeMarker(int index) {
+    if (m_multitrack) {
+        if (index >= 0)
+            mtEdited(m_editor->mt_remove_marker(static_cast<uint32_t>(index)));
+        return;
+    }
     if (index >= 0 && m_editor->remove_marker(static_cast<uint32_t>(index))) {
         Q_EMIT markersChanged();
         Q_EMIT historyChanged();
@@ -318,6 +370,18 @@ void Session::goToMarker(int index) {
     if (index < 0 || index >= ms.size())
         return;
     const Marker &m = ms[index];
+    if (m_multitrack) {
+        if (m.length > 1e-6)
+            m_editor->mt_set_selection(m.time, m.time + m.length);
+        else
+            m_editor->mt_clear_selection();
+        m_editor->mt_set_cursor(m.time);
+        Q_EMIT multitrackEdited();
+        Q_EMIT revealRequested(m.time);
+        if (isPlaying())
+            play();
+        return;
+    }
     if (m.length > 1e-6) {
         setSelection(m.time, m.time + m.length);
     } else {
@@ -325,6 +389,28 @@ void Session::goToMarker(int index) {
     }
     setCursor(m.time);
     Q_EMIT revealRequested(m.time);
+}
+
+// --- Mode ------------------------------------------------------------------------------
+
+void Session::setMultitrack(bool on) {
+    if (on == m_multitrack)
+        return;
+    stop();
+    m_editor->set_multitrack(on);
+    m_multitrack = on;
+    Q_EMIT modeChanged(on);
+    Q_EMIT historyChanged();
+    Q_EMIT markersChanged();
+}
+
+void Session::multitrackOpened() {
+    // Opening a session opens its files and brings the Multitrack forward.
+    const bool was = m_multitrack;
+    m_multitrack = true;
+    emitAll();
+    if (!was)
+        Q_EMIT modeChanged(true);
 }
 
 // --- Spectral selection -----------------------------------------------------------
@@ -460,6 +546,22 @@ bool Session::isPlaying() const { return m_editor->is_playing(); }
 double Session::position() const { return m_editor->position(); }
 
 void Session::play() {
+    if (m_multitrack) {
+        if (!m_editor->has_engine()) {
+            Q_EMIT message(deviceDescription());
+            return;
+        }
+        const double len = m_editor->mt_duration();
+        if (m_editor->mt_has_selection()) {
+            m_editor->play_range(m_editor->mt_selection_start(), m_editor->mt_selection_end(), m_loop);
+        } else {
+            const double c = m_editor->mt_cursor();
+            m_editor->play_range(c >= len ? 0.0 : c, 0.0, m_loop);
+        }
+        m_wasPlaying = true;
+        Q_EMIT playingChanged(true);
+        return;
+    }
     if (!isLoaded())
         return;
     if (!m_editor->has_engine()) {
@@ -537,6 +639,11 @@ void Session::tick() {
     }
     if (!ev.message.empty())
         Q_EMIT message(toQString(ev.message));
+    if (ev.session_changed) {
+        // Automation written while playing landed as one step.
+        Q_EMIT multitrackEdited();
+        Q_EMIT historyChanged();
+    }
     const float progress = m_editor->spec_progress();
     if (progress >= 0.0f) {
         m_wasBusy = true;
@@ -550,6 +657,10 @@ void Session::tick() {
         Q_EMIT positionChanged(m_editor->position());
     else
         playingStopped(); // reached the end
+    if (m_multitrack) {
+        const rust::Vec<float> m = m_editor->mt_track_meters();
+        Q_EMIT trackLevels(QList<float>(m.begin(), m.end()));
+    }
     const af2::Peaks p = m_editor->take_peaks();
     Q_EMIT levels(p.left, p.right);
 }

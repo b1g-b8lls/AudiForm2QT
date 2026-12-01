@@ -17,6 +17,7 @@ HistoryPanel::HistoryPanel(Session *session, QWidget *parent)
 
     connect(session, &Session::historyChanged, this, &HistoryPanel::refresh);
     connect(session, &Session::currentChanged, this, &HistoryPanel::refresh);
+    connect(session, &Session::modeChanged, this, &HistoryPanel::refresh);
     connect(m_list, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
         const int steps = m_list->row(item) - m_current;
         if (steps != 0)
@@ -28,7 +29,7 @@ HistoryPanel::HistoryPanel(Session *session, QWidget *parent)
 void HistoryPanel::refresh() {
     const QSignalBlocker block(m_list);
     m_list->clear();
-    if (!m_session->isLoaded())
+    if (!m_session->hasHistoryTarget())
         return;
     m_list->addItem(tr("Opened"));
     const QStringList undo = m_session->undoLabels();

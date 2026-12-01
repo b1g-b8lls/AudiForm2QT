@@ -112,6 +112,19 @@ public:
     af2::Editor &editor() { return *m_editor; }
     const af2::Editor &editor() const { return *m_editor; }
 
+    // --- Mode: the Waveform editor or the Multitrack ---
+    // In the Multitrack, the transport, history and markers are the
+    // session's (Project has the rest).
+    bool isMultitrack() const { return m_multitrack; }
+    void setMultitrack(bool on);
+    // A session was opened: its files are open now, the Multitrack in front.
+    void multitrackOpened();
+    // Files were opened behind the scenes (a bounce, a mixdown): every
+    // view follows.
+    void refreshAll() { emitAll(); }
+    // There is something whose history the History panel shows.
+    bool hasHistoryTarget() const;
+
     // --- Device and transport ---
     bool hasDevice() const;
     QString deviceDescription() const;
@@ -190,8 +203,12 @@ Q_SIGNALS:
     void levels(float left, float right);
     void deviceChanged();
     void message(const QString &text);
+    void modeChanged(bool multitrack);
+    void multitrackEdited(); // the session changed through Session (undo, markers)
+    void trackLevels(const QList<float> &peaks); // per track, while in the Multitrack
 
 private:
+    void mtEdited(bool changed);
     void tick();
     // After an edit attempt: the signals for whatever changed.
     void afterEdit(bool changed, const QString &nothingDone = {});
@@ -209,4 +226,5 @@ private:
     int m_retryTicks = -1; // counting down to the next device reopen
     int m_newMarkerKind = 0;
     quint64 m_harmonics = 1u << 1; // just the shape drawn
+    bool m_multitrack = false;
 };

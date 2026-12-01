@@ -7,7 +7,10 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDialog>
+#include <QDir>
+#include <QStandardPaths>
 #include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QDragEnterEvent>
@@ -25,15 +28,22 @@
 #include <QProgressBar>
 #include <QSettings>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QToolBar>
 #include <QToolButton>
 #include <functional>
 
+#include "Project.h"
 #include "Session.h"
 #include "TimeFormat.h"
+#include "multitrack/MixerPanel.h"
+#include "multitrack/MultitrackEditor.h"
+#include "multitrack/MultitrackView.h"
+#include "dialogs/ClipPropertiesDialog.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
+#include "views/TimeView.h"
 #include "views/WaveformEditor.h"
 #include "widgets/FileInfoPanel.h"
 #include "widgets/FilesPanel.h"
@@ -102,8 +112,12 @@ QString harmonicsLabel(quint64 set) {
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_session(new Session(this)), m_editor(new WaveformEditor(m_session, this)) {
-    setCentralWidget(m_editor);
+    : QMainWindow(parent), m_session(new Session(this)), m_project(new Project(m_session, this)),
+      m_stack(new QStackedWidget(this)), m_editor(new WaveformEditor(m_session, m_stack)),
+      m_multi(new MultitrackEditor(m_project, m_stack)) {
+    m_stack->addWidget(m_editor);
+    m_stack->addWidget(m_multi);
+    setCentralWidget(m_stack);
     setAcceptDrops(true);
     setDockNestingEnabled(true);
 
@@ -114,6 +128,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildViewMenu();
     buildEffectsMenu();
     buildTransportMenu();
+    buildMultitrackMenu();
     buildToolsBar();
     buildDocks();
     buildStatusBar();
@@ -158,6 +173,41 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_session, &Session::deviceChanged, this, &MainWindow::updateDevice);
     connect(m_session, &Session::message, this,
             [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+    connect(m_project, &Project::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+    // The session's history and markers show in the panels in the Multitrack.
+    connect(m_project, &Project::historyChanged, m_session, &Session::historyChanged);
+    connect(m_project, &Project::historyChanged, this, [this] {
+        updateTitle();
+        updateActions();
+    });
+    connect(m_project, &Project::selectionChanged, this, &MainWindow::updateActions);
+    connect(m_project, &Project::loaded, this, &MainWindow::updateTitle);
+    connect(m_project, &Project::cursorChanged, this, &MainWindow::updateTime);
+    connect(m_project, &Project::changed, this, [this] {
+        if (m_session->isMultitrack()) {
+            updateTime();
+            updateTitle();
+        }
+    });
+    connect(m_session, &Session::modeChanged, this, &MainWindow::modeChanged);
+    connect(m_multi->lanes(), &MultitrackView::openClip, this, [this](quint64 clip) {
+        const int doc = m_project->clipDocument(clip);
+        if (doc < 0) {
+            statusBar()->showMessage(tr("This clip's file is not open."), 6000);
+            return;
+        }
+        m_session->setMultitrack(false);
+        m_session->setCurrentIndex(doc);
+    });
+    connect(m_multi->lanes(), &MultitrackView::filesDropped, this,
+            [this](const QStringList &paths, int row, double t) {
+                for (const QString &p : paths) {
+                    if (openFile(p) && !m_session->isMultitrack())
+                        m_session->setMultitrack(true);
+                    if (m_session->currentIndex() >= 0 && m_project->addFileClip(m_session->currentIndex(), row, t))
+                        ++row;
+                }
+            });
 
     QSettings settings;
     if (!restoreGeometry(settings.value("window/geometry").toByteArray()))
@@ -187,6 +237,18 @@ void MainWindow::buildFileMenu() {
         menuAction(m, tr("Save &As…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, [this] { saveAs(); });
     m_saveAsAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::DocumentSaveAs));
     m->addSeparator();
+    menuAction(m, tr("New Sessio&n"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N), this, [this] {
+        // The session open is set aside, not closed (see the Files panel).
+        m_project->newSession();
+        m_session->setMultitrack(true);
+    });
+    menuAction(m, tr("Open Session…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_O), this, [this] { chooseSession(); });
+    m_multiOnly << menuAction(m, tr("Save Session"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S), this,
+                              [this] { saveSession(false); });
+    m_multiOnly << menuAction(m, tr("Save Session As…"), {}, this, [this] { saveSession(true); });
+    m_multiOnly << menuAction(m, tr("Export &Mixdown…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,
+                              [this] { exportMixdown(); });
+    m->addSeparator();
     menuAction(m, tr("&Quit"), QKeySequence::Quit, this, [this] { close(); })
         ->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ApplicationExit));
 
@@ -208,23 +270,33 @@ void MainWindow::buildEditMenu() {
     m_undoAction->setIconText(tr("Undo"));
     m_redoAction->setIconText(tr("Redo"));
     m->addSeparator();
-    m_cutAction = menuAction(m, tr("Cu&t"), QKeySequence::Cut, s, [s] { s->cut(); });
+    Project *pr = m_project;
+    m_cutAction = menuAction(m, tr("Cu&t"), QKeySequence::Cut, s, [s, pr] { s->isMultitrack() ? pr->cut() : s->cut(); });
     m_cutAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditCut));
-    m_copyAction = menuAction(m, tr("&Copy"), QKeySequence::Copy, s, [s] { s->copy(); });
+    m_copyAction =
+        menuAction(m, tr("&Copy"), QKeySequence::Copy, s, [s, pr] { s->isMultitrack() ? pr->copy() : s->copy(); });
     m_copyAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditCopy));
-    m_pasteAction = menuAction(m, tr("&Paste"), QKeySequence::Paste, s, [s] { s->paste(); });
+    m_pasteAction =
+        menuAction(m, tr("&Paste"), QKeySequence::Paste, s, [s, pr] { s->isMultitrack() ? pr->paste() : s->paste(); });
     m_pasteAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditPaste));
-    m_deleteAction = menuAction(m, tr("&Delete"), {}, s, [s] { s->deleteSelection(); });
+    m_deleteAction = menuAction(m, tr("&Delete"), {}, s,
+                                [s, pr] { s->isMultitrack() ? pr->deleteClips() : s->deleteSelection(); });
     m_deleteAction->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)});
     m_deleteAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditDelete));
     m_cropAction = menuAction(m, tr("C&rop"), QKeySequence(Qt::CTRL | Qt::Key_T), s, [s] { s->crop(); });
     m->addSeparator();
     m_silenceAction = menuAction(m, tr("&Silence"), {}, s, [s] { s->silence(); });
     m_insertSilenceAction = menuAction(m, tr("&Insert Silence…"), {}, this, [this] { askInsertSilence(); });
+    m_waveOnly << m_cropAction << m_silenceAction << m_insertSilenceAction;
     m->addSeparator();
     m_addMarkerAction = menuAction(m, tr("Add &Marker"), QKeySequence(Qt::Key_M), s, [s] { s->addMarkerAtPlayhead(); });
     m->addSeparator();
-    menuAction(m, tr("Select &All"), QKeySequence::SelectAll, s, [s] { s->selectAll(); })
+    menuAction(m, tr("Select &All"), QKeySequence::SelectAll, s, [s, pr] {
+        if (s->isMultitrack())
+            pr->setSelection(0, pr->duration());
+        else
+            s->selectAll();
+    })
         ->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditSelectAll));
     menuAction(m, tr("Clear Selectio&n"), QKeySequence(Qt::Key_Escape), this, [this] { escape(); });
 
@@ -241,21 +313,26 @@ void MainWindow::buildViewMenu() {
     m_viewMenu = menuBar()->addMenu(tr("&View"));
     QMenu *m = m_viewMenu;
     WaveformEditor *e = m_editor;
-    QAction *zin = menuAction(m, tr("Zoom &In"), {}, e, [e] { e->zoomIn(); });
+    MultitrackEditor *mt = m_multi;
+    Session *s = m_session;
+    QAction *zin = menuAction(m, tr("Zoom &In"), {}, e, [e, mt, s] { s->isMultitrack() ? mt->zoomIn() : e->zoomIn(); });
     zin->setShortcuts({QKeySequence(Qt::Key_Equal), QKeySequence(Qt::Key_Plus)});
     zin->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ZoomIn));
-    QAction *zout = menuAction(m, tr("Zoom &Out"), QKeySequence(Qt::Key_Minus), e, [e] { e->zoomOut(); });
+    QAction *zout = menuAction(m, tr("Zoom &Out"), QKeySequence(Qt::Key_Minus), e,
+                               [e, mt, s] { s->isMultitrack() ? mt->zoomOut() : e->zoomOut(); });
     zout->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ZoomOut));
     m_zoomSelAction = menuAction(m, tr("Zoom to &Selection"), QKeySequence(Qt::Key_Backslash), e,
-                                 [e] { e->zoomToSelection(); });
-    QAction *zfull = menuAction(m, tr("Zoom Out &Full"), QKeySequence(Qt::Key_Bar), e, [e] { e->zoomFull(); });
+                                 [e, mt, s] { s->isMultitrack() ? mt->zoomToSelection() : e->zoomToSelection(); });
+    QAction *zfull = menuAction(m, tr("Zoom Out &Full"), QKeySequence(Qt::Key_Bar), e,
+                                [e, mt, s] { s->isMultitrack() ? mt->zoomFull() : e->zoomFull(); });
     zfull->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ZoomFitBest));
     m->addSeparator();
-    menuAction(m, tr("Amplitude Zoom In"), QKeySequence(Qt::ALT | Qt::Key_Equal), e, [e] { e->ampIn(); });
-    menuAction(m, tr("Amplitude Zoom Out"), QKeySequence(Qt::ALT | Qt::Key_Minus), e, [e] { e->ampOut(); });
-    menuAction(m, tr("Reset Amplitude Zoom"), {}, e, [e] { e->ampReset(); });
+    m_waveOnly << menuAction(m, tr("Amplitude Zoom In"), QKeySequence(Qt::ALT | Qt::Key_Equal), e, [e] { e->ampIn(); });
+    m_waveOnly << menuAction(m, tr("Amplitude Zoom Out"), QKeySequence(Qt::ALT | Qt::Key_Minus), e, [e] { e->ampOut(); });
+    m_waveOnly << menuAction(m, tr("Reset Amplitude Zoom"), {}, e, [e] { e->ampReset(); });
     m->addSeparator();
     m_spectralViewAction = m->addAction(tr("S&pectral Display"));
+    m_waveOnly << m_spectralViewAction;
     m_spectralViewAction->setCheckable(true);
     m_spectralViewAction->setChecked(e->isSpectralVisible());
     connect(m_spectralViewAction, &QAction::toggled, e, &WaveformEditor::setSpectralVisible);
@@ -313,9 +390,13 @@ void MainWindow::buildTransportMenu() {
     m_loopAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
     connect(m_loopAction, &QAction::toggled, s, &Session::setLooping);
     m->addSeparator();
-    QAction *toStart = menuAction(m, tr("Go to &Start"), QKeySequence(Qt::Key_Home), s, [s] { s->setCursor(0.0); });
+    Project *pr = m_project;
+    QAction *toStart = menuAction(m, tr("Go to &Start"), QKeySequence(Qt::Key_Home), s,
+                                  [s, pr] { s->isMultitrack() ? pr->setCursor(0.0) : s->setCursor(0.0); });
     toStart->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::MediaSkipBackward));
-    QAction *toEnd = menuAction(m, tr("Go to &End"), QKeySequence(Qt::Key_End), s, [s] { s->setCursor(s->duration()); });
+    QAction *toEnd = menuAction(m, tr("Go to &End"), QKeySequence(Qt::Key_End), s, [s, pr] {
+        s->isMultitrack() ? pr->setCursor(pr->duration()) : s->setCursor(s->duration());
+    });
     toEnd->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::MediaSkipForward));
 
     m_toolBar->addAction(toStart);
@@ -324,11 +405,290 @@ void MainWindow::buildTransportMenu() {
     m_toolBar->addAction(m_loopAction);
 }
 
+void MainWindow::buildMultitrackMenu() {
+    QMenu *m = menuBar()->addMenu(tr("&Multitrack"));
+    Project *p = m_project;
+    m_multiOnly << menuAction(m, tr("Add &Track"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), p,
+                              [p] { p->addTrack(false); });
+    m_multiOnly << menuAction(m, tr("Add &Bus"), {}, p, [p] { p->addTrack(true); });
+    m->addSeparator();
+    m_multiOnly << menuAction(m, tr("&Split at Playhead"), QKeySequence(Qt::CTRL | Qt::Key_K), p,
+                              [p] { p->splitAtCursor(); });
+    m_multiOnly << menuAction(m, tr("&Duplicate Clips"), QKeySequence(Qt::CTRL | Qt::Key_D), p,
+                              [p] { p->duplicate(); });
+    m_multiOnly << menuAction(m, tr("Clip &Properties…"), QKeySequence(Qt::ALT | Qt::Key_Return), this, [this] {
+        const QList<quint64> sel = m_project->selectedClips();
+        if (sel.isEmpty()) {
+            statusBar()->showMessage(tr("Select a clip first."), 5000);
+            return;
+        }
+        ClipPropertiesDialog dlg(m_project, sel.first(), this);
+        dlg.exec();
+    });
+    // Nudge: one pixel at the zoom shown (Shift: five), as upstream.
+    auto nudge = [this](double px) {
+        const double perPx = m_multi->timeView()->length() / std::max(1, m_multi->lanes()->width());
+        m_project->nudge(px * perPx);
+    };
+    m_multiOnly << menuAction(m, tr("Nudge Clips Left"), QKeySequence(Qt::ALT | Qt::Key_Comma), this,
+                              [nudge] { nudge(-1); });
+    m_multiOnly << menuAction(m, tr("Nudge Clips Right"), QKeySequence(Qt::ALT | Qt::Key_Period), this,
+                              [nudge] { nudge(1); });
+    m_multiOnly << menuAction(m, tr("Nudge Clips Left (Big Step)"), QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Comma),
+                              this, [nudge] { nudge(-5); });
+    m_multiOnly << menuAction(m, tr("Nudge Clips Right (Big Step)"),
+                              QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Period), this, [nudge] { nudge(5); });
+    QMenu *ripple = m->addMenu(tr("&Ripple Delete"));
+    m_multiOnly << ripple->menuAction();
+    ripple->addAction(tr("Selected Clips"), p, &Project::rippleDeleteClips);
+    ripple->addAction(tr("Time Selection on Every Track"), p, [p] { p->rippleDeleteTime(-1); });
+    ripple->addAction(tr("Time Selection on the Selected Track"), p, [p] {
+        for (const MtTrack &t : p->tracks())
+            if (t.selected)
+                p->rippleDeleteTime(static_cast<qint64>(t.id));
+    });
+    m->addSeparator();
+    m_multiOnly << menuAction(m, tr("Bounce Selected Track to New Track"), {}, this, [this] {
+        for (const MtTrack &t : m_project->tracks()) {
+            if (!t.selected)
+                continue;
+            const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/bounces";
+            QDir().mkpath(dir);
+            const QString path =
+                QStringLiteral("%1/Bounce %2.wav").arg(dir).arg(QDateTime::currentMSecsSinceEpoch());
+            QString error;
+            if (!m_project->bounceTrack(t.id, path, &error))
+                QMessageBox::warning(this, tr("Could not bounce"), error);
+            return;
+        }
+        statusBar()->showMessage(tr("Select a track to bounce (click its header)."), 6000);
+    });
+    m_multiOnly << menuAction(m, tr("Export Track &Stems…"), {}, this, [this] { exportStems(); });
+    m_multiOnly << menuAction(m, tr("Mixdown Session to New File"), {}, this, [this] {
+        QString error;
+        if (!m_project->mixdownToFile(m_project->hasSelection(), &error))
+            QMessageBox::warning(this, tr("Could not mix down"), error);
+    });
+    m_multiOnly << menuAction(m, tr("Export &Mixdown…"), {}, this, [this] { exportMixdown(); });
+    m->addSeparator();
+    m_multiOnly << menuAction(m, tr("Close Session"), {}, this, [this] { closeSession(0); });
+}
+
+void MainWindow::exportStems() {
+    const QString dir = QFileDialog::getExistingDirectory(this, tr("Export Track Stems To"),
+                                                          QSettings().value("files/lastDir").toString());
+    if (dir.isEmpty())
+        return;
+    bool ok = false;
+    const QStringList kinds = {tr("WAV 24-bit"), tr("WAV 16-bit"), tr("WAV 32-bit float"), tr("FLAC 24-bit"),
+                               tr("FLAC 16-bit"), tr("MP3")};
+    const QString pick = QInputDialog::getItem(this, tr("Export Track Stems"), tr("Format:"), kinds, 0, false, &ok);
+    if (!ok)
+        return;
+    const int k = static_cast<int>(kinds.indexOf(pick));
+    const QString ext = k <= 2 ? "wav" : k <= 4 ? "flac" : "mp3";
+    const int bits = (k == 1 || k == 4) ? 16 : k == 2 ? 32 : 24;
+    QStringList files;
+    QString error;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool done = m_project->exportStems(dir, ext, bits, &files, &error);
+    QApplication::restoreOverrideCursor();
+    if (!done)
+        QMessageBox::warning(this, tr("Could not export the stems"), error);
+}
+
+bool MainWindow::closeSession(int index) {
+    if (index < 0 || index >= m_project->sessionCount())
+        return true;
+    if (m_project->isSessionDirty(index)) {
+        // In front while asking, so it is clear which session it is.
+        m_project->switchSession(index);
+        if (!maybeSaveSession())
+            return false;
+        index = 0;
+    }
+    m_project->closeSession(index);
+    return true;
+}
+
+void MainWindow::modeChanged(bool multitrack) {
+    m_stack->setCurrentWidget(multitrack ? static_cast<QWidget *>(m_multi) : m_editor);
+    if (QAction *a = m_modes->actions().value(multitrack ? 1 : 0))
+        a->setChecked(true);
+    // Only the actions of the editor in front take keys (T is a tool in both).
+    for (QAction *a : std::as_const(m_waveOnly))
+        a->setVisible(!multitrack);
+    for (QAction *a : std::as_const(m_multiOnly))
+        a->setVisible(multitrack);
+    const auto t = m_editor->tools()->tool();
+    m_brushAction->setVisible(!multitrack && (t == SpectralTools::BrushSelect || t == SpectralTools::SpotRepair));
+    if (multitrack) {
+        // The Mixer comes along the first time.
+        QSettings settings;
+        if (!settings.value("multitrack/mixerShown").toBool()) {
+            settings.setValue("multitrack/mixerShown", true);
+            if (auto *mixer = findChild<QDockWidget *>("MixerDock"))
+                mixer->show();
+        }
+        m_multi->lanes()->setFocus();
+    }
+    updateTitle();
+    updateTime();
+    updateSelectionLabel();
+    updateActions();
+}
+
+void MainWindow::chooseSession() {
+    const QString dir = QSettings().value("files/lastSessionDir", QSettings().value("files/lastDir")).toString();
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open Session"), dir,
+        tr("Sessions (*.audfrm *.altaudio *.altemplate *.sesx *.aup3 *.otio);;All files (*)"));
+    if (!path.isEmpty())
+        openSession(path);
+}
+
+bool MainWindow::openSession(const QString &path) {
+    QString error;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    statusBar()->showMessage(tr("Opening %1…").arg(QFileInfo(path).fileName()));
+    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    const bool ok = m_project->open(path, &error);
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        statusBar()->clearMessage();
+        QMessageBox::warning(this, tr("Could not open session"),
+                             tr("%1 could not be opened.\n\n%2").arg(QFileInfo(path).fileName(), error));
+        return false;
+    }
+    QSettings().setValue("files/lastSessionDir", QFileInfo(path).absolutePath());
+    return true;
+}
+
+bool MainWindow::saveSession(bool askPath) {
+    if (!m_project->hasSession())
+        return false;
+    QString path = m_project->path();
+    if (askPath || path.isEmpty()) {
+        const QString dir = QSettings().value("files/lastSessionDir", QSettings().value("files/lastDir")).toString();
+        path = QFileDialog::getSaveFileName(this, tr("Save Session As"), dir + '/' + m_project->name() + ".audfrm",
+                                            tr("Audiform session (*.audfrm)"));
+        if (path.isEmpty())
+            return false;
+        if (QFileInfo(path).suffix().toLower() != "audfrm")
+            path += ".audfrm";
+    }
+    QString error;
+    if (!m_project->save(path, &error)) {
+        QMessageBox::warning(this, tr("Could not save the session"), error);
+        return false;
+    }
+    QSettings().setValue("files/lastSessionDir", QFileInfo(path).absolutePath());
+    return true;
+}
+
+bool MainWindow::maybeSaveSession() {
+    if (!m_project->hasSession() || !m_project->isDirty())
+        return true;
+    const auto answer = QMessageBox::warning(this, tr("Unsaved changes"),
+                                             tr("The session %1 has unsaved changes. Save them?").arg(m_project->name()),
+                                             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+                                             QMessageBox::Save);
+    if (answer == QMessageBox::Save)
+        return saveSession(false);
+    return answer == QMessageBox::Discard;
+}
+
+void MainWindow::exportMixdown() {
+    if (!m_project->hasSession())
+        return;
+    const QString dir = QSettings().value("files/lastDir").toString();
+    QString filter = tr(kWavFilter);
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Mixdown"), dir + '/' + m_project->name() + ".wav",
+                                                tr(kWavFilter) + ";;" + tr(kFlacFilter) + ";;" + tr(kMp3Filter), &filter);
+    if (path.isEmpty())
+        return;
+    QString ext = QFileInfo(path).suffix().toLower();
+    if (ext != "wav" && ext != "flac" && ext != "mp3") {
+        ext = filter == tr(kFlacFilter) ? "flac" : filter == tr(kMp3Filter) ? "mp3" : "wav";
+        path += '.' + ext;
+    }
+    int bits = 24;
+    bool selection = false;
+    if (ext != "mp3") {
+        QStringList depths = {tr("16-bit"), tr("24-bit")};
+        if (ext == "wav")
+            depths << tr("32-bit float");
+        bool ok = false;
+        const QString pick =
+            QInputDialog::getItem(this, tr("Export Mixdown"), tr("Sample format:"), depths, 1, false, &ok);
+        if (!ok)
+            return;
+        const qsizetype i = depths.indexOf(pick);
+        bits = i == 0 ? 16 : i == 2 ? 32 : 24;
+    }
+    if (m_project->hasSelection())
+        selection = QMessageBox::question(this, tr("Export Mixdown"), tr("Mix down only the time selection?"),
+                                          QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    QString error;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const bool ok = m_project->mixdown(path, bits, selection, &error);
+    QApplication::restoreOverrideCursor();
+    if (!ok)
+        QMessageBox::warning(this, tr("Could not export the mixdown"), error);
+}
+
 void MainWindow::buildToolsBar() {
     addToolBarBreak();
     m_toolsBar = addToolBar(tr("Tools"));
     m_toolsBar->setObjectName("ToolsToolBar");
     m_viewMenu->addAction(m_toolsBar->toggleViewAction());
+
+    // Waveform editor | Multitrack.
+    m_modes = new QActionGroup(this);
+    QAction *wave = m_toolsBar->addAction(tr("Waveform"));
+    wave->setObjectName("ModeWaveform");
+    wave->setToolTip(tr("Waveform editor: one file (Alt+1)"));
+    wave->setShortcut(QKeySequence(Qt::ALT | Qt::Key_1));
+    QAction *multi = m_toolsBar->addAction(tr("Multitrack"));
+    multi->setObjectName("ModeMultitrack");
+    multi->setToolTip(tr("Multitrack: tracks of clips, and the Mixer (Alt+2)"));
+    multi->setShortcut(QKeySequence(Qt::ALT | Qt::Key_2));
+    for (QAction *a : {wave, multi}) {
+        a->setCheckable(true);
+        m_modes->addAction(a);
+    }
+    wave->setChecked(true);
+    connect(wave, &QAction::triggered, m_session, [this] { m_session->setMultitrack(false); });
+    connect(multi, &QAction::triggered, m_session, [this] { m_session->setMultitrack(true); });
+    m_toolsBar->addSeparator();
+
+    // The Multitrack's tools.
+    m_mtTools = new QActionGroup(this);
+    const struct {
+        MultitrackView::Tool tool;
+        const char *text, *tip;
+        Qt::Key key;
+    } mtEntries[] = {
+        {MultitrackView::Move, "Move", "Move (V): drag clips, their ends, fades and gain", Qt::Key_V},
+        {MultitrackView::Razor, "Razor", "Razor (R): click a clip to split it", Qt::Key_R},
+        {MultitrackView::TimeSelect, "Time", "Time Selection (T)", Qt::Key_T},
+    };
+    for (const auto &e : mtEntries) {
+        QAction *a = m_toolsBar->addAction(tr(e.text));
+        a->setObjectName(QStringLiteral("MtTool%1").arg(int(e.tool)));
+        a->setToolTip(tr(e.tip));
+        a->setShortcut(QKeySequence(e.key));
+        a->setCheckable(true);
+        a->setChecked(e.tool == MultitrackView::Move);
+        m_mtTools->addAction(a);
+        const MultitrackView::Tool t = e.tool;
+        connect(a, &QAction::triggered, m_multi->lanes(), [this, t] { m_multi->lanes()->setTool(t); });
+        m_multiOnly << a;
+    }
+    connect(m_multi->lanes(), &MultitrackView::toolChanged, this, [this](MultitrackView::Tool t) {
+        if (QAction *a = m_mtTools->actions().value(int(t)))
+            a->setChecked(true);
+    });
     SpectralTools *tools = m_editor->tools();
     m_tools = new QActionGroup(this);
     m_tools->setExclusive(true);
@@ -354,6 +714,7 @@ void MainWindow::buildToolsBar() {
         if (!e.key.isEmpty())
             a->setShortcut(e.key);
         m_tools->addAction(a);
+        m_waveOnly << a;
         const SpectralTools::Tool t = e.tool;
         connect(a, &QAction::triggered, tools, [tools, t] { tools->setTool(t); });
     }
@@ -397,7 +758,7 @@ void MainWindow::buildToolsBar() {
         });
     }
     m_harmonics->setMenu(menu);
-    m_toolsBar->addWidget(m_harmonics);
+    m_waveOnly << m_toolsBar->addWidget(m_harmonics);
     updateHarmonicsButton();
 
     m_brush = new QSpinBox(m_toolsBar);
@@ -429,12 +790,15 @@ void MainWindow::buildDocks() {
         return dock;
     };
     m_viewMenu->addSeparator();
-    auto *files = new FilesPanel(m_session);
+    auto *files = new FilesPanel(m_session, m_project);
     connect(files, &FilesPanel::closeRequested, this, [this](int i) { closeDocument(i); });
+    connect(files, &FilesPanel::sessionCloseRequested, this, [this](int i) { closeSession(i); });
     addDock(tr("Files"), "FilesDock", files, Qt::LeftDockWidgetArea);
     QDockWidget *info = addDock(tr("File Info"), "FileInfoDock", new FileInfoPanel(m_session), Qt::RightDockWidgetArea);
     QDockWidget *markers = addDock(tr("Markers"), "MarkersDock", new MarkersPanel(m_session), Qt::RightDockWidgetArea);
     QDockWidget *history = addDock(tr("History"), "HistoryDock", new HistoryPanel(m_session), Qt::RightDockWidgetArea);
+    QDockWidget *mixer = addDock(tr("Mixer"), "MixerDock", new MixerPanel(m_project), Qt::BottomDockWidgetArea);
+    mixer->hide(); // shown with the Multitrack the first time
     splitDockWidget(info, markers, Qt::Vertical);
     splitDockWidget(markers, history, Qt::Vertical);
 }
@@ -476,6 +840,10 @@ TonesDialog *MainWindow::tonesDialog() {
 // --- Files -------------------------------------------------------------------
 
 bool MainWindow::openFile(const QString &path) {
+    // Session files open as sessions.
+    static const QStringList sessionExts = {"audfrm", "altaudio", "altemplate", "sesx", "aup3", "otio"};
+    if (sessionExts.contains(QFileInfo(path).suffix().toLower()))
+        return openSession(path);
     QString error;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     statusBar()->showMessage(tr("Opening %1…").arg(QFileInfo(path).fileName()));
@@ -617,6 +985,13 @@ bool MainWindow::maybeSave() {
 bool MainWindow::closeDocument(int index) {
     if (index < 0 || index >= m_session->documentCount())
         return true;
+    if (m_session->editor().doc_in_session(static_cast<uint32_t>(index)) &&
+        QMessageBox::question(this, tr("Close file"),
+                              tr("%1 plays in the session; its clips will be silent until it is open again. "
+                                 "Close it?")
+                                  .arg(m_session->documentName(index)),
+                              QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Close)
+        return false;
     if (m_session->isDocumentDirty(index)) {
         // Shown in front while asking, so it is clear which file it is.
         m_session->setCurrentIndex(index);
@@ -643,6 +1018,11 @@ void MainWindow::askInsertSilence() {
 }
 
 void MainWindow::escape() {
+    if (m_session->isMultitrack()) {
+        m_project->clearSelection();
+        m_project->selectClip(-1);
+        return;
+    }
     // Esc clears the spectral selection first, then the time selection.
     if (m_session->hasSpecSelection())
         m_session->clearSpecSelection();
@@ -653,6 +1033,11 @@ void MainWindow::escape() {
 // --- State shown -------------------------------------------------------------
 
 void MainWindow::updateTitle() {
+    if (m_session->isMultitrack()) {
+        setWindowTitle(tr("%1%2 — Multitrack — AudiForm2QT")
+                           .arg(m_project->isDirty() ? QStringLiteral("• ") : QString(), m_project->name()));
+        return;
+    }
     if (!m_session->isLoaded()) {
         setWindowTitle(tr("AudiForm2QT"));
         return;
@@ -662,17 +1047,21 @@ void MainWindow::updateTitle() {
 }
 
 void MainWindow::updateTime() {
-    const double t = m_session->isPlaying() ? m_session->position() : m_session->cursor();
-    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(formatTime(t), formatTime(m_session->duration())));
+    const bool mt = m_session->isMultitrack();
+    const double t = m_session->isPlaying() ? m_session->position() : mt ? m_project->cursor() : m_session->cursor();
+    const double len = mt ? m_project->duration() : m_session->duration();
+    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(formatTime(t), formatTime(len)));
 }
 
 void MainWindow::updateSelectionLabel() {
-    if (!m_session->hasSelection()) {
+    const bool mt = m_session->isMultitrack();
+    if (mt ? !m_project->hasSelection() : !m_session->hasSelection()) {
         m_selectionLabel->clear();
         m_selectionLabel->hide();
         return;
     }
-    const double a = m_session->selectionStart(), b = m_session->selectionEnd();
+    const double a = mt ? m_project->selectionStart() : m_session->selectionStart();
+    const double b = mt ? m_project->selectionEnd() : m_session->selectionEnd();
     m_selectionLabel->setText(tr("Sel %1–%2 (%3)").arg(formatTime(a), formatTime(b), formatTime(b - a)));
     m_selectionLabel->show();
 }
@@ -690,6 +1079,22 @@ void MainWindow::updateDevice() {
 }
 
 void MainWindow::updateActions() {
+    if (m_session->isMultitrack()) {
+        const bool clips = !m_project->selectedClips().isEmpty();
+        m_undoAction->setEnabled(m_session->canUndo());
+        m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(m_session->undoLabel()) : tr("&Undo"));
+        m_redoAction->setEnabled(m_session->canRedo());
+        m_redoAction->setText(m_session->canRedo() ? tr("&Redo %1").arg(m_session->redoLabel()) : tr("&Redo"));
+        for (QAction *a : {m_cutAction, m_copyAction, m_deleteAction})
+            a->setEnabled(clips);
+        m_pasteAction->setEnabled(m_project->hasClipboard());
+        m_zoomSelAction->setEnabled(m_project->hasSelection());
+        m_addMarkerAction->setEnabled(true);
+        for (QAction *a : {m_saveAction, m_saveAsAction, m_closeAction})
+            a->setEnabled(m_session->isLoaded());
+        updateSelectionLabel();
+        return;
+    }
     const bool loaded = m_session->isLoaded();
     const bool sel = m_session->hasSelection();
     for (QAction *a : {m_saveAction, m_saveAsAction, m_closeAction, m_insertSilenceAction, m_addMarkerAction})
@@ -732,6 +1137,16 @@ void MainWindow::dropEvent(QDropEvent *e) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *e) {
+    // Every edited session, then every edited file, is offered a save.
+    for (int i = 0; i < m_project->sessionCount(); ++i) {
+        if (!m_project->isSessionDirty(i))
+            continue;
+        m_project->switchSession(i);
+        if (!maybeSaveSession()) {
+            e->ignore();
+            return;
+        }
+    }
     // Every edited file is offered a save; Cancel keeps the window open.
     for (int i = 0; i < m_session->documentCount(); ++i) {
         if (!m_session->isDocumentDirty(i))

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Project.h"
 #include "Session.h"
 #include "TimeFormat.h"
 #include "views/TimeView.h"
@@ -34,6 +35,31 @@ TimeRuler::TimeRuler(Session *session, TimeView *view, int leftMargin, QWidget *
     connect(session, &Session::selectionChanged, this, qOverload<>(&QWidget::update));
     connect(session, &Session::markersChanged, this, qOverload<>(&QWidget::update));
     connect(session, &Session::currentChanged, this, qOverload<>(&QWidget::update));
+}
+
+void TimeRuler::setProject(Project *project) {
+    m_project = project;
+    connect(project, &Project::cursorChanged, this, qOverload<>(&QWidget::update));
+    connect(project, &Project::selectionChanged, this, qOverload<>(&QWidget::update));
+    connect(project, &Project::changed, this, qOverload<>(&QWidget::update));
+}
+
+double TimeRuler::labelStep(double length, double pixels) {
+    const double pxPerSec = pixels / std::max(1e-9, length);
+    for (double s : kSteps)
+        if (s * pxPerSec >= kMinLabelGap)
+            return s;
+    return kSteps[std::size(kSteps) - 1];
+}
+
+double TimeRuler::cursor() const { return m_project ? m_project->cursor() : m_session->cursor(); }
+bool TimeRuler::loaded() const { return m_project ? m_project->hasSession() : m_session->isLoaded(); }
+
+void TimeRuler::setCursorAt(double t) {
+    if (m_project)
+        m_project->setCursor(std::max(0.0, t));
+    else
+        m_session->setCursor(t);
 }
 
 int TimeRuler::markerAt(double x) const {
@@ -65,25 +91,21 @@ void TimeRuler::paintEvent(QPaintEvent *) {
     p.fillRect(rect(), pal.color(QPalette::Window));
     p.setPen(pal.color(QPalette::Mid));
     p.drawLine(0, height() - 1, width(), height() - 1);
-    if (!m_session->isLoaded() || m_view->length() <= 0)
+    if (!loaded() || m_view->length() <= 0)
         return;
 
     // The selection as a band along the bottom.
-    if (m_session->hasSelection()) {
-        const double a = std::max<double>(m_left, timeToX(m_session->selectionStart()));
-        const double b = std::min<double>(width(), timeToX(m_session->selectionEnd()));
+    const bool sel = m_project ? m_project->hasSelection() : m_session->hasSelection();
+    if (sel) {
+        const double a = std::max<double>(
+            m_left, timeToX(m_project ? m_project->selectionStart() : m_session->selectionStart()));
+        const double b =
+            std::min<double>(width(), timeToX(m_project ? m_project->selectionEnd() : m_session->selectionEnd()));
         QColor c = pal.color(QPalette::Highlight);
         p.fillRect(QRectF(a, height() - 5, b - a, 4), c);
     }
 
-    const double pxPerSec = (width() - m_left) / m_view->length();
-    double step = kSteps[std::size(kSteps) - 1];
-    for (double s : kSteps) {
-        if (s * pxPerSec >= kMinLabelGap) {
-            step = s;
-            break;
-        }
-    }
+    const double step = labelStep(m_view->length(), width() - m_left);
     const int decimals = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : step >= 0.001 ? 3 : 4;
     p.setPen(pal.color(QPalette::WindowText));
     const double first = std::floor(m_view->start() / step) * step;
@@ -115,7 +137,7 @@ void TimeRuler::paintEvent(QPaintEvent *) {
         p.drawPolygon(tri, 3);
     }
 
-    const double cx = timeToX(m_session->cursor());
+    const double cx = timeToX(cursor());
     if (cx >= m_left) {
         p.setBrush(pal.color(QPalette::Text));
         p.setPen(Qt::NoPen);
@@ -125,19 +147,20 @@ void TimeRuler::paintEvent(QPaintEvent *) {
 }
 
 void TimeRuler::mousePressEvent(QMouseEvent *e) {
-    if (e->button() != Qt::LeftButton || !m_session->isLoaded())
+    if (e->button() != Qt::LeftButton || !loaded())
         return;
     const int m = markerAt(e->position().x());
     if (m >= 0)
         m_session->goToMarker(m);
     else
-        m_session->setCursor(xToTime(e->position().x()));
+        setCursorAt(xToTime(e->position().x()));
 }
 
 void TimeRuler::contextMenuEvent(QContextMenuEvent *e) {
-    if (!m_session->isLoaded())
+    if (!loaded())
         return;
-    const double t = std::clamp(xToTime(e->pos().x()), 0.0, m_session->duration());
+    const double t = std::clamp(xToTime(e->pos().x()), 0.0,
+                                m_project ? std::max(m_project->duration(), m_view->end()) : m_session->duration());
     QMenu menu(this);
     menu.addAction(tr("Add Marker"), this, [this, t] { m_session->addMarker(t); });
     const int m = markerAt(e->pos().x());
@@ -149,8 +172,8 @@ void TimeRuler::contextMenuEvent(QContextMenuEvent *e) {
 }
 
 void TimeRuler::mouseMoveEvent(QMouseEvent *e) {
-    if ((e->buttons() & Qt::LeftButton) && m_session->isLoaded() && !m_session->isPlaying())
-        m_session->setCursor(xToTime(e->position().x()));
+    if ((e->buttons() & Qt::LeftButton) && loaded() && !m_session->isPlaying())
+        setCursorAt(xToTime(e->position().x()));
 }
 
 void TimeRuler::wheelEvent(QWheelEvent *e) {

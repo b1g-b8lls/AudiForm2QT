@@ -70,6 +70,43 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   file keeps its own view, selection, markers and history
 - Play the selection, Loop Playback
 
+**Phase 3 (Multitrack):** done.
+- Waveform / Multitrack switch (Alt+1 / Alt+2); several sessions open at once
+  (Files panel: the one in front, then those set aside), their clips playing
+  the files open in the editor (an edit in the Waveform editor is heard in the
+  session)
+- Tracks and buses: add, delete, duplicate, reorder, rename, colour, resize,
+  Delete Empty Tracks; mute, solo (routing-aware), solo safe, mono, polarity,
+  volume, pan; outputs to buses and pre/post-fader sends, with loops refused;
+  Swap Stereo Channels / Split Stereo to Center Mono
+- Clips: drag files from the Files panel (or the desktop) onto a track; Move
+  (in time and across tracks, Alt for a copy, several at once), trim, fade
+  handles with curve bending, gain handle, Razor, Split at Playhead (Ctrl+K),
+  Trim Start / End to Playhead, quick fades, copy / cut / paste / duplicate
+  (Ctrl+D) / delete, ripple delete (clips, the time selection on one or every
+  track, a gap), nudge (Alt+, / Alt+. ; with Shift five times as far);
+  snapping to clip edges, the cursor, markers and ruler marks; overlapping
+  clips stack and crossfade as upstream's
+- Clip Properties (Alt+Enter): name, colour, gain, mute, lock, reverse,
+  polarity, fade lengths / curves / S-curves, stretch and pitch, Source Channels
+- Automation: volume and pan lanes over a track's clips, and the master's volume
+  in a row of its own; click the line to add a point, drag to move it,
+  double-click to delete, right-click for its curve (linear, hold, smooth);
+  Read / Write / Latch / Touch record the faders while playing, landing as one
+  undo step when play stops
+- Mixer dock: a strip per track and bus plus the master (pan, mono, polarity),
+  meters, faders on upstream's desk curve, pan, output and sends; moves go to
+  the playing mix without rebuilding it, one undo step per gesture
+- Sessions: saved as `.audfrm` (Audiform's format, read back losslessly);
+  `.sesx`, `.aup3` and `.otio` open too; their files open alongside
+- Export Mixdown (whole session or the time selection), Mixdown Session to New
+  File, Export Track Stems, Bounce Track to New Track
+- The session's own undo history and markers in the History and Markers panels
+
+Left for Phase 4, with the parts they need: track, master and clip effect
+racks (and lanes for effect values), MIDI tracks and the piano roll, recording
+onto armed tracks, the metronome and tempo.
+
 ## License
 
 GPL-3.0-or-later (see `COPYING`), the same as AudiForm 2, whose core crates

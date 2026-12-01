@@ -56,6 +56,7 @@ MarkersPanel::MarkersPanel(Session *session, QWidget *parent)
 
     connect(session, &Session::markersChanged, this, &MarkersPanel::refresh);
     connect(session, &Session::currentChanged, this, &MarkersPanel::refresh);
+    connect(session, &Session::modeChanged, this, &MarkersPanel::refresh);
     connect(m_table, &QTableWidget::cellClicked, this, [this](int row, int col) {
         if (col != Remove)
             m_session->goToMarker(row);

@@ -9,8 +9,12 @@
 
 pub mod channels;
 mod doc;
+pub mod overlap;
+pub mod project;
+pub mod project_ops;
 pub mod spec_sel;
 pub mod spectral;
 
 pub use channels::ChannelSet;
 pub use doc::{Doc, Place, Snapshot};
+pub use project::{ClipBoard, Project, Snap};

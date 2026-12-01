@@ -16,6 +16,10 @@ class QToolButton;
 class FilesPanel;
 class LevelMeter;
 class MarkersPanel;
+class MixerPanel;
+class MultitrackEditor;
+class Project;
+class QStackedWidget;
 class NoiseDialog;
 class Session;
 class TonesDialog;
@@ -31,7 +35,14 @@ public:
     // user cancelled.
     bool closeDocument(int index);
     Session *session() const { return m_session; }
+    Project *project() const { return m_project; }
     WaveformEditor *editor() const { return m_editor; }
+    MultitrackEditor *multitrack() const { return m_multi; }
+    // Opens a session file (.audfrm, or .sesx / .aup3 / .otio) after
+    // offering to save the one open.
+    bool openSession(const QString &path);
+    // Unsaved changes in the session: asks to save them. False on Cancel.
+    bool maybeSaveSession();
     NoiseDialog *noiseDialog();
     TonesDialog *tonesDialog();
 
@@ -46,6 +57,15 @@ private:
     void buildViewMenu();
     void buildEffectsMenu();
     void buildTransportMenu();
+    void buildMultitrackMenu();
+    void modeChanged(bool multitrack);
+    bool saveSession(bool askPath);
+    void exportMixdown();
+    void exportStems();
+    // Closes open session `index` (0: the one in front), asking about
+    // unsaved changes; false if the user cancelled.
+    bool closeSession(int index);
+    void chooseSession();
     void buildToolsBar();
     void buildDocks();
     void buildStatusBar();
@@ -69,7 +89,10 @@ private:
     void showAbout();
 
     Session *m_session;
+    Project *m_project;
+    QStackedWidget *m_stack;
     WaveformEditor *m_editor;
+    MultitrackEditor *m_multi;
     NoiseDialog *m_noise = nullptr;
     TonesDialog *m_tones = nullptr;
 
@@ -98,6 +121,10 @@ private:
     QAction *m_loopAction = nullptr;
     QAction *m_spectralViewAction = nullptr;
     QList<QAction *> m_specActions; // need a spectral selection
+    QList<QAction *> m_waveOnly;    // Waveform editor only
+    QList<QAction *> m_multiOnly;   // Multitrack only
+    QActionGroup *m_modes = nullptr;
+    QActionGroup *m_mtTools = nullptr;
     QActionGroup *m_tools = nullptr;
     QToolButton *m_harmonics = nullptr;
     QAction *m_brushAction = nullptr; // the brush size box in the tools bar

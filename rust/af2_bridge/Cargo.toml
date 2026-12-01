@@ -15,4 +15,5 @@ af2-core = { path = "../../upstream/crates/af2-core" }
 af2-dsp = { path = "../../upstream/crates/af2-dsp" }
 af2-io = { path = "../../upstream/crates/af2-io" }
 af2-engine = { path = "../../upstream/crates/af2-engine" }
+af2-interop = { path = "../../upstream/crates/af2-interop" }
 af2_appcore = { path = "../af2_appcore" }

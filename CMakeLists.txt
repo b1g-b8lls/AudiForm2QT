@@ -46,9 +46,15 @@ endif()
 # Everything but main() is a library, so the GUI tests drive the same code.
 qt_add_library(af2qt_ui STATIC
     src/MainWindow.cpp src/MainWindow.h
+    src/Project.cpp src/Project.h
     src/Session.cpp src/Session.h
     src/TimeFormat.h
+    src/dialogs/ClipPropertiesDialog.cpp src/dialogs/ClipPropertiesDialog.h
     src/dialogs/GenerateDialog.cpp src/dialogs/GenerateDialog.h
+    src/multitrack/MixerPanel.cpp src/multitrack/MixerPanel.h
+    src/multitrack/MultitrackEditor.cpp src/multitrack/MultitrackEditor.h
+    src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h
+    src/multitrack/TrackHeaders.cpp src/multitrack/TrackHeaders.h
     src/views/SpectralTools.h
     src/views/SpectralView.cpp src/views/SpectralView.h
     src/views/TimeLaneView.cpp src/views/TimeLaneView.h

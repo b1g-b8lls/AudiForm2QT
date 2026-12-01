@@ -21,6 +21,8 @@ use af2_core::AudioBuffer;
 use af2_engine::Engine;
 
 mod extras;
+mod multi;
+mod multi2;
 mod spec;
 
 use extras::{
@@ -83,6 +85,76 @@ mod ffi {
         started: bool,
         /// Something to tell the user ("" for nothing).
         message: String,
+        /// The Multitrack's session changed on its own (written automation
+        /// landed when play stopped).
+        session_changed: bool,
+    }
+
+    /// A track's switches.
+    struct TrackOptions {
+        mono: bool,
+        polarity: bool,
+        solo_safe: bool,
+        /// 0 Read, 1 Write, 2 Latch, 3 Touch.
+        automation: u8,
+        show_lanes: bool,
+        /// Clips playing two-channel files (Swap Stereo applies to them).
+        stereo_clips: u32,
+    }
+
+    /// The master's controls.
+    struct MasterOpts {
+        db: f32,
+        pan: f32,
+        mono: bool,
+        invert: bool,
+    }
+
+    /// The Clip Properties window's settings.
+    #[derive(Default)]
+    struct ClipProps {
+        name: String,
+        has_color: bool,
+        color: u32,
+        gain_db: f32,
+        muted: bool,
+        locked: bool,
+        reversed: bool,
+        inverted: bool,
+        fade_in: f64,
+        fade_out: f64,
+        fade_in_skew: f32,
+        fade_out_skew: f32,
+        fade_in_bell: bool,
+        fade_out_bell: bool,
+        /// 0 off, 1 live, 2 rendered.
+        stretch_mode: u8,
+        /// 0 monophonic, 1 polyphonic, 2 varispeed.
+        stretch_kind: u8,
+        ratio: f64,
+        pitch: f32,
+        preserve_formants: bool,
+        /// Source Channels set (else the usual map, shown in channel_map).
+        has_map: bool,
+        /// Per file channel: (left, right) amounts, -1..1.
+        channel_map: Vec<f32>,
+        file_channels: u32,
+        /// On the timeline (read only: follows the stretch ratio).
+        length: f64,
+    }
+
+    /// One automation lane.
+    struct LaneInfo {
+        /// 0 volume, 1 pan, 2 mute, 255 another kind (shown, not edited).
+        target: u8,
+        label: String,
+        enabled: bool,
+        min: f64,
+        max: f64,
+        /// (time, value, curve) triples; curve 0 linear, 1 hold, 2 spline.
+        points: Vec<f64>,
+        /// What is being written now, (time, value) pairs.
+        draft: Vec<f64>,
     }
 
     /// One marker of the current file.
@@ -131,6 +203,68 @@ mod ffi {
         dc: f64,
         phase: f64,
         channel_phase: f64,
+    }
+
+    /// One track of the session, for drawing.
+    struct TrackInfo {
+        id: u64,
+        name: String,
+        /// 0 audio, 1 bus, 2 MIDI.
+        kind: u8,
+        /// 0xRRGGBB.
+        color: u32,
+        volume_db: f32,
+        pan: f32,
+        mute: bool,
+        solo: bool,
+        /// Heard, given every track's mute and solo.
+        heard: bool,
+        height: f32,
+        /// The bus it plays into, or -1 for the master.
+        output: i64,
+        sends: u32,
+        selected: bool,
+    }
+
+    /// One clip of the session, for drawing.
+    struct ClipInfo {
+        id: u64,
+        /// Track index.
+        track: u32,
+        name: String,
+        start: f64,
+        length: f64,
+        offset: f64,
+        gain_db: f32,
+        fade_in: f64,
+        fade_out: f64,
+        fade_in_skew: f32,
+        fade_out_skew: f32,
+        muted: bool,
+        locked: bool,
+        selected: bool,
+        /// 0xRRGGBB: its own colour or its track's.
+        color: u32,
+        channels: u32,
+        /// Its file is not open (or could not be found).
+        missing: bool,
+    }
+
+    /// A send from a track to a bus.
+    struct SendInfo {
+        bus: u64,
+        level_db: f32,
+        pan: f32,
+        pre_fader: bool,
+        enabled: bool,
+    }
+
+    /// What opening a session found.
+    struct SessionSummary {
+        name: String,
+        tracks: u32,
+        missing_media: u32,
+        notice: String,
     }
 
     extern "Rust" {
@@ -292,6 +426,156 @@ mod ffi {
         /// One waveform's value at phase `ph` (0..1), shape 0..1.
         fn wave_at(wave: u8, ph: f64, shape: f64) -> f64;
 
+        // --- Multitrack ---
+        /// Switches between the Waveform editor and the Multitrack (a new
+        /// session opens the first time).
+        fn set_multitrack(&mut self, on: bool);
+        fn is_multitrack(&self) -> bool;
+        fn has_session(&self) -> bool;
+        /// A new empty session (rate 0: the device's).
+        fn mt_new_session(&mut self, rate: u32);
+        /// Opens `.audfrm` (or `.sesx`, `.aup3`, `.otio`); its files open too.
+        fn mt_open_session(&mut self, path: &str) -> Result<SessionSummary>;
+        /// Saves as `.audfrm`.
+        fn mt_save_session(&mut self, path: &str) -> Result<()>;
+        fn mt_session_name(&self) -> String;
+        fn mt_session_path(&self) -> String;
+        fn mt_dirty(&self) -> bool;
+        fn mt_version(&self) -> u64;
+        fn mt_rate(&self) -> u32;
+        fn mt_duration(&self) -> f64;
+        /// Open file `index` plays in the session.
+        fn doc_in_session(&self, index: u32) -> bool;
+        fn mt_tracks(&self) -> Vec<TrackInfo>;
+        fn mt_clips(&self) -> Vec<ClipInfo>;
+        /// (min, max) per column of a clip's channel as heard, over
+        /// timeline seconds; NaN outside the clip.
+        fn mt_clip_overview(&self, clip: u64, ch: u32, t0: f64, per_col: f64, columns: u32) -> Vec<f32>;
+        /// Each track's output peak since the last call (after its fader).
+        fn mt_track_meters(&self) -> Vec<f32>;
+        fn mt_cursor(&self) -> f64;
+        fn mt_set_cursor(&mut self, t: f64);
+        fn mt_has_selection(&self) -> bool;
+        fn mt_selection_start(&self) -> f64;
+        fn mt_selection_end(&self) -> f64;
+        fn mt_set_selection(&mut self, a: f64, b: f64);
+        fn mt_clear_selection(&mut self);
+        /// The topmost clip on track `row` at `t`, or -1.
+        fn mt_clip_at(&self, row: u32, t: f64) -> i64;
+        fn mt_select_clip(&mut self, clip: i64);
+        fn mt_toggle_clip(&mut self, clip: u64);
+        fn mt_selected_clips(&self) -> Vec<u64>;
+        fn mt_select_track(&mut self, track: i64);
+        /// Gestures: begin, drag (times in seconds; snapping within `tol`
+        /// seconds of edges, or ruler marks `step` apart), end as one
+        /// undo step (label "" for the gesture's own).
+        fn mt_begin_move(&mut self, clip: u64, t: f64, copy: bool) -> bool;
+        fn mt_drag_move(&mut self, t: f64, row: i32, tol: f64, step: f64);
+        fn mt_begin_trim(&mut self, clip: u64, left: bool) -> bool;
+        fn mt_drag_trim(&mut self, t: f64, tol: f64, step: f64);
+        fn mt_begin_fade(&mut self, clip: u64, fade_in: bool) -> bool;
+        fn mt_drag_fade(&mut self, t: f64, dy: f32);
+        fn mt_begin_gain(&mut self, clip: u64) -> bool;
+        fn mt_drag_gain(&mut self, px: f32, fine: bool);
+        fn mt_begin_live(&mut self);
+        fn mt_end_drag(&mut self, label: &str) -> bool;
+        fn mt_cancel_drag(&mut self);
+        /// Where the drag snapped (NaN: nowhere).
+        fn mt_snap_line(&self) -> f64;
+        /// Places open file `doc` on track `row` at `start`.
+        fn mt_add_doc_clip(&mut self, doc: u32, row: u32, start: f64) -> bool;
+        fn mt_split(&mut self, clip: u64, t: f64) -> bool;
+        fn mt_split_at_cursor(&mut self) -> bool;
+        fn mt_delete_clips(&mut self) -> bool;
+        fn mt_copy(&mut self) -> bool;
+        fn mt_cut(&mut self) -> bool;
+        fn mt_paste(&mut self) -> bool;
+        fn mt_has_clipboard(&self) -> bool;
+        fn mt_duplicate(&mut self) -> bool;
+        fn mt_set_clip_muted(&mut self, clip: u64, on: bool) -> bool;
+        fn mt_set_clip_locked(&mut self, clip: u64, on: bool) -> bool;
+        fn mt_set_clip_gain(&mut self, clip: u64, db: f32) -> bool;
+        fn mt_rename_clip(&mut self, clip: u64, name: &str) -> bool;
+        /// The open file a clip plays, or -1.
+        fn mt_clip_doc(&self, clip: u64) -> i32;
+        fn mt_add_track(&mut self, bus: bool) -> u64;
+        fn mt_delete_track(&mut self, track: u64) -> bool;
+        fn mt_move_track(&mut self, track: u64, to: u32) -> bool;
+        fn mt_duplicate_track(&mut self, track: u64) -> bool;
+        fn mt_rename_track(&mut self, track: u64, name: &str) -> bool;
+        fn mt_set_track_color(&mut self, track: u64, color: u32) -> bool;
+        fn mt_set_mute(&mut self, track: u64, on: bool) -> bool;
+        fn mt_set_solo(&mut self, track: u64, on: bool, exclusive: bool) -> bool;
+        /// Live (between mt_begin_live and mt_end_drag).
+        fn mt_set_volume(&mut self, track: u64, db: f32);
+        fn mt_set_pan(&mut self, track: u64, pan: f32);
+        fn mt_set_height(&mut self, track: u64, h: f32);
+        fn mt_master_db(&self) -> f32;
+        fn mt_set_master_db(&mut self, db: f32);
+        /// -1: the master. False when it would make a loop.
+        fn mt_set_output(&mut self, track: u64, to: i64) -> bool;
+        fn mt_sends(&self, track: u64) -> Vec<SendInfo>;
+        fn mt_add_send(&mut self, track: u64, bus: u64) -> bool;
+        fn mt_remove_send(&mut self, track: u64, index: u32) -> bool;
+        fn mt_set_send(&mut self, track: u64, index: u32, s: SendInfo);
+        fn mt_markers(&self) -> Vec<MarkerInfo>;
+        fn mt_add_marker(&mut self, t: f64, kind: u8) -> bool;
+        fn mt_update_marker(&mut self, index: u32, m: MarkerInfo) -> bool;
+        fn mt_remove_marker(&mut self, index: u32) -> bool;
+        fn mt_undo(&mut self) -> bool;
+        fn mt_redo(&mut self) -> bool;
+        fn mt_undo_label(&self) -> String;
+        fn mt_redo_label(&self) -> String;
+        fn mt_history_labels(&self) -> Vec<String>;
+        fn mt_redo_labels(&self) -> Vec<String>;
+        /// Renders the session (or its time selection) to a file.
+        fn mt_mixdown(&mut self, path: &str, bits: u32, selection: bool) -> Result<SaveReport>;
+
+        // --- Multitrack: more commands ---
+        fn mt_nudge(&mut self, dt: f64) -> bool;
+        fn mt_ripple_delete_clips(&mut self) -> bool;
+        /// The time selection out of track `track` (-1: every track).
+        fn mt_ripple_delete_time(&mut self, track: i64) -> bool;
+        fn mt_ripple_delete_gap(&mut self, track: u64, t: f64) -> bool;
+        fn mt_trim_to_cursor(&mut self, clip: u64, start: bool) -> bool;
+        fn mt_quick_fade(&mut self, clip: u64, fade_in: bool, on: bool) -> bool;
+        /// Swap Stereo Channels / Split Stereo to Center Mono; how many clips.
+        fn mt_set_stereo(&mut self, track: u64, swap: bool) -> u32;
+        fn mt_delete_empty_tracks(&mut self) -> bool;
+        fn mt_track_options(&self, track: u64) -> TrackOptions;
+        /// `which`: 0 mono, 1 polarity, 2 solo safe.
+        fn mt_set_track_flag(&mut self, track: u64, which: u8, on: bool) -> bool;
+        fn mt_master_opts(&self) -> MasterOpts;
+        fn mt_set_master_pan(&mut self, pan: f32);
+        fn mt_set_master_flag(&mut self, invert: bool, on: bool) -> bool;
+        fn mt_clip_props(&self, clip: u64) -> ClipProps;
+        fn mt_set_clip_props(&mut self, clip: u64, props: ClipProps) -> bool;
+        /// Automation: `owner` a track id, or -1 for the master.
+        fn mt_lanes(&self, owner: i64) -> Vec<LaneInfo>;
+        fn mt_add_lane(&mut self, owner: i64, target: u8) -> i32;
+        fn mt_remove_lane(&mut self, owner: i64, lane: u32) -> bool;
+        fn mt_set_lane_enabled(&mut self, owner: i64, lane: u32, on: bool) -> bool;
+        fn mt_add_point(&mut self, owner: i64, lane: u32, t: f64, v: f64) -> i32;
+        /// Live (between mt_begin_live and mt_end_drag).
+        fn mt_move_point(&mut self, owner: i64, lane: u32, index: u32, t: f64, v: f64);
+        fn mt_delete_point(&mut self, owner: i64, lane: u32, index: u32) -> bool;
+        fn mt_set_point_curve(&mut self, owner: i64, lane: u32, index: u32, curve: u8) -> bool;
+        fn mt_clear_lane(&mut self, owner: i64, lane: u32) -> bool;
+        fn mt_set_automation_mode(&mut self, track: u64, mode: u8) -> bool;
+        fn mt_show_lanes(&mut self, track: u64, on: bool) -> bool;
+        /// Track stems into `dir` (extension `ext`); the files written.
+        fn mt_export_stems(&mut self, dir: &str, ext: &str, bits: u32) -> Result<Vec<String>>;
+        /// The track alone, rendered to `path` and placed on a new track.
+        fn mt_bounce_track(&mut self, track: u64, path: &str) -> Result<()>;
+        /// The mix opened as a new file in the Waveform editor.
+        fn mt_mixdown_to_doc(&mut self, selection: bool) -> Result<()>;
+        /// Open sessions: the one in front first.
+        fn mt_session_count(&self) -> u32;
+        fn mt_session_title(&self, i: u32) -> String;
+        fn mt_session_dirty_at(&self, i: u32) -> bool;
+        fn mt_switch_session(&mut self, i: u32) -> bool;
+        fn mt_close_session(&mut self, i: u32) -> bool;
+
         // --- Transport ---
         /// Plays `from..to` (to <= from: to the end), looping when asked.
         /// With a spectral selection only its sounds play (once they are
@@ -343,6 +627,8 @@ enum ProgramKey {
     File { doc: u64, version: u64, on: u64 },
     /// The spectral selection's sounds alone.
     Audition { doc: u64, version: u64, sel: u64, on: u64, fft: usize },
+    /// The Multitrack's session (a fingerprint of what the mix plays).
+    Mix(u64),
     /// Nothing open: silence.
     Empty,
 }
@@ -358,6 +644,9 @@ pub struct Editor {
     /// Last program sent (None: something else is playing, a preview).
     program: Option<ProgramKey>,
     spec: SpecState,
+    /// The Multitrack is in front (else the Waveform editor).
+    multitrack: bool,
+    multi: multi::Multi,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -374,6 +663,8 @@ fn new_editor() -> Box<Editor> {
         untitled: 1,
         program: None,
         spec: SpecState::default(),
+        multitrack: false,
+        multi: multi::Multi::default(),
     })
 }
 
@@ -428,6 +719,9 @@ impl Editor {
     /// that is its sounds alone, rendered in the background: until the
     /// render is there, None (keep what is playing).
     pub(crate) fn wanted_program(&self) -> ProgramKey {
+        if self.multitrack {
+            return self.mix_key();
+        }
         let Some(d) = self.doc() else {
             return ProgramKey::Empty;
         };
@@ -456,8 +750,16 @@ impl Editor {
         if self.program == Some(want) {
             return true;
         }
+        if let ProgramKey::Mix(_) = want {
+            let p = self.mix_program();
+            if let Some(e) = &mut self.engine {
+                e.set_program(p);
+            }
+            self.program = Some(want);
+            return true;
+        }
         let program = match want {
-            ProgramKey::Empty => Arc::new(AudioBuffer::new(48_000, 2, 0)),
+            ProgramKey::Empty | ProgramKey::Mix(_) => Arc::new(AudioBuffer::new(48_000, 2, 0)),
             ProgramKey::File { .. } => self.doc().map(|d| d.audible()).unwrap(),
             ProgramKey::Audition { .. } => match self.spec.audition_for(want) {
                 Some(b) => b,
@@ -556,11 +858,13 @@ impl Editor {
         if i >= self.docs.len() {
             return false;
         }
-        if self.current == Some(i) {
+        if self.current == Some(i) && !self.multitrack {
             self.stop();
         }
         let id = self.docs[i].id;
         self.docs.remove(i);
+        // Clips of a file closed go silent (missing) in the session.
+        self.multi.media_docs.retain(|_, d| *d != id);
         self.spec.forget(id);
         self.current = match self.current {
             _ if self.docs.is_empty() => None,
@@ -807,8 +1111,8 @@ impl Editor {
     // --- Transport -----------------------------------------------------------
 
     fn play_range(&mut self, from: f64, to: f64, looping: bool) {
-        let len = self.duration();
-        if self.engine.is_none() || self.doc().is_none() {
+        let len = if self.multitrack { self.mt_duration() } else { self.duration() };
+        if self.engine.is_none() || (!self.multitrack && self.doc().is_none()) {
             return;
         }
         let from = from.clamp(0.0, len);
@@ -822,10 +1126,16 @@ impl Editor {
         if let Some(e) = &mut self.engine {
             e.play(from, to, looping, len);
         }
+        if self.multitrack {
+            // A restart (the cursor moved while playing) ends the pass so far.
+            self.auto_stop();
+            self.auto_start(from);
+        }
     }
 
     fn stop(&mut self) {
         self.spec.pending_play = None;
+        self.auto_stop();
         if let Some(e) = &mut self.engine {
             e.stop();
         }
@@ -868,6 +1178,8 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         untitled: 1,
         program: None,
         spec: SpecState::default(),
+        multitrack: false,
+        multi: multi::Multi::default(),
     }
 }
 

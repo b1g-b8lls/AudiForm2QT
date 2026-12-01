@@ -296,9 +296,12 @@ impl Editor {
             applied: false,
             started: false,
             message: String::new(),
+            session_changed: false,
         };
         self.poll_edit(&mut ev);
         self.poll_audition(&mut ev);
+        self.auto_tick();
+        ev.session_changed = std::mem::take(&mut self.multi.writing.landed);
         ev
     }
 

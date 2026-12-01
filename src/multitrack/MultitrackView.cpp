@@ -1,0 +1,874 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+// Adapted from AudiForm 2's app/src/multitrack.rs (the clip handles, the
+// gestures and the wheel), © The Audiform2 contributors, GPL-3.0-or-later.
+#include "multitrack/MultitrackView.h"
+
+#include <QContextMenuEvent>
+#include <QInputDialog>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QUrl>
+#include <QWheelEvent>
+#include <cmath>
+#include <optional>
+
+#include "TimeFormat.h"
+#include "dialogs/ClipPropertiesDialog.h"
+#include "views/TimeRuler.h"
+#include "views/TimeView.h"
+#include "views/WheelInput.h"
+
+namespace {
+// Room under the last track.
+constexpr int kTail = 40;
+// Pixels from a clip's end that grab it to trim.
+constexpr double kEdgePx = 6.0;
+// Clip name strip.
+constexpr double kNameH = 15.0;
+// Handle size.
+constexpr double kHandle = 7.0;
+// How far a press must move to start a drag.
+constexpr double kDragThreshold = 3.0;
+// Snapping reach (upstream: 8 px).
+constexpr double kSnapPx = 8.0;
+// Track heights by wheel.
+constexpr double kMinTrackH = 30.0, kMaxTrackH = 600.0;
+// The master's automation row.
+constexpr double kMasterH = 64.0;
+// How near a lane's line or point the pointer must be to take it.
+constexpr double kLanePx = 5.0;
+
+// A lane's value at `t` (none with no points): straight lines between
+// points, steps after a Hold point (splines drawn straight).
+std::optional<double> laneValueAt(const MtLane &l, double t) {
+    if (l.points.isEmpty())
+        return std::nullopt;
+    if (t <= l.points.first().x())
+        return l.points.first().y();
+    for (int i = 0; i + 1 < l.points.size(); ++i) {
+        const QPointF a = l.points[i], b = l.points[i + 1];
+        if (t < b.x()) {
+            if (l.curves.value(i) == 1 || b.x() - a.x() < 1e-12)
+                return a.y();
+            return a.y() + (b.y() - a.y()) * (t - a.x()) / (b.x() - a.x());
+        }
+    }
+    return l.points.last().y();
+}
+} // namespace
+
+MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent)
+    : QWidget(parent), m_project(project), m_view(view) {
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    setFocusPolicy(Qt::ClickFocus);
+    setMouseTracking(true);
+    setAcceptDrops(true);
+    m_heightRest.setSingleShot(true);
+    m_heightRest.setInterval(400);
+    connect(&m_heightRest, &QTimer::timeout, this, [this] { m_project->endGesture(tr("Track height")); });
+
+    connect(project, &Project::changed, this, &MultitrackView::reload);
+    connect(project, &Project::loaded, this, &MultitrackView::reload);
+    connect(project, &Project::cursorChanged, this, qOverload<>(&QWidget::update));
+    connect(project, &Project::selectionChanged, this, qOverload<>(&QWidget::update));
+    connect(view, &TimeView::changed, this, qOverload<>(&QWidget::update));
+    Session *s = project->session();
+    connect(s, &Session::markersChanged, this, qOverload<>(&QWidget::update));
+    connect(s, &Session::positionChanged, this, [this](double t) {
+        m_playhead = t;
+        update();
+    });
+    connect(s, &Session::playingChanged, this, [this](bool on) {
+        if (!on) {
+            m_playhead = -1;
+            update();
+        }
+    });
+    reload();
+}
+
+void MultitrackView::reload() {
+    m_tracks = m_project->tracks();
+    m_clips = m_project->clips();
+    m_trackLanes.clear();
+    for (const MtTrack &t : std::as_const(m_tracks))
+        if (m_project->trackOptions(t.id).show_lanes)
+            m_trackLanes.insert(t.id, m_project->lanes(static_cast<qint64>(t.id)));
+    m_masterLanes = m_project->hasSession() ? m_project->lanes(-1) : QList<MtLane>();
+    setScroll(m_scroll); // the content may have shrunk
+    update();
+}
+
+void MultitrackView::setTool(Tool t) {
+    if (t == m_tool)
+        return;
+    m_tool = t;
+    setCursor(t == Razor ? Qt::CrossCursor : Qt::ArrowCursor);
+    Q_EMIT toolChanged(t);
+    update();
+}
+
+int MultitrackView::contentHeight() const {
+    double h = kTail + (hasMasterRow() ? kMasterH : 0);
+    for (const MtTrack &t : m_tracks)
+        h += t.height;
+    return static_cast<int>(std::ceil(h));
+}
+
+void MultitrackView::setScroll(int px) {
+    px = std::clamp(px, 0, std::max(0, contentHeight() - height()));
+    if (px == m_scroll)
+        return;
+    m_scroll = px;
+    Q_EMIT scrolled(px);
+    update();
+}
+
+double MultitrackView::timeToX(double t) const {
+    return (t - m_view->start()) / std::max(1e-12, m_view->length()) * width();
+}
+
+double MultitrackView::xToTime(double x) const { return m_view->start() + x / std::max(1, width()) * m_view->length(); }
+
+double MultitrackView::rowTop(int row) const {
+    double y = -m_scroll;
+    for (int i = 0; i < row && i < m_tracks.size(); ++i)
+        y += m_tracks[i].height;
+    if (row > m_tracks.size())
+        y += (row - m_tracks.size()) * 84.0;
+    return y;
+}
+
+int MultitrackView::rowAt(double y) const {
+    double top = -m_scroll;
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        if (y < top + m_tracks[i].height)
+            return y < top ? -1 : i;
+        top += m_tracks[i].height;
+    }
+    return static_cast<int>(m_tracks.size()) + std::max(0, static_cast<int>((y - top) / 84.0));
+}
+
+QRectF MultitrackView::clipRect(const MtClip &c) const {
+    const double top = rowTop(c.track);
+    const double h = c.track < m_tracks.size() ? m_tracks[c.track].height : 84.0;
+    const double x0 = timeToX(c.start), x1 = timeToX(c.end());
+    return QRectF(x0, top + 2, std::max(1.0, x1 - x0), std::max(4.0, h - 4));
+}
+
+QRectF MultitrackView::masterRow() const {
+    double y = -m_scroll;
+    for (const MtTrack &t : m_tracks)
+        y += t.height;
+    return QRectF(0, y, width(), kMasterH);
+}
+
+QRectF MultitrackView::laneArea(const QRectF &row) { return row.adjusted(0, 6, 0, -6); }
+
+double MultitrackView::valueToY(const QRectF &a, const MtLane &l, double v) {
+    const double f = (v - l.min) / std::max(1e-9, l.max - l.min);
+    return a.bottom() - std::clamp(f, 0.0, 1.0) * a.height();
+}
+
+double MultitrackView::yToValue(const QRectF &a, const MtLane &l, double y) {
+    const double f = (a.bottom() - y) / std::max(1.0, a.height());
+    return l.min + std::clamp(f, 0.0, 1.0) * (l.max - l.min);
+}
+
+QList<MultitrackView::ShownLane> MultitrackView::shownLanes() const {
+    QList<ShownLane> out;
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        const MtTrack &t = m_tracks[i];
+        const auto it = m_trackLanes.constFind(t.id);
+        if (it == m_trackLanes.constEnd() || it->isEmpty())
+            continue;
+        const int lane = std::clamp(m_project->shownLane(static_cast<qint64>(t.id)), 0, int(it->size()) - 1);
+        const MtLane &l = (*it)[lane];
+        const double fb = l.target == 1 ? t.pan : t.volumeDb;
+        out << ShownLane{static_cast<qint64>(t.id), lane, l, QRectF(0, rowTop(i), width(), t.height), fb};
+    }
+    if (hasMasterRow()) {
+        const int lane = std::clamp(m_project->shownLane(-1), 0, int(m_masterLanes.size()) - 1);
+        out << ShownLane{-1, lane, m_masterLanes[lane], masterRow(), m_project->masterDb()};
+    }
+    return out;
+}
+
+MultitrackView::HitResult MultitrackView::laneHit(const QPointF &pp) const {
+    if (m_tool != Move)
+        return {};
+    for (const ShownLane &s : shownLanes()) {
+        if (!s.row.contains(pp) || s.data.target == 255)
+            continue;
+        const QRectF a = laneArea(s.row);
+        HitResult h;
+        h.owner = s.owner;
+        h.lane = s.lane;
+        h.value = yToValue(a, s.data, pp.y());
+        for (int i = 0; i < s.data.points.size(); ++i) {
+            const QPointF q(timeToX(s.data.points[i].x()), valueToY(a, s.data, s.data.points[i].y()));
+            if (QLineF(q, pp).length() <= kLanePx + 1) {
+                h.hit = Hit::LanePoint;
+                h.point = i;
+                return h;
+            }
+        }
+        const double v = laneValueAt(s.data, xToTime(pp.x())).value_or(s.fallback);
+        if (std::abs(valueToY(a, s.data, v) - pp.y()) <= kLanePx) {
+            h.hit = Hit::LaneLine;
+            return h;
+        }
+        if (s.owner < 0) {
+            h.hit = Hit::None; // the master row has no clips under it
+            return h;
+        }
+    }
+    return {};
+}
+
+void MultitrackView::drawLane(QPainter &p, const ShownLane &s) {
+    const QRectF a = laneArea(s.row);
+    const MtLane &l = s.data;
+    QColor line = palette().color(QPalette::Highlight).darker(110);
+    if (!l.enabled)
+        line = palette().color(QPalette::PlaceholderText);
+    p.setPen(QPen(line, 1.5));
+    p.setBrush(Qt::NoBrush);
+    QPainterPath path;
+    if (l.points.isEmpty()) {
+        const double y = valueToY(a, l, s.fallback);
+        path.moveTo(0, y);
+        path.lineTo(width(), y);
+    } else {
+        path.moveTo(0, valueToY(a, l, l.points.first().y()));
+        for (int i = 0; i < l.points.size(); ++i) {
+            const QPointF q(timeToX(l.points[i].x()), valueToY(a, l, l.points[i].y()));
+            if (i > 0 && l.curves.value(i - 1) == 1) // hold: a step
+                path.lineTo(q.x(), path.currentPosition().y());
+            path.lineTo(q);
+        }
+        path.lineTo(width(), path.currentPosition().y());
+    }
+    p.drawPath(path);
+    // Points.
+    p.setPen(QPen(palette().color(QPalette::Base), 1));
+    p.setBrush(line);
+    for (int i = 0; i < l.points.size(); ++i) {
+        const QPointF q(timeToX(l.points[i].x()), valueToY(a, l, l.points[i].y()));
+        if (q.x() < -6 || q.x() > width() + 6)
+            continue;
+        if (l.curves.value(i) == 1)
+            p.drawRect(QRectF(q.x() - 3, q.y() - 3, 6, 6));
+        else
+            p.drawEllipse(q, 3.5, 3.5);
+    }
+    // What is being written while playing.
+    if (l.draft.size() > 1) {
+        QPainterPath d;
+        for (int i = 0; i < l.draft.size(); ++i) {
+            const QPointF q(timeToX(l.draft[i].x()), valueToY(a, l, l.draft[i].y()));
+            i == 0 ? d.moveTo(q) : d.lineTo(q);
+        }
+        p.setPen(QPen(QColor(230, 80, 60), 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(d);
+    }
+    p.setPen(palette().color(QPalette::PlaceholderText));
+    p.drawText(a.adjusted(4, 0, 0, 0), Qt::AlignLeft | Qt::AlignTop, l.label + (l.enabled ? QString() : tr(" (off)")));
+}
+
+double MultitrackView::snapTol() const { return kSnapPx * m_view->length() / std::max(1, width()); }
+double MultitrackView::rulerStep() const { return TimeRuler::labelStep(m_view->length(), width()); }
+
+// --- Painting -----------------------------------------------------------------------------
+
+void MultitrackView::drawClip(QPainter &p, const MtClip &c, const QRectF &r) {
+    const QPalette &pal = palette();
+    QColor base = c.color;
+    if (c.muted || (c.track < m_tracks.size() && !m_tracks[c.track].heard))
+        base = QColor::fromHsv(base.hsvHue(), base.hsvSaturation() / 4, base.value());
+    QColor fill = base;
+    fill.setAlpha(c.selected ? 120 : 80);
+    p.fillRect(r, fill);
+    if (c.missing) {
+        p.fillRect(r, QBrush(QColor(200, 40, 40, 70), Qt::BDiagPattern));
+    }
+
+    // The audio, channel by channel, under the name strip.
+    const bool strip = r.height() >= 34;
+    const QRectF body = r.adjusted(0, strip ? kNameH : 0, 0, 0);
+    const int chans = std::clamp(c.channels, 1, 8);
+    const QRectF vis = body.intersected(QRectF(0, 0, width(), height()));
+    const int cols = static_cast<int>(vis.width());
+    if (cols > 0 && !c.missing) {
+        const double t0 = xToTime(vis.left());
+        const double perCol = m_view->length() / std::max(1, width());
+        QColor wave = base.darker(c.selected ? 190 : 160);
+        p.setPen(QPen(wave, 1));
+        const double laneH = body.height() / chans;
+        for (int ch = 0; ch < chans; ++ch) {
+            const std::vector<float> mm = m_project->clipOverview(c.id, ch, t0, perCol, cols);
+            const double mid = body.top() + laneH * (ch + 0.5);
+            const double half = laneH / 2 - 1;
+            for (int k = 0; k < cols && 2 * k + 1 < static_cast<int>(mm.size()); ++k) {
+                const float lo = mm[2 * k], hi = mm[2 * k + 1];
+                if (std::isnan(lo))
+                    continue;
+                const double x = vis.left() + k + 0.5;
+                p.drawLine(QPointF(x, mid - std::clamp(hi, -1.0f, 1.0f) * half),
+                           QPointF(x, mid - std::clamp(lo, -1.0f, 1.0f) * half - 0.5));
+            }
+        }
+    }
+
+    // Fades: the curve from the silent corner.
+    auto fadeCurve = [&](bool in) {
+        const double len = in ? c.fadeIn : c.fadeOut;
+        if (len <= 0)
+            return;
+        const double skew = in ? c.fadeInSkew : c.fadeOutSkew;
+        QPainterPath path;
+        const int n = 24;
+        for (int i = 0; i <= n; ++i) {
+            const double f = static_cast<double>(i) / n; // 0 silent .. 1 full
+            // Bowed up for positive skew (louder sooner), as playback hears.
+            const double g = skew == 0 ? f : std::pow(f, std::pow(2.0, -skew / 50.0));
+            const double t = in ? c.start + f * len : c.end() - f * len;
+            const QPointF pt(timeToX(t), body.bottom() - g * body.height());
+            i == 0 ? path.moveTo(pt) : path.lineTo(pt);
+        }
+        p.setPen(QPen(pal.color(QPalette::WindowText), 1));
+        p.drawPath(path);
+    };
+    fadeCurve(true);
+    fadeCurve(false);
+
+    // Name strip, handles.
+    if (strip) {
+        QColor bar = base;
+        bar.setAlpha(c.selected ? 230 : 170);
+        p.fillRect(QRectF(r.left(), r.top(), r.width(), kNameH), bar);
+        p.setPen(pal.color(QPalette::HighlightedText));
+        QString label = c.name;
+        if (c.locked)
+            label = QStringLiteral("\U0001F512 ") + label;
+        if (c.gainDb != 0)
+            label += QStringLiteral("  %1%2 dB").arg(c.gainDb > 0 ? "+" : "").arg(c.gainDb, 0, 'f', 1);
+        if (c.missing)
+            label += tr("  (file missing)");
+        p.drawText(QRectF(r.left() + 4, r.top(), std::max(0.0, r.width() - 8), kNameH),
+                   Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(label, Qt::ElideRight,
+                                                                                std::max(0, int(r.width()) - 8)));
+        if (m_tool == Move && r.width() > 3 * kHandle) {
+            p.setPen(QPen(pal.color(QPalette::Base), 1));
+            p.setBrush(pal.color(QPalette::WindowText));
+            const double fi = std::clamp(timeToX(c.start + c.fadeIn), r.left(), r.right() - kHandle);
+            const double fo = std::clamp(timeToX(c.end() - c.fadeOut) - kHandle, r.left(), r.right() - kHandle);
+            p.drawRect(QRectF(fi, r.top() + kNameH, kHandle, kHandle));
+            p.drawRect(QRectF(fo, r.top() + kNameH, kHandle, kHandle));
+            p.drawEllipse(QRectF(r.center().x() - kHandle / 2, r.top() + kNameH, kHandle, kHandle));
+        }
+    }
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(c.selected ? pal.color(QPalette::Highlight) : base.darker(130), c.selected ? 2 : 1));
+    p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
+}
+
+void MultitrackView::paintEvent(QPaintEvent *) {
+    QPainter p(this);
+    const QPalette &pal = palette();
+    p.fillRect(rect(), pal.color(QPalette::Base));
+    if (!m_project->hasSession())
+        return;
+
+    // Track rows.
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        const MtTrack &t = m_tracks[i];
+        const QRectF row(0, rowTop(i), width(), t.height);
+        if (row.bottom() < 0 || row.top() > height())
+            continue;
+        QColor bg = i % 2 ? pal.color(QPalette::AlternateBase) : pal.color(QPalette::Base);
+        if (t.isBus())
+            bg = bg.darker(108);
+        if (t.selected)
+            bg = bg.darker(104);
+        p.fillRect(row, bg);
+        p.setPen(pal.color(QPalette::Midlight));
+        p.drawLine(row.bottomLeft(), row.bottomRight());
+        if (t.isBus()) {
+            p.setPen(pal.color(QPalette::PlaceholderText));
+            p.drawText(row.adjusted(8, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                       tr("Bus: route tracks here from their headers or the Mixer"));
+        }
+    }
+
+    // Clips, the selected ones last (on top).
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const MtClip &c : std::as_const(m_clips)) {
+            if (c.selected != (pass == 1))
+                continue;
+            const QRectF r = clipRect(c);
+            if (r.right() < 0 || r.left() > width() || r.bottom() < 0 || r.top() > height())
+                continue;
+            p.save();
+            p.setClipRect(r.adjusted(-1, -1, 1, 1));
+            drawClip(p, c, r);
+            p.restore();
+        }
+    }
+
+    // The master's row, then every lane shown, over the clips.
+    if (hasMasterRow()) {
+        const QRectF r = masterRow();
+        p.fillRect(r, pal.color(QPalette::Window).darker(104));
+        p.setPen(pal.color(QPalette::Midlight));
+        p.drawLine(r.bottomLeft(), r.bottomRight());
+    }
+    for (const ShownLane &l : shownLanes())
+        if (l.row.bottom() >= 0 && l.row.top() <= height())
+            drawLane(p, l);
+
+    // Time selection.
+    if (m_project->hasSelection()) {
+        const double a = timeToX(m_project->selectionStart()), b = timeToX(m_project->selectionEnd());
+        QColor sel = pal.color(QPalette::Highlight);
+        sel.setAlpha(55);
+        p.fillRect(QRectF(a, 0, b - a, height()), sel);
+        p.setPen(QPen(pal.color(QPalette::Highlight), 0));
+        p.drawLine(QPointF(a, 0), QPointF(a, height()));
+        p.drawLine(QPointF(b, 0), QPointF(b, height()));
+    }
+
+    // Markers.
+    QColor mc = pal.color(QPalette::Link);
+    mc.setAlpha(170);
+    p.setPen(QPen(mc, 0));
+    for (const Marker &m : m_project->session()->markers())
+        p.drawLine(QPointF(timeToX(m.time), 0), QPointF(timeToX(m.time), height()));
+
+    // Snap line, razor line, cursor, playhead.
+    const double snap = m_project->snapLine();
+    if (!std::isnan(snap) && m_gesture == Gesture::Clip) {
+        p.setPen(QPen(QColor(240, 200, 40), 1, Qt::DashLine));
+        p.drawLine(QPointF(timeToX(snap), 0), QPointF(timeToX(snap), height()));
+    }
+    if (m_tool == Razor && m_hoverX >= 0) {
+        p.setPen(QPen(pal.color(QPalette::Highlight), 1));
+        p.drawLine(QPointF(m_hoverX, 0), QPointF(m_hoverX, height()));
+    }
+    const double cx = timeToX(m_project->cursor());
+    p.setPen(QPen(pal.color(QPalette::Text), 0, Qt::DashLine));
+    p.drawLine(QPointF(cx, 0), QPointF(cx, height()));
+    if (m_playhead >= 0) {
+        p.setPen(QPen(pal.color(QPalette::Accent), 2));
+        p.drawLine(QPointF(timeToX(m_playhead), 0), QPointF(timeToX(m_playhead), height()));
+    }
+}
+
+// --- Hit testing ------------------------------------------------------------------------
+
+MultitrackView::HitResult MultitrackView::hitTest(const QPointF &pp) const {
+    if (const HitResult lh = laneHit(pp); lh.hit != Hit::None)
+        return lh;
+    const int row = rowAt(pp.y());
+    // The topmost clip under the pointer: selected ones are drawn on top.
+    int found = -1;
+    for (int pass = 1; pass >= 0 && found < 0; --pass) {
+        for (int i = static_cast<int>(m_clips.size()) - 1; i >= 0; --i) {
+            const MtClip &c = m_clips[i];
+            if (c.track != row || c.selected != (pass == 1))
+                continue;
+            if (clipRect(c).adjusted(-kEdgePx / 2, 0, kEdgePx / 2, 0).contains(pp)) {
+                found = i;
+                break;
+            }
+        }
+    }
+    if (found < 0)
+        return {};
+    const MtClip &c = m_clips[found];
+    const QRectF r = clipRect(c);
+    HitResult h{Hit::Body, found};
+    if (m_tool != Move)
+        return h;
+    if (r.height() >= 34 && r.width() > 3 * kHandle) {
+        const double fi = std::clamp(timeToX(c.start + c.fadeIn), r.left(), r.right() - kHandle);
+        const double fo = std::clamp(timeToX(c.end() - c.fadeOut) - kHandle, r.left(), r.right() - kHandle);
+        const double hy = r.top() + kNameH;
+        if (QRectF(fi - 2, hy - 2, kHandle + 4, kHandle + 4).contains(pp))
+            return {Hit::FadeIn, found};
+        if (QRectF(fo - 2, hy - 2, kHandle + 4, kHandle + 4).contains(pp))
+            return {Hit::FadeOut, found};
+        if (QRectF(r.center().x() - kHandle / 2 - 2, hy - 2, kHandle + 4, kHandle + 4).contains(pp))
+            return {Hit::Gain, found};
+    }
+    if (std::abs(pp.x() - r.left()) <= kEdgePx && r.width() > 2 * kEdgePx)
+        return {Hit::LeftEdge, found};
+    if (std::abs(pp.x() - r.right()) <= kEdgePx && r.width() > 2 * kEdgePx)
+        return {Hit::RightEdge, found};
+    return h;
+}
+
+Qt::CursorShape MultitrackView::cursorFor(const HitResult &h) const {
+    if (m_tool == Razor)
+        return Qt::CrossCursor;
+    if (m_tool == TimeSelect)
+        return Qt::IBeamCursor;
+    switch (h.hit) {
+    case Hit::LeftEdge:
+    case Hit::RightEdge:
+        return Qt::SizeHorCursor;
+    case Hit::FadeIn:
+    case Hit::FadeOut:
+    case Hit::Gain:
+        return Qt::PointingHandCursor;
+    case Hit::Body:
+        return m_clips[h.clip].locked ? Qt::ForbiddenCursor : Qt::OpenHandCursor;
+    case Hit::LanePoint:
+        return Qt::SizeAllCursor;
+    case Hit::LaneLine:
+        return Qt::CrossCursor;
+    case Hit::None:
+        break;
+    }
+    return Qt::ArrowCursor;
+}
+
+// --- Mouse --------------------------------------------------------------------------------
+
+void MultitrackView::mousePressEvent(QMouseEvent *e) {
+    if (!m_project->hasSession() || e->button() != Qt::LeftButton)
+        return;
+    m_pressPos = e->position();
+    m_pressMods = e->modifiers();
+    const double t = std::max(0.0, xToTime(e->position().x()));
+    const HitResult h = hitTest(e->position());
+    const int row = rowAt(e->position().y());
+    if (row >= 0 && row < m_tracks.size())
+        m_project->selectTrack(static_cast<qint64>(m_tracks[row].id));
+
+    if (m_tool == Razor) {
+        if (h.hit != Hit::None)
+            m_project->split(m_clips[h.clip].id, t);
+        return;
+    }
+    if (h.hit == Hit::LanePoint || h.hit == Hit::LaneLine) {
+        // A click on the line adds a point there; either way it drags.
+        int point = h.point;
+        if (h.hit == Hit::LaneLine)
+            point = m_project->addPoint(h.owner, h.lane, t, h.value);
+        if (point < 0)
+            return;
+        m_laneOwner = h.owner;
+        m_laneIndex = h.lane;
+        m_pointIndex = point;
+        m_project->beginLive();
+        m_gesture = Gesture::Point;
+        return;
+    }
+    if (m_tool == Move && h.hit != Hit::None) {
+        const quint64 id = m_clips[h.clip].id;
+        if (e->modifiers() & Qt::ControlModifier) {
+            m_project->toggleClip(id);
+            return;
+        }
+        m_grab = h.hit;
+        m_grabClip = id;
+        m_gesture = Gesture::Pending;
+        return;
+    }
+    // Empty space (or the Time Selection tool): select time.
+    m_anchor = t;
+    m_gesture = Gesture::Pending;
+    m_grab = Hit::None;
+}
+
+void MultitrackView::mouseMoveEvent(QMouseEvent *e) {
+    const QPointF pp = e->position();
+    m_hoverX = pp.x();
+    if (m_gesture == Gesture::None) {
+        setCursor(cursorFor(hitTest(pp)));
+        if (m_tool == Razor)
+            update();
+        return;
+    }
+    const double t = std::max(0.0, xToTime(pp.x()));
+    if (m_gesture == Gesture::Point) {
+        for (const ShownLane &s : shownLanes()) {
+            if (s.owner == m_laneOwner && s.lane == m_laneIndex) {
+                m_project->movePoint(m_laneOwner, m_laneIndex, m_pointIndex, t,
+                                     yToValue(laneArea(s.row), s.data, pp.y()));
+                break;
+            }
+        }
+        return;
+    }
+    if (m_gesture == Gesture::Pending) {
+        if (QLineF(pp, m_pressPos).length() < kDragThreshold)
+            return;
+        const double t0 = std::max(0.0, xToTime(m_pressPos.x()));
+        bool ok = false;
+        switch (m_grab) {
+        case Hit::Body:
+            // Alt as the button went down: a copy moves.
+            ok = m_project->beginMove(m_grabClip, t0, (m_pressMods | e->modifiers()) & Qt::AltModifier);
+            if (!ok)
+                Q_EMIT m_project->message(tr("This clip's position is locked (right-click > Unlock Position)."));
+            break;
+        case Hit::LeftEdge:
+        case Hit::RightEdge:
+            ok = m_project->beginTrim(m_grabClip, m_grab == Hit::LeftEdge);
+            if (!ok)
+                Q_EMIT m_project->message(tr("This clip's position is locked (right-click > Unlock Position)."));
+            break;
+        case Hit::FadeIn:
+        case Hit::FadeOut:
+            ok = m_project->beginFade(m_grabClip, m_grab == Hit::FadeIn);
+            break;
+        case Hit::Gain:
+            ok = m_project->beginGain(m_grabClip);
+            break;
+        case Hit::None:
+        case Hit::LanePoint:
+        case Hit::LaneLine:
+            m_gesture = Gesture::Select;
+            m_project->setSelection(m_anchor, t);
+            return;
+        }
+        if (!ok) {
+            m_gesture = Gesture::None;
+            return;
+        }
+        m_gesture = Gesture::Clip;
+    }
+    if (m_gesture == Gesture::Select) {
+        // Dragging past an edge scrolls that way.
+        if (pp.x() < 0)
+            m_view->scrollBy(-m_view->length() * 0.02);
+        else if (pp.x() > width())
+            m_view->scrollBy(m_view->length() * 0.02);
+        m_project->setSelection(m_anchor, std::max(0.0, xToTime(std::clamp<double>(pp.x(), 0, width()))));
+        return;
+    }
+    switch (m_grab) {
+    case Hit::Body:
+        m_project->dragMove(t, rowAt(pp.y()), snapTol(), rulerStep());
+        break;
+    case Hit::LeftEdge:
+    case Hit::RightEdge:
+        m_project->dragTrim(t, snapTol(), rulerStep());
+        break;
+    case Hit::FadeIn:
+    case Hit::FadeOut:
+        m_project->dragFade(t, static_cast<float>(m_pressPos.y() - pp.y()));
+        break;
+    case Hit::Gain: {
+        const bool fine = e->modifiers() & Qt::ShiftModifier;
+        m_project->dragGain(static_cast<float>((pp.x() - m_pressPos.x()) + (m_pressPos.y() - pp.y())), fine);
+        break;
+    }
+    case Hit::None:
+    case Hit::LanePoint:
+    case Hit::LaneLine:
+        break;
+    }
+}
+
+void MultitrackView::mouseReleaseEvent(QMouseEvent *e) {
+    if (e->button() != Qt::LeftButton)
+        return;
+    const Gesture g = m_gesture;
+    m_gesture = Gesture::None;
+    if (g == Gesture::Point) {
+        m_project->endGesture(tr("Move point"));
+    } else if (g == Gesture::Clip) {
+        m_project->endGesture();
+    } else if (g == Gesture::Pending) {
+        // A click: a clip is selected; empty space clears the selection.
+        const double t = std::max(0.0, xToTime(e->position().x()));
+        if (m_grab != Hit::None) {
+            m_project->selectClip(static_cast<qint64>(m_grabClip));
+        } else {
+            m_project->selectClip(-1);
+            m_project->clearSelection();
+        }
+        if (!m_project->session()->isPlaying())
+            m_project->setCursor(t);
+    }
+    setCursor(cursorFor(hitTest(e->position())));
+    update();
+}
+
+void MultitrackView::mouseDoubleClickEvent(QMouseEvent *e) {
+    const HitResult h = hitTest(e->position());
+    if (h.hit == Hit::LanePoint) {
+        m_project->deletePoint(h.owner, h.lane, h.point);
+        return;
+    }
+    if (h.hit == Hit::LaneLine)
+        return;
+    if (h.hit != Hit::None)
+        Q_EMIT openClip(m_clips[h.clip].id);
+}
+
+void MultitrackView::keyPressEvent(QKeyEvent *e) {
+    if (e->key() == Qt::Key_Escape && m_gesture == Gesture::Clip) {
+        m_gesture = Gesture::None;
+        m_project->cancelGesture();
+        return;
+    }
+    QWidget::keyPressEvent(e);
+}
+
+void MultitrackView::leaveEvent(QEvent *e) {
+    m_hoverX = -1;
+    update();
+    QWidget::leaveEvent(e);
+}
+
+void MultitrackView::wheelEvent(QWheelEvent *e) {
+    if (!m_project->hasSession())
+        return;
+    const WheelInput w(e);
+    if (w.ctrl) {
+        m_view->zoomAt(w.zoomFactor(), xToTime(e->position().x()));
+    } else if (w.alt) {
+        // The track under the pointer, taller or shorter.
+        const int row = rowAt(e->position().y());
+        if (row >= 0 && row < m_tracks.size()) {
+            if (!m_heightRest.isActive())
+                m_project->beginLive();
+            const double h = std::clamp(m_tracks[row].height * std::pow(1.15, w.notches), kMinTrackH, kMaxTrackH);
+            m_project->setHeight(m_tracks[row].id, h);
+            m_heightRest.start();
+        }
+    } else if (w.shift || w.sideways) {
+        m_view->scrollBy(w.scrollFraction() * m_view->length());
+    } else {
+        setScroll(m_scroll - static_cast<int>(std::lround(w.notches * 48)));
+    }
+    e->accept();
+}
+
+// --- Menus ------------------------------------------------------------------------------
+
+void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
+    if (!m_project->hasSession())
+        return;
+    const HitResult h = hitTest(e->pos());
+    const double t = std::max(0.0, xToTime(e->pos().x()));
+    QMenu menu(this);
+    Project *p = m_project;
+    if (h.hit == Hit::LanePoint) {
+        const qint64 o = h.owner;
+        const int lane = h.lane, pt = h.point;
+        const QStringList curves = {tr("Linear"), tr("Hold"), tr("Smooth")};
+        int cur = 0;
+        for (const ShownLane &s : shownLanes())
+            if (s.owner == o && s.lane == lane)
+                cur = s.data.curves.value(pt);
+        for (int c = 0; c < curves.size(); ++c) {
+            QAction *a = menu.addAction(curves[c], this, [p, o, lane, pt, c] { p->setPointCurve(o, lane, pt, c); });
+            a->setCheckable(true);
+            a->setChecked(c == cur);
+        }
+        menu.addSeparator();
+        menu.addAction(tr("Delete Point"), this, [p, o, lane, pt] { p->deletePoint(o, lane, pt); });
+        menu.exec(e->globalPos());
+        return;
+    }
+    if (h.hit != Hit::None && h.clip >= 0) {
+        const MtClip c = m_clips[h.clip];
+        if (!c.selected)
+            p->selectClip(static_cast<qint64>(c.id));
+        menu.addAction(tr("Clip Properties…"), this, [this, p, c] {
+            ClipPropertiesDialog dlg(p, c.id, this);
+            dlg.exec();
+        });
+        menu.addSeparator();
+        menu.addAction(tr("Split Here"), this, [p, c, t] { p->split(c.id, t); });
+        const double cur = p->cursor();
+        const bool inside = cur > c.start && cur < c.end();
+        menu.addAction(tr("Trim Start to Playhead"), this, [p, c] { p->trimToCursor(c.id, true); })->setEnabled(inside);
+        menu.addAction(tr("Trim End to Playhead"), this, [p, c] { p->trimToCursor(c.id, false); })->setEnabled(inside);
+        menu.addAction(c.fadeIn > 0 ? tr("Remove Fade In") : tr("Fade In"), this,
+                       [p, c] { p->quickFade(c.id, true, c.fadeIn <= 0); });
+        menu.addAction(c.fadeOut > 0 ? tr("Remove Fade Out") : tr("Fade Out"), this,
+                       [p, c] { p->quickFade(c.id, false, c.fadeOut <= 0); });
+        menu.addAction(tr("Duplicate"), p, &Project::duplicate);
+        menu.addSeparator();
+        menu.addAction(c.muted ? tr("Unmute Clip") : tr("Mute Clip"), this,
+                       [p, c] { p->setClipMuted(c.id, !c.muted); });
+        menu.addAction(c.locked ? tr("Unlock Position") : tr("Lock Position"), this,
+                       [p, c] { p->setClipLocked(c.id, !c.locked); });
+        menu.addAction(tr("Clip Gain…"), this, [this, p, c] {
+            bool ok = false;
+            const double db = QInputDialog::getDouble(this, tr("Clip Gain"), tr("Gain (dB):"), c.gainDb, -96, 24, 1, &ok);
+            if (ok)
+                p->setClipGain(c.id, static_cast<float>(db));
+        });
+        menu.addAction(tr("Rename…"), this, [this, p, c] {
+            bool ok = false;
+            const QString n = QInputDialog::getText(this, tr("Rename Clip"), tr("Name:"), QLineEdit::Normal, c.name, &ok);
+            if (ok && !n.trimmed().isEmpty())
+                p->renameClip(c.id, n.trimmed());
+        });
+        menu.addSeparator();
+        menu.addAction(tr("Open in Waveform Editor"), this, [this, c] { Q_EMIT openClip(c.id); });
+        menu.addSeparator();
+        menu.addAction(tr("Delete"), p, &Project::deleteClips);
+        menu.addAction(tr("Ripple Delete"), p, &Project::rippleDeleteClips)
+            ->setToolTip(tr("Delete, and move what comes after it on its track back"));
+    } else {
+        menu.addAction(tr("Paste"), this, [p, t] {
+            p->setCursor(t);
+            p->paste();
+        })->setEnabled(p->hasClipboard());
+        const int row = rowAt(e->pos().y());
+        QMenu *ripple = menu.addMenu(tr("Ripple Delete"));
+        if (row >= 0 && row < m_tracks.size()) {
+            const quint64 tid = m_tracks[row].id;
+            ripple->addAction(tr("Gap Here"), this, [p, tid, t] { p->rippleDeleteGap(tid, t); });
+            ripple->addAction(tr("Time Selection on This Track"), this, [p, tid] {
+                p->rippleDeleteTime(static_cast<qint64>(tid));
+            })->setEnabled(p->hasSelection());
+        }
+        ripple->addAction(tr("Time Selection on Every Track"), this, [p] { p->rippleDeleteTime(-1); })
+            ->setEnabled(p->hasSelection());
+        menu.addSeparator();
+        menu.addAction(tr("Add Track"), this, [p] { p->addTrack(false); });
+        menu.addAction(tr("Add Bus"), this, [p] { p->addTrack(true); });
+    }
+    menu.exec(e->globalPos());
+}
+
+// --- Drops -----------------------------------------------------------------------------
+
+void MultitrackView::dragEnterEvent(QDragEnterEvent *e) {
+    if (m_project->hasSession() && (e->mimeData()->hasFormat(kDocMime) || e->mimeData()->hasUrls()))
+        e->acceptProposedAction();
+}
+
+void MultitrackView::dragMoveEvent(QDragMoveEvent *e) { e->acceptProposedAction(); }
+
+void MultitrackView::dropEvent(QDropEvent *e) {
+    const int row = std::max(0, rowAt(e->position().y()));
+    const double t = std::max(0.0, xToTime(e->position().x()));
+    if (e->mimeData()->hasFormat(kDocMime)) {
+        const int doc = e->mimeData()->data(kDocMime).toInt();
+        m_project->addFileClip(doc, row, t);
+    } else {
+        QStringList paths;
+        for (const QUrl &u : e->mimeData()->urls())
+            if (u.isLocalFile())
+                paths << u.toLocalFile();
+        if (!paths.isEmpty())
+            Q_EMIT filesDropped(paths, row, t);
+    }
+    e->acceptProposedAction();
+}
