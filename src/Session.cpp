@@ -678,6 +678,23 @@ void Session::tick() {
     }
     if (!ev.message.empty())
         Q_EMIT message(toQString(ev.message));
+    if (ev.exported) {
+        // A file saved under a new name, or a mixdown opened (in the
+        // Waveform editor).
+        const bool mt = m_editor->is_multitrack();
+        if (mt != m_multitrack) {
+            m_multitrack = mt;
+            Q_EMIT modeChanged(mt);
+        }
+        emitAll();
+        Q_EMIT loaded();
+    }
+    if (m_exporting) {
+        const float p = m_editor->export_progress();
+        Q_EMIT exportProgress(p);
+        if (p < 0)
+            m_exporting = false;
+    }
     if (ev.session_changed) {
         // Automation written while playing landed as one step.
         Q_EMIT multitrackEdited();

@@ -20,12 +20,14 @@ use af2_appcore::{spectral, Doc};
 use af2_core::AudioBuffer;
 use af2_engine::Engine;
 
+mod export;
 mod extras;
 mod multi;
 mod multi2;
 mod racks;
 mod spec;
 
+use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
 use extras::{
     generator_noise_names, generator_wave_names, marker_kind_names, noise_psd_db, wave_at,
 };
@@ -90,6 +92,40 @@ mod ffi {
         /// The Multitrack's session changed on its own (written automation
         /// landed when play stopped).
         session_changed: bool,
+        /// An export finished and changed the editor (a file saved under a
+        /// new name, a mixdown opened).
+        exported: bool,
+    }
+
+    /// The export dialog's choices.
+    struct ExportOptions {
+        /// 0 WAV, 1 FLAC, 2 MP3.
+        container: u8,
+        /// 0: keep the source's.
+        rate: u32,
+        /// 0 keep, 1 mono, 2 stereo.
+        channels: u8,
+        /// 8, 16, 24 or 32 (float).
+        bits: u8,
+        dither: bool,
+        flac_level: u8,
+        mp3_vbr: bool,
+        mp3_kbps: u16,
+        mp3_quality: u8,
+        /// 0 off, 1..=3 the presets, 4 custom (lufs, true_peak).
+        loudness: u8,
+        lufs: f64,
+        true_peak: f64,
+    }
+
+    /// What an export would do.
+    struct ExportPlan {
+        paths: Vec<String>,
+        /// Of `paths`, those there already (to confirm replacing).
+        existing: Vec<String>,
+        summary: String,
+        /// Nothing to write (no file, no clips, an empty range).
+        nothing: bool,
     }
 
     /// A track's switches.
@@ -668,6 +704,23 @@ mod ffi {
         /// A lane on value `param` of the effect in `slot` (owner -1: master).
         fn mt_add_effect_lane(&mut self, owner: i64, slot: u32, param: u32) -> i32;
 
+        // --- Export ---
+        /// The rates offered (0: keep); MP3's own short list.
+        fn export_rates(mp3: bool) -> Vec<u32>;
+        fn export_mp3_kbps() -> Vec<u16>;
+        fn export_loudness_presets() -> Vec<String>;
+        /// The bit depths a container holds.
+        fn export_bit_depths(container: u8) -> Vec<u8>;
+        /// `purpose`: 0 Save As (the open file), 1 Save Selection As,
+        /// 2 Multitrack Mixdown (`range`: 0 session, 1 time selection,
+        /// 2 selected clips), 3 Track Stems (into `folder`).
+        fn export_plan(&self, purpose: u8, range: u8, folder: &str, name: &str, opts: &ExportOptions) -> ExportPlan;
+        fn export_start(&mut self, purpose: u8, range: u8, folder: &str, name: &str, opts: &ExportOptions) -> Result<()>;
+        /// 0..1, negative when no export is running.
+        fn export_progress(&self) -> f32;
+        fn export_label(&self) -> String;
+        fn export_cancel(&mut self);
+
         // --- Transport ---
         /// Plays `from..to` (to <= from: to the end), looping when asked.
         /// With a spectral selection only its sounds play (once they are
@@ -740,6 +793,7 @@ pub struct Editor {
     multitrack: bool,
     multi: multi::Multi,
     file_racks: racks::FileRacks,
+    export_job: Option<export::ExportJob>,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -760,6 +814,7 @@ fn new_editor() -> Box<Editor> {
         multitrack: false,
         multi: multi::Multi::default(),
         file_racks: racks::FileRacks::default(),
+        export_job: None,
     })
 }
 
@@ -1290,6 +1345,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         multitrack: false,
         multi: multi::Multi::default(),
         file_racks: racks::FileRacks::default(),
+        export_job: None,
     }
 }
 

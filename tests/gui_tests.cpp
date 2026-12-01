@@ -15,6 +15,8 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QTableWidget>
+#include <QTimer>
+#include <QLineEdit>
 #include <QToolButton>
 #include <QSettings>
 #include <QSignalSpy>
@@ -39,6 +41,7 @@
 
 #include "dialogs/ClipPropertiesDialog.h"
 #include "dialogs/EffectDialog.h"
+#include "dialogs/ExportDialog.h"
 #include "widgets/RackPanel.h"
 #include "multitrack/MixerPanel.h"
 #include "multitrack/MultitrackEditor.h"
@@ -176,6 +179,8 @@ private Q_SLOTS:
 
     void init() {
         QSettings().remove("multitrack/mixerShown");
+        QSettings().remove("saveAs"); // the export dialog starts from its defaults
+        QSettings().remove("export");
         m_win = new MainWindow;
         m_win->resize(1000, 600);
         m_win->show();
@@ -694,10 +699,10 @@ private Q_SLOTS:
         auto *mime = new QMimeData;
         mime->setData(kDocMime, QByteArray::number(0));
         const QPointF p = at(2.0, 2);
-        QDragEnterEvent enter(p.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, {});
+        QDragEnterEvent enter(p, Qt::CopyAction, mime, Qt::LeftButton, {});
         QApplication::sendEvent(lanes(), &enter);
         QVERIFY(enter.isAccepted());
-        QDragMoveEvent move(p.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, {});
+        QDragMoveEvent move(p, Qt::CopyAction, mime, Qt::LeftButton, {});
         QApplication::sendEvent(lanes(), &move);
         QDropEvent drop(p, Qt::CopyAction, mime, Qt::LeftButton, {});
         QApplication::sendEvent(lanes(), &drop);
@@ -1104,6 +1109,95 @@ private Q_SLOTS:
         for (QWidget *w : QApplication::topLevelWidgets())
             if (auto *d = qobject_cast<EffectDialog *>(w))
                 d->close();
+    }
+
+    // Waits for the background export to land (its message shown).
+    bool waitForExport() {
+        for (int i = 0; i < 1000 && s()->isExporting(); ++i)
+            QTest::qWait(10);
+        QTest::qWait(40); // the tick that picks it up
+        return !s()->isExporting();
+    }
+
+    void exportDialogSaveAsConvertsAndSaveRepeats() {
+        ExportDialog dlg(s(), ExportDialog::SaveAs, "tone", m_dir.path(), m_win);
+        dlg.findChild<QComboBox *>("ExportFormat")->setCurrentIndex(1); // FLAC
+        QCOMPARE(dlg.findChild<QLineEdit *>("ExportName")->text(), QStringLiteral("tone.flac"));
+        auto *bits = dlg.findChild<QComboBox *>("ExportBits");
+        bits->setCurrentIndex(bits->findData(16));
+        QVERIFY2(dlg.summary()->text().startsWith("8000 Hz, stereo, 16-bit FLAC"), qPrintable(dlg.summary()->text()));
+        auto *rate = dlg.findChild<QComboBox *>("ExportRate");
+        rate->setCurrentIndex(rate->findData(44100u));
+        QVERIFY(dlg.summary()->text().startsWith("44100 Hz"));
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            dlg.show();
+            dlg.grab().save(dir + "/export-dialog.png");
+        }
+        QCOMPARE(dlg.plan().paths.size(), size_t(1));
+        dlg.findChild<QPushButton *>("ExportGo")->click();
+        QVERIFY(waitForExport());
+        QVERIFY(s()->path().endsWith("tone.flac"));
+        QCOMPARE(s()->rate(), 44100); // the open file took the conversion
+        QVERIFY(!s()->isDirty());
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Save As conversion"));
+        // Remembered: FLAC next time, 44.1 kHz with it.
+        ExportDialog again(s(), ExportDialog::SaveAs, "x", m_dir.path(), m_win);
+        QCOMPARE(again.findChild<QComboBox *>("ExportFormat")->currentIndex(), 1);
+        QCOMPARE(again.findChild<QComboBox *>("ExportRate")->currentData().toUInt(), 44100u);
+        // Through the window: Save As (its dialog answered), then Save
+        // writes again without asking.
+        // The dialog is modal: answered from a timer armed just before.
+        QTimer::singleShot(50, this, [] {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (auto *d = qobject_cast<ExportDialog *>(w); d && d->isVisible()) {
+                    d->findChild<QLineEdit *>("ExportName")->setText("again.flac");
+                    d->accept();
+                }
+        });
+        for (QAction *a : m_win->findChildren<QAction *>())
+            if (a->text() == QStringLiteral("Save &As…"))
+                a->trigger();
+        QTest::qWait(50);
+        QVERIFY(waitForExport());
+        QVERIFY(s()->path().endsWith("again.flac"));
+        s()->setSelection(0.0, 0.5);
+        s()->silence();
+        QVERIFY(s()->isDirty());
+        // (The offscreen platform leaves no window active after a modal.)
+        m_win->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(m_win));
+        key(Qt::Key_S, Qt::ControlModifier);
+        QVERIFY(s()->isExporting()); // no dialog this time
+        QVERIFY(waitForExport());
+        QVERIFY(!s()->isDirty());
+        QVERIFY(s()->path().endsWith("again.flac"));
+    }
+
+    void exportDialogMixdownAndStems() {
+        multitrackWithClip();
+        pr()->addFileClip(0, 1, 2.0);
+        ExportDialog dlg(s(), ExportDialog::Mixdown, "Show Mixdown", m_dir.path(), m_win);
+        dlg.findChild<QComboBox *>("ExportFormat")->setCurrentIndex(0); // WAV
+        dlg.findChild<QComboBox *>("ExportLoudness")->setCurrentIndex(1); // EBU R128
+        dlg.findChild<QPushButton *>("ExportGo")->click();
+        QSignalSpy msgs(s(), &Session::message);
+        QVERIFY(waitForExport());
+        QVERIFY(!s()->isMultitrack()); // the mixdown opens in the Waveform editor
+        QVERIFY(s()->name().startsWith("Show Mixdown"));
+        QVERIFY(s()->duration() >= 5.0); // rings on past the last clip
+        bool lufs = false;
+        for (const QList<QVariant> &m : msgs)
+            lufs |= m.value(0).toString().contains("LUFS");
+        QVERIFY(lufs);
+        // Stems: one per track with clips; the second run would replace them.
+        key(Qt::Key_2, Qt::AltModifier);
+        ExportDialog stems(s(), ExportDialog::Stems, QString(), m_dir.path(), m_win);
+        QCOMPARE(stems.plan().paths.size(), size_t(2));
+        QVERIFY(stems.summary()->text().contains("2 files"));
+        stems.findChild<QPushButton *>("ExportGo")->click();
+        QVERIFY(waitForExport());
+        ExportDialog again(s(), ExportDialog::Stems, QString(), m_dir.path(), m_win);
+        QCOMPARE(again.plan().existing.size(), size_t(2));
     }
 
     void loadFailureKeepsTheFile() {

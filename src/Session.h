@@ -182,6 +182,12 @@ public Q_SLOTS:
     // previewed without touching the file.
     bool applyEffect(const QString &id, const QList<float> &values);
     void previewEffect(const QString &id, const QList<float> &values);
+    // An export was started (ExportDialog): its progress is reported.
+    void exportStarted() {
+        m_exporting = true;
+        Q_EMIT exportProgress(0.0f);
+    }
+    bool isExporting() const { return m_editor->export_progress() >= 0.0f; }
     // The open file's rack into the file.
     void applyFileRack();
     // The file rack changed (it is heard live): tell the views.
@@ -213,6 +219,7 @@ Q_SIGNALS:
     void message(const QString &text);
     void modeChanged(bool multitrack);
     void fileRackChanged();
+    void exportProgress(float progress); // 0..1; negative: done
     void multitrackEdited(); // the session changed through Session (undo, markers)
     void trackLevels(const QList<float> &peaks); // per track, while in the Multitrack
 
@@ -236,4 +243,5 @@ private:
     int m_newMarkerKind = 0;
     quint64 m_harmonics = 1u << 1; // just the shape drawn
     bool m_multitrack = false;
+    bool m_exporting = false;
 };

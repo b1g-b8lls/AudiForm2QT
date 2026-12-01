@@ -297,11 +297,18 @@ impl Editor {
             started: false,
             message: String::new(),
             session_changed: false,
+            exported: false,
         };
         self.poll_edit(&mut ev);
         self.poll_audition(&mut ev);
         self.auto_tick();
         ev.session_changed = std::mem::take(&mut self.multi.writing.landed);
+        if let Some((changed, text)) = self.poll_export() {
+            ev.exported = changed;
+            if !text.is_empty() {
+                ev.message = if ev.message.is_empty() { text } else { format!("{}\n{text}", ev.message) };
+            }
+        }
         ev
     }
 

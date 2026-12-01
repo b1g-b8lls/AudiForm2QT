@@ -26,6 +26,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QProgressBar>
+#include <QProgressDialog>
+#include <QEventLoop>
 #include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -42,6 +44,7 @@
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
 #include "dialogs/EffectDialog.h"
+#include "dialogs/ExportDialog.h"
 #include "widgets/RackPanel.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -57,9 +60,6 @@ namespace {
 const char *kOpenFilter =
     "Audio files (*.wav *.wave *.flac *.mp3 *.ogg *.oga *.opus *.mogg *.m4a *.mp4 *.aac "
     "*.aif *.aiff *.caf *.mkv *.webm *.dts);;All files (*)";
-const char *kWavFilter = "WAV (*.wav)";
-const char *kFlacFilter = "FLAC (*.flac)";
-const char *kMp3Filter = "MP3 (*.mp3)";
 
 QAction *menuAction(QMenu *menu, const QString &text, const QKeySequence &key, QObject *ctx,
                     std::function<void()> slot) {
@@ -192,6 +192,29 @@ MainWindow::MainWindow(QWidget *parent)
         }
     });
     connect(m_session, &Session::modeChanged, this, &MainWindow::modeChanged);
+    connect(m_session, &Session::exportProgress, this, [this](float p) {
+        if (p < 0) {
+            if (m_exportProgress) {
+                m_exportProgress->hide();
+                m_exportProgress->deleteLater();
+                m_exportProgress = nullptr;
+            }
+            return;
+        }
+        if (!m_exportProgress) {
+            m_exportProgress = new QProgressDialog(this);
+            m_exportProgress->setWindowTitle(tr("Exporting"));
+            m_exportProgress->setRange(0, 1000);
+            m_exportProgress->setMinimumDuration(400);
+            m_exportProgress->setAutoClose(false);
+            m_exportProgress->setAutoReset(false);
+            connect(m_exportProgress, &QProgressDialog::canceled, this,
+                    [this] { m_session->editor().export_cancel(); });
+        }
+        const rust::String label = m_session->editor().export_label();
+        m_exportProgress->setLabelText(QString::fromUtf8(label.data(), static_cast<qsizetype>(label.size())));
+        m_exportProgress->setValue(static_cast<int>(p * 1000));
+    });
     connect(m_multi->lanes(), &MultitrackView::openClip, this, [this](quint64 clip) {
         const int doc = m_project->clipDocument(clip);
         if (doc < 0) {
@@ -236,6 +259,9 @@ void MainWindow::buildFileMenu() {
     m_saveAsAction =
         menuAction(m, tr("Save &As…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, [this] { saveAs(); });
     m_saveAsAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::DocumentSaveAs));
+    m_saveSelectionAction =
+        menuAction(m, tr("Save Se&lection As…"), {}, this, [this] { openExport(ExportDialog::SaveSelection); });
+    m_waveOnly << m_saveSelectionAction;
     m->addSeparator();
     menuAction(m, tr("New Sessio&n"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N), this, [this] {
         // The session open is set aside, not closed (see the Files panel).
@@ -524,28 +550,7 @@ void MainWindow::buildMultitrackMenu() {
     m_multiOnly << menuAction(m, tr("Close Session"), {}, this, [this] { closeSession(0); });
 }
 
-void MainWindow::exportStems() {
-    const QString dir = QFileDialog::getExistingDirectory(this, tr("Export Track Stems To"),
-                                                          QSettings().value("files/lastDir").toString());
-    if (dir.isEmpty())
-        return;
-    bool ok = false;
-    const QStringList kinds = {tr("WAV 24-bit"), tr("WAV 16-bit"), tr("WAV 32-bit float"), tr("FLAC 24-bit"),
-                               tr("FLAC 16-bit"), tr("MP3")};
-    const QString pick = QInputDialog::getItem(this, tr("Export Track Stems"), tr("Format:"), kinds, 0, false, &ok);
-    if (!ok)
-        return;
-    const int k = static_cast<int>(kinds.indexOf(pick));
-    const QString ext = k <= 2 ? "wav" : k <= 4 ? "flac" : "mp3";
-    const int bits = (k == 1 || k == 4) ? 16 : k == 2 ? 32 : 24;
-    QStringList files;
-    QString error;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const bool done = m_project->exportStems(dir, ext, bits, &files, &error);
-    QApplication::restoreOverrideCursor();
-    if (!done)
-        QMessageBox::warning(this, tr("Could not export the stems"), error);
-}
+void MainWindow::exportStems() { openExport(ExportDialog::Stems); }
 
 bool MainWindow::closeSession(int index) {
     if (index < 0 || index >= m_project->sessionCount())
@@ -648,44 +653,7 @@ bool MainWindow::maybeSaveSession() {
     return answer == QMessageBox::Discard;
 }
 
-void MainWindow::exportMixdown() {
-    if (!m_project->hasSession())
-        return;
-    const QString dir = QSettings().value("files/lastDir").toString();
-    QString filter = tr(kWavFilter);
-    QString path = QFileDialog::getSaveFileName(this, tr("Export Mixdown"), dir + '/' + m_project->name() + ".wav",
-                                                tr(kWavFilter) + ";;" + tr(kFlacFilter) + ";;" + tr(kMp3Filter), &filter);
-    if (path.isEmpty())
-        return;
-    QString ext = QFileInfo(path).suffix().toLower();
-    if (ext != "wav" && ext != "flac" && ext != "mp3") {
-        ext = filter == tr(kFlacFilter) ? "flac" : filter == tr(kMp3Filter) ? "mp3" : "wav";
-        path += '.' + ext;
-    }
-    int bits = 24;
-    bool selection = false;
-    if (ext != "mp3") {
-        QStringList depths = {tr("16-bit"), tr("24-bit")};
-        if (ext == "wav")
-            depths << tr("32-bit float");
-        bool ok = false;
-        const QString pick =
-            QInputDialog::getItem(this, tr("Export Mixdown"), tr("Sample format:"), depths, 1, false, &ok);
-        if (!ok)
-            return;
-        const qsizetype i = depths.indexOf(pick);
-        bits = i == 0 ? 16 : i == 2 ? 32 : 24;
-    }
-    if (m_project->hasSelection())
-        selection = QMessageBox::question(this, tr("Export Mixdown"), tr("Mix down only the time selection?"),
-                                          QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
-    QString error;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const bool ok = m_project->mixdown(path, bits, selection, &error);
-    QApplication::restoreOverrideCursor();
-    if (!ok)
-        QMessageBox::warning(this, tr("Could not export the mixdown"), error);
-}
+void MainWindow::exportMixdown() { openExport(ExportDialog::Mixdown); }
 
 void MainWindow::buildToolsBar() {
     addToolBarBreak();
@@ -964,63 +932,65 @@ bool MainWindow::save() {
     const auto it = m_saveTargets.constFind(m_session->currentId());
     if (it == m_saveTargets.constEnd())
         return saveAs();
-    QString error;
-    if (!m_session->saveAs(it->first, it->second, &error)) {
-        QMessageBox::warning(this, tr("Could not save"), error);
+    try {
+        const QByteArray f = it->folder.toUtf8(), n = it->name.toUtf8();
+        m_session->editor().export_start(0, 0, rust::Str(f.constData(), static_cast<size_t>(f.size())),
+                                         rust::Str(n.constData(), static_cast<size_t>(n.size())), it->options);
+    } catch (const rust::Error &e) {
+        QMessageBox::warning(this, tr("Could not save"), QString::fromUtf8(e.what()));
         return false;
     }
+    m_session->exportStarted();
     return true;
 }
 
-bool MainWindow::saveAs() {
-    if (!m_session->isLoaded())
+bool MainWindow::saveAs() { return openExport(ExportDialog::SaveAs); }
+
+bool MainWindow::openExport(int purpose) {
+    const bool session = purpose >= ExportDialog::Mixdown;
+    if (session ? !m_project->hasSession() : !m_session->isLoaded())
         return false;
-    const QString dir = QSettings().value("files/lastDir").toString();
-    const QFileInfo current(m_session->path().isEmpty() ? dir + '/' + m_session->name() : m_session->path());
-    QString suggested = current.absoluteFilePath();
-    const QString suffix = current.suffix().toLower();
-    if (suffix != "wav" && suffix != "flac" && suffix != "mp3")
-        suggested = current.absolutePath() + '/' + current.completeBaseName() + ".wav";
-    QString filter = suffix == "flac" ? tr(kFlacFilter) : suffix == "mp3" ? tr(kMp3Filter) : tr(kWavFilter);
-
-    QString path = QFileDialog::getSaveFileName(this, tr("Save Audio As"), suggested,
-                                                tr(kWavFilter) + ";;" + tr(kFlacFilter) + ";;" + tr(kMp3Filter),
-                                                &filter);
-    if (path.isEmpty())
-        return false;
-    QString ext = QFileInfo(path).suffix().toLower();
-    if (ext != "wav" && ext != "flac" && ext != "mp3") {
-        ext = filter == tr(kFlacFilter) ? "flac" : filter == tr(kMp3Filter) ? "mp3" : "wav";
-        path += '.' + ext;
-    }
-
-    int bits = m_saveTargets.value(m_session->currentId(), {QString(), m_lastBits}).second;
-    if (ext != "mp3") {
-        QStringList depths = {tr("16-bit"), tr("24-bit")};
-        if (ext == "wav")
-            depths << tr("32-bit float");
-        const int currentIndex = bits == 16 ? 0 : bits == 32 && ext == "wav" ? 2 : 1;
-        bool ok = false;
-        const QString pick = QInputDialog::getItem(this, tr("Save Audio As"), tr("Sample format:"), depths,
-                                                   currentIndex, false, &ok);
-        if (!ok)
-            return false;
-        const qsizetype i = depths.indexOf(pick);
-        bits = i == 0 ? 16 : i == 2 ? 32 : 24;
-    }
-
-    QString error;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const bool ok = m_session->saveAs(path, bits, &error);
-    QApplication::restoreOverrideCursor();
-    if (!ok) {
-        QMessageBox::warning(this, tr("Could not save"), error);
+    if (m_session->isExporting()) {
+        statusBar()->showMessage(tr("An export is still running."), 5000);
         return false;
     }
-    m_saveTargets.insert(m_session->currentId(), {path, bits});
-    m_lastBits = bits;
-    QSettings().setValue("files/lastDir", QFileInfo(path).absolutePath());
+    QString name, folder;
+    if (session) {
+        name = m_project->name() + (purpose == ExportDialog::Mixdown ? tr(" Mixdown") : QString());
+        folder = QFileInfo(m_project->path()).absolutePath();
+        if (m_project->path().isEmpty())
+            folder.clear();
+    } else {
+        name = QFileInfo(m_session->name()).completeBaseName();
+        if (purpose == ExportDialog::SaveSelection)
+            name += tr(" selection");
+        if (!m_session->path().isEmpty())
+            folder = QFileInfo(m_session->path()).absolutePath();
+    }
+    ExportDialog dlg(m_session, static_cast<ExportDialog::Purpose>(purpose), name, folder, this);
+    if (dlg.exec() != QDialog::Accepted)
+        return false;
+    if (purpose == ExportDialog::SaveAs)
+        m_saveTargets.insert(m_session->currentId(), {dlg.folder(), dlg.fileName(), dlg.options()});
     return true;
+}
+
+bool MainWindow::waitForExport() {
+    QEventLoop loop;
+    bool ok = true;
+    auto conn = connect(m_session, &Session::exportProgress, &loop, [&loop](float p) {
+        if (p < 0)
+            loop.quit();
+    });
+    auto msg = connect(m_session, &Session::message, &loop, [&ok](const QString &t) {
+        if (!t.startsWith(tr("Saved")) && !t.startsWith(tr("Exported")))
+            ok = false;
+    });
+    if (m_session->isExporting())
+        loop.exec();
+    disconnect(conn);
+    disconnect(msg);
+    return ok;
 }
 
 bool MainWindow::maybeSave() {
@@ -1030,8 +1000,17 @@ bool MainWindow::maybeSave() {
                                              tr("%1 has unsaved changes. Save them?").arg(m_session->name()),
                                              QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
                                              QMessageBox::Save);
-    if (answer == QMessageBox::Save)
-        return save();
+    if (answer == QMessageBox::Save) {
+        // Saved in the background: wait for it before going on (closing).
+        const qint64 id = m_session->currentId();
+        if (!save())
+            return false;
+        waitForExport();
+        for (int i = 0; i < m_session->documentCount(); ++i)
+            if (m_session->documentId(i) == id)
+                return !m_session->isDocumentDirty(i);
+        return true;
+    }
     return answer == QMessageBox::Discard;
 }
 
@@ -1152,6 +1131,7 @@ void MainWindow::updateActions() {
     const bool sel = m_session->hasSelection();
     for (QAction *a : {m_saveAction, m_saveAsAction, m_closeAction, m_insertSilenceAction, m_addMarkerAction})
         a->setEnabled(loaded);
+    m_saveSelectionAction->setEnabled(sel);
     m_undoAction->setEnabled(m_session->canUndo());
     m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(m_session->undoLabel()) : tr("&Undo"));
     m_redoAction->setEnabled(m_session->canRedo());

@@ -115,9 +115,17 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   Multitrack each track's, bus's, the master's and each clip's; Audiform
   effects take new settings while playing, without rebuilding the mix
 - Automation lanes on any effect value of a track's rack
+- The export dialog for Save Audio As, Save Selection As, Export Multitrack
+  Mixdown (whole session, time selection or selected clips) and Track Stems:
+  WAV / FLAC / MP3, sample rate, channels, bit depth with TPDF dither, MP3
+  CBR bitrate or VBR quality, FLAC compression, loudness targets (EBU R128,
+  ATSC A/85, ... or your own) with a true-peak ceiling, a summary with the
+  size; settings remembered per format; written in the background with
+  progress and Cancel, checked by reading back; mixdowns and stems ring out
+  past the last clip and the mixdown opens to listen to
 
-Still to come in Phase 4: the export dialog, recording, MIDI tracks and the
-piano roll, VST3 plug-ins, themes, and AI stem separation.
+Still to come in Phase 4: recording, MIDI tracks and the piano roll, VST3
+plug-ins, themes, and AI stem separation.
 
 ## License
 

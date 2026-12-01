@@ -7,6 +7,8 @@
 #include <QMainWindow>
 #include <QPair>
 
+#include "Session.h"
+
 class QAction;
 class QActionGroup;
 class QLabel;
@@ -103,14 +105,24 @@ private:
     TonesDialog *m_tones = nullptr;
 
     // Where Save writes without asking, and how, per file: set by Save As.
-    QHash<qint64, QPair<QString, int>> m_saveTargets;
-    int m_lastBits = 24;
+    struct SaveTarget {
+        QString folder, name;
+        af2::ExportOptions options;
+    };
+    QHash<qint64, SaveTarget> m_saveTargets;
+    // Opens the export dialog; true when an export started.
+    bool openExport(int purpose);
+    // Waits (with the progress window) for a running export; true when it
+    // ended without an error.
+    bool waitForExport();
+    class QProgressDialog *m_exportProgress = nullptr;
 
     QMenu *m_viewMenu = nullptr;
     QToolBar *m_toolBar = nullptr;
     QToolBar *m_toolsBar = nullptr;
     QAction *m_saveAction = nullptr;
     QAction *m_saveAsAction = nullptr;
+    QAction *m_saveSelectionAction = nullptr;
     QAction *m_closeAction = nullptr;
     QAction *m_undoAction = nullptr;
     QAction *m_redoAction = nullptr;
