@@ -5,6 +5,7 @@
 #include "MainWindow.h"
 
 #include "Session.h"
+#include "widgets/Chrome.h"
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -25,39 +26,121 @@
 #include <QTableWidget>
 #include <QToolBar>
 #include <QVBoxLayout>
+#include <QComboBox>
+#include <QPainter>
+#include <QSignalBlocker>
+#include <QTabWidget>
+#include <QTimer>
+#include "multitrack/MixerPanel.h"
+#include "multitrack/PianoRoll.h"
 
 namespace {
 QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
-// A ready-made arrangement: which docks show, where, and which share a tab.
+// A ready-made arrangement: tab groups of docks per area (in order: down
+// the sides, across the bottom), and which tabs the middle has.
+struct Stack {
+    Qt::DockWidgetArea area;
+    QList<const char *> docks; // the first is the tab in front
+};
 struct Layout {
     const char *name, *about;
-    QList<QPair<const char *, Qt::DockWidgetArea>> shown; // the first of each area leads its tabs
+    QList<Stack> stacks;
+    bool mixer = true, piano = true;
+    bool mixerFront = false;
 };
 
-const Layout kWorkspaces[] = {
-    {QT_TRANSLATE_NOOP("MainWindow", "Music"),
-     QT_TRANSLATE_NOOP("MainWindow", "Files, the effects rack and History on the left; analysis on the right; the Mixer and "
-                                     "Piano Roll below"),
-     {{"FilesDock", Qt::LeftDockWidgetArea}, {"RackDock", Qt::LeftDockWidgetArea}, {"HistoryDock", Qt::LeftDockWidgetArea},
-      {"PhaseDock", Qt::RightDockWidgetArea}, {"SpectrumDock", Qt::RightDockWidgetArea}, {"StemsDock", Qt::RightDockWidgetArea},
-      {"MixerDock", Qt::BottomDockWidgetArea}, {"PianoRollDock", Qt::BottomDockWidgetArea}, {"LevelsDock", Qt::BottomDockWidgetArea}}},
-    {QT_TRANSLATE_NOOP("MainWindow", "Mixing"),
-     QT_TRANSLATE_NOOP("MainWindow", "The Mixer up front; files and markers on the left"),
-     {{"FilesDock", Qt::LeftDockWidgetArea}, {"MarkersDock", Qt::LeftDockWidgetArea}, {"MixerDock", Qt::BottomDockWidgetArea},
-      {"RackDock", Qt::RightDockWidgetArea}}},
-    {QT_TRANSLATE_NOOP("MainWindow", "Focused Edit"),
-     QT_TRANSLATE_NOOP("MainWindow", "As much room as possible for the timeline: files on the left, levels below"),
-     {{"FilesDock", Qt::LeftDockWidgetArea}, {"LevelsDock", Qt::BottomDockWidgetArea}}},
-    {QT_TRANSLATE_NOOP("MainWindow", "Mastering"),
-     QT_TRANSLATE_NOOP("MainWindow", "Loudness, statistics, spectrum and Phase Wheel on the right; the effects rack on the left"),
-     {{"RackDock", Qt::LeftDockWidgetArea}, {"FilesDock", Qt::LeftDockWidgetArea}, {"LoudnessDock", Qt::RightDockWidgetArea},
-      {"StatisticsDock", Qt::RightDockWidgetArea}, {"SpectrumDock", Qt::RightDockWidgetArea}, {"PhaseDock", Qt::RightDockWidgetArea}}},
-    {QT_TRANSLATE_NOOP("MainWindow", "Spoken Word"),
-     QT_TRANSLATE_NOOP("MainWindow", "Files, markers and the effects rack on the left; Diagnostics and the live Loudness meter "
-                                     "on the right"),
-     {{"FilesDock", Qt::LeftDockWidgetArea}, {"MarkersDock", Qt::LeftDockWidgetArea}, {"RackDock", Qt::LeftDockWidgetArea},
-      {"DiagnosticsDock", Qt::RightDockWidgetArea}, {"LoudnessDock", Qt::RightDockWidgetArea}}},
+const QList<Layout> &workspaces() {
+    using A = Qt::DockWidgetArea;
+    static const QList<Layout> all = {
+        {QT_TRANSLATE_NOOP("MainWindow", "Music"),
+         QT_TRANSLATE_NOOP("MainWindow", "Files, the effects rack and History on the left; analysis and 3D Space on the "
+                                         "right; the Mixer and Piano Roll beside the editor; levels below"),
+         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}},
+          {A::LeftDockWidgetArea, {"RackDock", "FileInfoDock"}},
+          {A::LeftDockWidgetArea, {"HistoryDock"}},
+          {A::RightDockWidgetArea, {"PhaseDock", "LoudnessDock", "SpectrumDock", "StatisticsDock"}},
+          {A::RightDockWidgetArea, {"SpaceDock", "StemsDock"}},
+          {A::BottomDockWidgetArea, {"LevelsDock"}},
+          {A::BottomDockWidgetArea, {"RangeDock"}}}},
+        {QT_TRANSLATE_NOOP("MainWindow", "Mixing"), QT_TRANSLATE_NOOP("MainWindow", "The Mixer up front; files and markers on the left"),
+         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}},
+          {A::LeftDockWidgetArea, {"RackDock"}},
+          {A::BottomDockWidgetArea, {"LevelsDock"}}},
+         true, true, true},
+        {QT_TRANSLATE_NOOP("MainWindow", "Focused Edit"),
+         QT_TRANSLATE_NOOP("MainWindow", "As much room as possible for the timeline: files on the left, levels below"),
+         {{A::LeftDockWidgetArea, {"FilesDock"}}, {A::BottomDockWidgetArea, {"LevelsDock"}}},
+         false, false},
+        {QT_TRANSLATE_NOOP("MainWindow", "Mastering"),
+         QT_TRANSLATE_NOOP("MainWindow", "Loudness, statistics, spectrum and Phase Wheel on the right; the effects rack on the left"),
+         {{A::LeftDockWidgetArea, {"RackDock", "FilesDock"}},
+          {A::RightDockWidgetArea, {"LoudnessDock", "StatisticsDock"}},
+          {A::RightDockWidgetArea, {"SpectrumDock", "PhaseDock"}},
+          {A::BottomDockWidgetArea, {"LevelsDock"}},
+          {A::BottomDockWidgetArea, {"RangeDock"}}},
+         false, false},
+        {QT_TRANSLATE_NOOP("MainWindow", "Spoken Word"),
+         QT_TRANSLATE_NOOP("MainWindow", "Files, markers and the effects rack on the left; Diagnostics and the live Loudness meter "
+                                         "on the right"),
+         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}},
+          {A::LeftDockWidgetArea, {"RackDock"}},
+          {A::RightDockWidgetArea, {"DiagnosticsDock"}},
+          {A::RightDockWidgetArea, {"LoudnessDock"}},
+          {A::BottomDockWidgetArea, {"LevelsDock"}}},
+         false, false},
+    };
+    return all;
+}
+
+// The AudiForm 2 name in the corner of the tools bar, as upstream's.
+class Logo : public QWidget {
+public:
+    explicit Logo(QWidget *parent) : QWidget(parent) {
+        setObjectName("Logo");
+        setToolTip(QStringLiteral("AudiForm2QT " AF2QT_VERSION));
+        m_font = font();
+        m_font.setCapitalization(QFont::AllUppercase);
+        m_font.setLetterSpacing(QFont::AbsoluteSpacing, 3.0);
+        m_font.setPointSizeF(m_font.pointSizeF() * 1.05);
+        m_font.setWeight(QFont::DemiBold);
+    }
+    QSize sizeHint() const override {
+        const QFontMetrics fm(m_font);
+        return {28 + fm.horizontalAdvance(QStringLiteral("AUDIFORM")) + 22, 26};
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QPalette &pal = palette();
+        const QColor text = pal.color(QPalette::WindowText), accent = pal.color(QPalette::Highlight);
+        // The mark: an A in a box.
+        const QRectF mark(2, 3, 20, 20);
+        p.setPen(QPen(text, 1.4));
+        p.drawRoundedRect(mark, 3, 3);
+        QFont mf = m_font;
+        mf.setLetterSpacing(QFont::AbsoluteSpacing, 0);
+        mf.setPointSizeF(m_font.pointSizeF() * 0.95);
+        p.setFont(mf);
+        p.drawText(mark, Qt::AlignCenter, QStringLiteral("A"));
+        p.setFont(m_font);
+        const QFontMetrics fm(m_font);
+        const QString name = QStringLiteral("AUDIFORM");
+        const double x = 28, base = height() / 2.0 + fm.ascent() / 2.0 - 2;
+        p.setPen(text);
+        p.drawText(QPointF(x, base), name);
+        QFont two = m_font;
+        two.setPointSizeF(m_font.pointSizeF() * 1.3);
+        two.setWeight(QFont::Bold);
+        p.setFont(two);
+        p.setPen(accent);
+        p.drawText(QPointF(x + fm.horizontalAdvance(name) + 2, base - 2), QStringLiteral("2"));
+    }
+
+private:
+    QFont m_font;
 };
 
 // An action's key in the saved shortcuts: its object name, else its menu
@@ -70,12 +153,40 @@ QString actionKey(QAction *a, const QString &path) {
 // --- Workspaces ---------------------------------------------------------------------
 
 void MainWindow::buildWorkspaceMenu() {
+    // On the right of the tools bar, as upstream's: the workspace, the name.
+    auto *spacer = new QWidget(m_toolsBar);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_toolsBar->addWidget(spacer);
+    auto *label = new QLabel(tr("Workspace"), m_toolsBar);
+    label->setObjectName("Hint");
+    {
+        QFont f = label->font();
+        f.setCapitalization(QFont::AllUppercase);
+        f.setLetterSpacing(QFont::AbsoluteSpacing, 1.5);
+        f.setPointSizeF(f.pointSizeF() * 0.8);
+        label->setFont(f);
+    }
+    label->setContentsMargins(0, 0, 4, 0);
+    m_toolsBar->addWidget(label);
+    m_workspaceBox = new QComboBox(m_toolsBar);
+    m_workspaceBox->setObjectName("WorkspaceBox");
+    m_workspaceBox->setMinimumWidth(150);
+    m_workspaceBox->setFont(Chrome::tabFont(m_workspaceBox->font()));
+    connect(m_workspaceBox, &QComboBox::activated, this,
+            [this](int i) { applyWorkspace(m_workspaceBox->itemData(i).toString()); });
+    m_toolsBar->addWidget(m_workspaceBox);
+    auto *gap = new QWidget(m_toolsBar);
+    gap->setFixedWidth(16);
+    m_toolsBar->addWidget(gap);
+    m_toolsBar->addWidget(new Logo(m_toolsBar));
+    syncWorkspaceBox();
+
     QMenu *m = m_viewMenu->addMenu(tr("&Workspace"));
     m->setObjectName("WorkspaceMenu");
     connect(m, &QMenu::aboutToShow, this, [this, m] {
         m->clear();
         const QString current = QSettings().value("workspace/current", QStringLiteral("Music")).toString();
-        for (const Layout &l : kWorkspaces) {
+        for (const Layout &l : workspaces()) {
             QAction *a = m->addAction(tr(l.name), this, [this, name = QString::fromLatin1(l.name)] { applyWorkspace(name); });
             a->setToolTip(tr(l.about));
             a->setCheckable(true);
@@ -120,39 +231,94 @@ void MainWindow::saveWorkspace(const QString &name) {
     s.setValue("workspace/names", names);
     s.setValue("workspace/state/" + name, saveState());
     s.setValue("workspace/current", name);
+    syncWorkspaceBox();
 }
 
 bool MainWindow::applyWorkspace(const QString &name, bool reset) {
+    Q_UNUSED(reset);
     QSettings s;
-    for (const Layout &l : kWorkspaces) {
+    for (const Layout &l : workspaces()) {
         if (name != QLatin1String(l.name))
             continue;
-        Q_UNUSED(reset);
-        for (QDockWidget *d : findChildren<QDockWidget *>())
+        const QList<QDockWidget *> docks = findChildren<QDockWidget *>();
+        for (QDockWidget *d : docks) {
             d->hide();
-        QHash<int, QDockWidget *> lead;
-        for (const auto &[obj, area] : l.shown) {
-            auto *d = findChild<QDockWidget *>(QLatin1String(obj));
-            if (!d)
-                continue;
             d->setFloating(false);
-            addDockWidget(area, d);
-            if (QDockWidget *first = lead.value(area); first && area != Qt::LeftDockWidgetArea)
-                tabifyDockWidget(first, d);
-            else if (!first)
-                lead.insert(area, d);
-            d->show();
         }
-        for (QDockWidget *d : std::as_const(lead))
+        QList<QDockWidget *> leads;
+        QDockWidget *bottomFirst = nullptr, *bottomLast = nullptr;
+        QList<QDockWidget *> left, right;
+        for (const Stack &st : l.stacks) {
+            QDockWidget *lead = nullptr;
+            for (const char *obj : st.docks) {
+                auto *d = findChild<QDockWidget *>(QLatin1String(obj));
+                if (!d)
+                    continue;
+                if (!lead) {
+                    lead = d;
+                    addDockWidget(st.area, d);
+                } else {
+                    tabifyDockWidget(lead, d);
+                }
+                d->show();
+            }
+            if (!lead)
+                continue;
+            leads << lead;
+            if (st.area == Qt::LeftDockWidgetArea)
+                left << lead;
+            else if (st.area == Qt::RightDockWidgetArea)
+                right << lead;
+            else if (st.area == Qt::BottomDockWidgetArea) {
+                if (!bottomFirst)
+                    bottomFirst = lead;
+                bottomLast = lead;
+            }
+        }
+        for (QDockWidget *d : std::as_const(leads))
             d->raise();
+        showCenterTab(m_mixer, l.mixer, l.mixerFront);
+        showCenterTab(m_pianoRoll, l.piano);
+        if (!l.mixerFront)
+            m_center->setCurrentIndex(0);
+        // Upstream's proportions: a wide left column, a narrower right one,
+        // a short strip of levels.
+        const int w = std::max(width(), 1000), h = std::max(height(), 600);
+        if (!left.isEmpty())
+            resizeDocks({left.first()}, {w * 21 / 100}, Qt::Horizontal);
+        if (!right.isEmpty())
+            resizeDocks({right.first()}, {w * 18 / 100}, Qt::Horizontal);
+        if (bottomFirst)
+            resizeDocks({bottomFirst}, {h * 15 / 100}, Qt::Vertical);
+        if (bottomFirst && bottomLast != bottomFirst)
+            resizeDocks({bottomFirst, bottomLast}, {w * 61 / 100, w * 18 / 100}, Qt::Horizontal);
+        if (left.size() == 3)
+            resizeDocks(left, {h * 36 / 100, h * 38 / 100, h * 16 / 100}, Qt::Vertical);
+        if (right.size() >= 2)
+            resizeDocks({right[0], right[1]}, {h * 36 / 100, h * 40 / 100}, Qt::Vertical);
         s.setValue("workspace/current", name);
+        syncWorkspaceBox();
         return true;
     }
     const QByteArray state = s.value("workspace/state/" + name).toByteArray();
     if (state.isEmpty() || !restoreState(state))
         return false;
     s.setValue("workspace/current", name);
+    syncWorkspaceBox();
     return true;
+}
+
+void MainWindow::syncWorkspaceBox() {
+    if (!m_workspaceBox)
+        return;
+    const QSignalBlocker block(m_workspaceBox);
+    m_workspaceBox->clear();
+    for (const Layout &l : workspaces())
+        m_workspaceBox->addItem(tr(l.name), QString::fromLatin1(l.name));
+    for (const QString &n : QSettings().value("workspace/names").toStringList())
+        m_workspaceBox->addItem(n, n);
+    const QString current = QSettings().value("workspace/current", QStringLiteral("Music")).toString();
+    m_workspaceBox->setCurrentIndex(std::max(0, m_workspaceBox->findData(current)));
 }
 
 // --- Favorite effects -----------------------------------------------------------------

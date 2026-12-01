@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "Theme.h"
+#include "widgets/Chrome.h"
 
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
@@ -33,6 +34,7 @@ Theme *Theme::instance() {
 Theme::Theme() : QObject(qApp) {
     m_systemPalette = QApplication::palette();
     m_systemStyle = QApplication::style() ? QApplication::style()->name() : QString();
+    m_styleName = m_systemStyle;
     m_name = QStringLiteral("System");
 }
 
@@ -56,8 +58,10 @@ bool Theme::apply(const QString &name) {
     for (uint32_t k : t.track_colors)
         c.trackColors << rgb(k);
     if (t.system) {
-        if (!m_systemStyle.isEmpty() && QApplication::style()->name() != m_systemStyle)
+        if (!m_systemStyle.isEmpty() && m_styleName != m_systemStyle) {
             QApplication::setStyle(QStyleFactory::create(m_systemStyle));
+            m_styleName = m_systemStyle;
+        }
         QApplication::setPalette(m_systemPalette);
         const QPalette &p = m_systemPalette;
         c.wave = c.waveCentre = c.selection = p.color(QPalette::Highlight);
@@ -69,8 +73,11 @@ bool Theme::apply(const QString &name) {
         c.meterHigh = QColor(220, 50, 47);
         c.quiet = QColor(3, 5, 12);
     } else {
-        if (QApplication::style()->name().compare("fusion", Qt::CaseInsensitive) != 0)
+        // (The style sheet wraps the style, so the name is ours to keep.)
+        if (m_styleName.compare("fusion", Qt::CaseInsensitive) != 0) {
             QApplication::setStyle(QStyleFactory::create("Fusion"));
+            m_styleName = QStringLiteral("fusion");
+        }
         const QColor panel = rgb(t.panel), raised = rgb(t.panel_raised), text = rgb(t.text), dim = rgb(t.text_dim);
         const QColor view = rgb(t.wave_background), grid = rgb(t.grid), accent = rgb(t.accent);
         QPalette p;
@@ -112,12 +119,13 @@ bool Theme::apply(const QString &name) {
         c.quiet = t.spectrum.empty() ? QColor(3, 5, 12) : rgb(t.spectrum[0]);
     }
     m_colors = c;
+    qApp->setStyleSheet(Chrome::styleSheet(c.system));
     Q_EMIT changed();
     return true;
 }
 
 void Theme::applySaved() {
-    const QString saved = QSettings().value("theme/name", QStringLiteral("System")).toString();
+    const QString saved = QSettings().value("theme/name", QStringLiteral("Analog")).toString();
     if (!apply(saved))
         apply(QStringLiteral("System"));
 }

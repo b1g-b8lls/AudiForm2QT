@@ -31,6 +31,8 @@ public:
 
     QList<Entry> list() const;
     QString current() const { return m_name; }
+    // The widget style under the style sheet (Fusion for a drawn theme).
+    QString styleName() const { return m_styleName; }
     const Colors &colors() const { return m_colors; }
     // Applies theme `name` (and remembers it). False when there is none.
     bool apply(const QString &name);
@@ -50,4 +52,5 @@ private:
     Colors m_colors;
     QPalette m_systemPalette;
     QString m_systemStyle;
+    QString m_styleName;
 };

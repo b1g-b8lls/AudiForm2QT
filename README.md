@@ -142,13 +142,22 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   the bar (MIDI clips move and trim on whole beats); Instrument picks one of
   upstream's 14 built-in synth models or a drum kit; Tempo and Time
   Signature, Metronome; Import / Export MIDI File
-- Piano Roll dock (double-click a MIDI clip): Draw and Select tools, move and
+- Piano Roll tab (double-click a MIDI clip): Draw and Select tools, move and
   stretch notes on the grid (Alt leaves it), box select, right-click or Delete
   to remove, Quantize (Q), a velocity lane; every gesture one undo step
+- Upstream's window layout: one tools bar (Waveform | Multitrack, the tools,
+  the workspace, the name); the editor, Mixer and Piano Roll as tabs in the
+  middle with the transport bar under the editor (clock and its format, bars
+  and beats, tempo, metre, Stop / Play / Pause / Start / Rewind / Forward /
+  End / Record / Loop, amplitude and time zoom); Files and Markers, Effects
+  and Properties, History down the left; Phase, Loudness, Spectrum,
+  Statistics and 3D Space, AI Stems down the right; Levels and Range along
+  the bottom. Every panel is headed by its own closable tab.
 - View > Theme: upstream's built-in themes (Zero Point, Studio Lite, the Neon,
   Legacy and Aesthetics groups) and your own `.af2theme` files, applied as the
   app's palette with the theme's waveform, playhead, marker, meter and
-  spectrogram colours; System (the default) keeps the desktop's look; Save
+  spectrogram colours; Analog (the default) gives upstream's dark and amber
+  panel look, System keeps the desktop's; Save
   Current Theme As, Import Theme, Open Themes Folder. (Upstream's animated
   backdrops, pictures and glass are egui drawing and are not carried over.)
 

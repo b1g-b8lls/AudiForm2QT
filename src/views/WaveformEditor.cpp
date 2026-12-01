@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/WaveformEditor.h"
+#include <QPainter>
+#include <QPainterPath>
+#include <QStackedLayout>
+#include <cmath>
+#include "Theme.h"
 
 #include "Prefs.h"
 
@@ -20,6 +25,50 @@
 
 namespace {
 constexpr double kZoomStep = 2.0;
+
+// What the editor shows with no file, as upstream's: an invitation over a
+// drawn wave.
+class EmptyEditor : public QWidget {
+public:
+    explicit EmptyEditor(QWidget *parent) : QWidget(parent) {
+        setObjectName("EmptyEditor");
+        setAutoFillBackground(true);
+        setBackgroundRole(QPalette::Base);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QPalette &pal = palette();
+        const double w = width(), mid = height() * 0.6;
+        // A burst of wave across the middle.
+        QPainterPath wave;
+        const double amp = std::min(height() * 0.11, 44.0);
+        for (int x = 0; x <= width(); x += 2) {
+            const double u = (x - w * 0.5) / (w * 0.13);
+            const double env = 0.12 + 0.88 * std::exp(-u * u);
+            const double y = mid - amp * env * std::sin(x * 2 * M_PI / std::max(40.0, w / 22.0));
+            x == 0 ? wave.moveTo(x, y) : wave.lineTo(x, y);
+        }
+        QColor c = Theme::instance()->colors().wave;
+        p.setPen(QPen(c, 1.6));
+        p.drawPath(wave);
+        // The words, over it.
+        QFont title = font();
+        title.setPointSizeF(title.pointSizeF() * 1.45);
+        p.setFont(title);
+        p.setPen(pal.color(QPalette::Text));
+        const double ty = mid - amp - 70;
+        p.drawText(QRectF(0, ty, w, 34), Qt::AlignCenter, tr("Open or drop an audio file to start"));
+        QFont small = font();
+        small.setPointSizeF(small.pointSizeF() * 0.9);
+        p.setFont(small);
+        p.setPen(pal.color(QPalette::PlaceholderText));
+        p.drawText(QRectF(0, ty + 34, w, 20), Qt::AlignCenter,
+                   tr("Ctrl+O to open \u2022 WAV, FLAC, MP3, OGG, M4A, AIFF, MOGG, DTS WAV and more"));
+    }
+};
 // The scrollbar counts in thousandths of the view's width.
 constexpr int kScrollUnitsPerView = 1000;
 } // namespace
@@ -44,12 +93,27 @@ WaveformEditor::WaveformEditor(Session *session, QWidget *parent)
     connect(m_split, &QSplitter::splitterMoved, this,
             [this] { QSettings().setValue("editor/split", m_split->saveState()); });
 
-    auto *layout = new QVBoxLayout(this);
+    // The editor's page, and the one with no file.
+    auto *page = new QWidget(this);
+    auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
+    m_ruler->setParent(page);
+    m_split->setParent(page);
+    m_scroll->setParent(page);
     layout->addWidget(m_ruler);
     layout->addWidget(m_split, 1);
     layout->addWidget(m_scroll);
+    m_pages = new QStackedLayout(this);
+    m_pages->addWidget(page);
+    m_pages->addWidget(new EmptyEditor(this));
+    auto showPage = [this, page] {
+        m_pages->setCurrentWidget(m_session->isLoaded() ? page : m_pages->widget(1));
+    };
+    connect(session, &Session::loaded, this, showPage);
+    connect(session, &Session::currentChanged, this, showPage);
+    connect(session, &Session::documentsChanged, this, showPage);
+    showPage();
 
     connect(session, &Session::currentChanged, this, &WaveformEditor::frontChanged);
     connect(session, &Session::loaded, this, [this] {

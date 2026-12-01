@@ -62,6 +62,12 @@ public:
     WaveformEditor *editor() const { return m_editor; }
     MultitrackEditor *multitrack() const { return m_multi; }
     RackPanel *rack() const { return m_rack; }
+    MixerPanel *mixer() const { return m_mixer; }
+    class PianoRoll *pianoRoll() const { return m_pianoRoll; }
+    // The tabs in the middle: the editor, the Mixer, the Piano Roll.
+    class QTabWidget *centerTabs() const { return m_center; }
+    void showCenterTab(QWidget *page, bool show, bool raise = false);
+    bool isCenterTabShown(QWidget *page) const;
     // Opens a session file (.audfrm, or .sesx / .aup3 / .otio) after
     // offering to save the one open.
     bool openSession(const QString &path);
@@ -100,6 +106,8 @@ private:
     void buildToolsBar();
     void buildDocks();
     void buildStatusBar();
+    void buildTransportBar();
+    static QString formatShort(int format);
 
     void chooseFile();
     void newFile();
@@ -168,6 +176,8 @@ private:
     QMenu *m_favoritesMenu = nullptr;
     QToolBar *m_favoritesBar = nullptr;
     void buildWorkspaceMenu();
+    void syncWorkspaceBox();
+    class QComboBox *m_workspaceBox = nullptr;
     void buildFavorites(QMenu *effectsMenu);
     void rebuildFavorites();
     void applyShortcuts();
@@ -183,8 +193,19 @@ private:
     QSpinBox *m_brush = nullptr;
 
     QLabel *m_timeLabel = nullptr;
+    QLabel *m_barsLabel = nullptr, *m_bpmLabel = nullptr, *m_meterLabel = nullptr;
+    QToolButton *m_formatButton = nullptr;
+    class QTabWidget *m_center = nullptr;
+    QWidget *m_editorPage = nullptr;
+    MixerPanel *m_mixer = nullptr;
+    QAction *m_mixerTabAction = nullptr, *m_pianoTabAction = nullptr;
+    QAction *m_stopAction = nullptr, *m_pauseAction = nullptr, *m_toStartAction = nullptr, *m_toEndAction = nullptr;
+    QAction *m_rewindAction = nullptr, *m_forwardAction = nullptr;
+    QAction *m_zoomInAction = nullptr, *m_zoomOutAction = nullptr, *m_zoomFullAction = nullptr;
+    QAction *m_ampInAction = nullptr, *m_ampOutAction = nullptr;
+    QMenu *m_recSourceMenu = nullptr;
+    QList<QWidget *> m_waveOnlyWidgets; // transport buttons for the Waveform editor only
     QLabel *m_selectionLabel = nullptr;
     QLabel *m_deviceLabel = nullptr;
     QProgressBar *m_progress = nullptr;
-    LevelMeter *m_meter = nullptr;
 };

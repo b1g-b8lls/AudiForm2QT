@@ -7,6 +7,7 @@
 #include <QWidget>
 
 class QScrollBar;
+class QStackedLayout;
 class QSplitter;
 class SpectralTools;
 class SpectralView;
@@ -57,6 +58,7 @@ private:
     SpectralView *m_spectral;
     QSplitter *m_split;
     QScrollBar *m_scroll;
+    QStackedLayout *m_pages;
     double m_lastDuration = 0.0;
     qint64 m_frontId = -1;
     QHash<qint64, QPair<double, double>> m_views; // id -> (start, length)

@@ -40,8 +40,56 @@ void LevelMeter::setLevels(float left, float right) {
         update();
 }
 
+void LevelMeter::paintScaled(QPainter &p) {
+    const QPalette &pal = palette();
+    const Theme::Colors &tc = Theme::instance()->colors();
+    constexpr int kLabelW = 16, kClipW = 6, kScaleH = 16;
+    const QRectF all(rect());
+    const double laneH = std::max(4.0, (all.height() - kScaleH - 4) / 2.0);
+    const double x0 = kLabelW, x1 = all.width() - kClipW - 6;
+    QFont small = font();
+    small.setPointSizeF(std::max(6.5, small.pointSizeF() * 0.72));
+    p.setFont(small);
+    for (int i = 0; i < 2; ++i) {
+        const Channel &c = m_ch[i];
+        const double top = i == 0 ? 2 : 2 + laneH + kScaleH;
+        const QRectF lane(x0, top, x1 - x0, laneH);
+        p.setPen(pal.color(QPalette::PlaceholderText));
+        p.drawText(QRectF(0, top, kLabelW, laneH), Qt::AlignCenter, i == 0 ? QStringLiteral("L") : QStringLiteral("R"));
+        p.fillRect(lane, pal.color(QPalette::Base).darker(130));
+        p.setPen(pal.color(QPalette::Midlight));
+        p.drawRect(lane.adjusted(-0.5, -0.5, 0.5, 0.5));
+        const double f = fraction(c.db);
+        const QColor fill = c.db > -0.1 ? tc.meterHigh : c.db > -6.0 ? tc.meterMid : tc.meterLow;
+        p.fillRect(QRectF(lane.left(), lane.top(), lane.width() * f, lane.height()), fill);
+        if (c.holdDb > kFloorDb) {
+            const double hx = lane.left() + lane.width() * fraction(c.holdDb);
+            p.fillRect(QRectF(hx - 1, lane.top(), 2, lane.height()), pal.color(QPalette::Text));
+        }
+        // The clip light: lit while a peak at full scale is held.
+        QColor clip = tc.meterHigh;
+        if (c.holdDb < -0.1)
+            clip.setAlphaF(0.45);
+        p.fillRect(QRectF(x1 + 4, lane.top(), kClipW, lane.height()), clip);
+    }
+    // The scale between the bars.
+    const double sy = 2 + laneH;
+    p.setPen(pal.color(QPalette::PlaceholderText));
+    for (int db = -60; db <= 0; db += 3) {
+        const double x = x0 + (x1 - x0) * fraction(db);
+        p.drawLine(QPointF(x, sy + 1), QPointF(x, sy + 4));
+        const QString t = QString::number(db);
+        const double tw = p.fontMetrics().horizontalAdvance(t);
+        p.drawText(QPointF(std::clamp(x - tw / 2, x0, x1 - tw), sy + kScaleH - 3), t);
+    }
+}
+
 void LevelMeter::paintEvent(QPaintEvent *) {
     QPainter p(this);
+    if (m_scaled) {
+        paintScaled(p);
+        return;
+    }
     const QPalette &pal = palette();
     const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     p.fillRect(r, pal.color(QPalette::Base));

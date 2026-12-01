@@ -51,6 +51,7 @@
 #include "dialogs/ExportDialog.h"
 #include "widgets/RackPanel.h"
 #include "multitrack/MixerPanel.h"
+#include <QTabWidget>
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "multitrack/PianoRoll.h"
@@ -726,7 +727,7 @@ private Q_SLOTS:
     void multitrackModeAndPlacingFiles() {
         key(Qt::Key_2, Qt::AltModifier);
         QVERIFY(s()->isMultitrack());
-        auto *stack = m_win->findChild<QStackedWidget *>();
+        auto *stack = m_win->findChild<QStackedWidget *>("EditorStack");
         QCOMPARE(stack->currentWidget(), static_cast<QWidget *>(m_win->multitrack()));
         QVERIFY(pr()->hasSession());
         QCOMPARE(pr()->tracks().size(), 4);
@@ -848,7 +849,9 @@ private Q_SLOTS:
         multitrackWithClip();
         auto *mixer = m_win->findChild<MixerPanel *>();
         QVERIFY(mixer);
-        QVERIFY(mixer->isVisible()); // shown with the Multitrack the first time
+        QVERIFY(m_win->isCenterTabShown(mixer)); // a tab by the editor, as upstream's
+        m_win->centerTabs()->setCurrentWidget(mixer);
+        QVERIFY(mixer->isVisible());
         const quint64 bus = pr()->addTrack(true);
         QCOMPARE(pr()->tracks().size(), 5);
         QVERIFY(mixer->strip(4));
@@ -1253,7 +1256,8 @@ private Q_SLOTS:
         QVERIFY(clip);
         auto *roll = m_win->findChild<PianoRoll *>();
         QCOMPARE(roll->clip(), clip);
-        QVERIFY(m_win->findChild<QDockWidget *>("PianoRollDock")->isVisible());
+        QVERIFY(m_win->isCenterTabShown(roll));
+        QCOMPARE(m_win->centerTabs()->currentWidget(), roll);
         PianoGrid *g = roll->grid();
         g->resize(700, 400);
         g->showPitch(60);
@@ -1302,6 +1306,8 @@ private Q_SLOTS:
     }
 
     void themesRecolourTheApp() {
+        QCOMPARE(Theme::instance()->current(), QStringLiteral("Analog")); // upstream's look by default
+        QVERIFY(Theme::instance()->apply("System"));
         const QColor systemWindow = QApplication::palette().color(QPalette::Window);
         auto *menu = m_win->findChild<QMenu *>("ThemeMenu");
         QVERIFY(menu);
@@ -1313,7 +1319,8 @@ private Q_SLOTS:
         QCOMPARE(Theme::instance()->current(), QStringLiteral("Studio Lite"));
         QCOMPARE(QSettings().value("theme/name").toString(), QStringLiteral("Studio Lite"));
         QVERIFY(!Theme::instance()->colors().system);
-        QCOMPARE(QApplication::style()->name().toLower(), QStringLiteral("fusion"));
+        QCOMPARE(Theme::instance()->styleName().toLower(), QStringLiteral("fusion"));
+        QVERIFY(!qApp->styleSheet().isEmpty()); // upstream's panel chrome
         QVERIFY(QApplication::palette().color(QPalette::Window) != systemWindow);
         QApplication::processEvents();
         shot("theme-studio-lite");
@@ -1421,7 +1428,7 @@ private Q_SLOTS:
         dlg.findChild<QComboBox *>("PrefStartup")->setCurrentIndex(1);
         QVERIFY(dlg.apply());
         QCOMPARE(Prefs::timeFormat(), Prefs::Samples);
-        QVERIFY(clock->text().startsWith("0 / 24000"));
+        QCOMPARE(clock->text(), QStringLiteral("0"));
         QVERIFY(Prefs::returnOnStop());
         QVERIFY(Prefs::startInMultitrack());
         multitrackWithClip();
@@ -1643,9 +1650,11 @@ private Q_SLOTS:
         QVERIFY(m_win->applyWorkspace("Mastering"));
         QApplication::processEvents();
         QVERIFY(m_win->findChild<QDockWidget *>("LoudnessDock")->isVisible());
-        QVERIFY(!m_win->findChild<QDockWidget *>("MixerDock")->isVisible());
+        QVERIFY(!m_win->isCenterTabShown(m_win->mixer()));
         // A layout of your own comes back.
         m_win->findChild<QDockWidget *>("MarkersDock")->show();
+        m_win->findChild<QDockWidget *>("MarkersDock")->raise();
+        QApplication::processEvents();
         m_win->saveWorkspace("Mine");
         QVERIFY(m_win->applyWorkspace("Focused Edit"));
         QVERIFY(!m_win->findChild<QDockWidget *>("MarkersDock")->isVisible());

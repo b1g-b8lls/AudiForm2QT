@@ -407,12 +407,11 @@ LevelsPanel::LevelsPanel(Session *session, QWidget *parent) : QWidget(parent) {
     setObjectName("LevelsPanel");
     m_meter = new LevelMeter(this);
     m_meter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_meter->setMinimumHeight(24);
-    auto *scale = new QLabel(tr("-60 dB … 0 dBFS · L above, R below"), this);
-    scale->setAlignment(Qt::AlignCenter);
+    m_meter->setMinimumHeight(40);
+    m_meter->setScaled(true);
+    m_meter->setToolTip(tr("Output peak level, -60 to 0 dBFS; the light at the end shows a clip"));
     auto *v = new QVBoxLayout(this);
-    v->setContentsMargins(4, 4, 4, 4);
+    v->setContentsMargins(6, 6, 6, 6);
     v->addWidget(m_meter, 1);
-    v->addWidget(scale);
     connect(session, &Session::levels, m_meter, &LevelMeter::setLevels);
 }

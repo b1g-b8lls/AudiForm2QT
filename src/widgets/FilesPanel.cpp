@@ -9,6 +9,8 @@
 #include <QMouseEvent>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QListWidget>
 #include <QMenu>
 #include <QSignalBlocker>
@@ -23,15 +25,55 @@ FilesPanel::FilesPanel(Session *session, Project *project, QWidget *parent)
     : QWidget(parent), m_session(session), m_project(project), m_sessionsLabel(new QLabel(tr("Sessions"), this)),
       m_sessions(new QListWidget(this)), m_list(new QListWidget(this)) {
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(2);
+    layout->setContentsMargins(4, 4, 4, 4);
+    layout->setSpacing(4);
+    // Upstream's buttons and filter at the top.
+    auto *buttons = new QHBoxLayout;
+    buttons->setSpacing(4);
+    const struct {
+        QString text;
+        void (FilesPanel::*signal)();
+    } entries[] = {{tr("New Session"), &FilesPanel::newSessionRequested},
+                   {tr("New Audio File"), &FilesPanel::newFileRequested},
+                   {tr("Open"), &FilesPanel::openRequested}};
+    for (const auto &e : entries) {
+        auto *b = new QPushButton(e.text, this);
+        connect(b, &QPushButton::clicked, this, e.signal);
+        buttons->addWidget(b);
+    }
+    buttons->addStretch(1);
+    layout->addLayout(buttons);
+    m_filter = new QLineEdit(this);
+    m_filter->setObjectName("FilesFilter");
+    m_filter->setPlaceholderText(tr("Filter by name"));
+    m_filter->setClearButtonEnabled(true);
+    connect(m_filter, &QLineEdit::textChanged, this, &FilesPanel::applyFilter);
+    layout->addWidget(m_filter);
+    auto *head = new QHBoxLayout;
+    head->setContentsMargins(6, 2, 26, 0);
+    auto *nameHead = new QLabel(tr("Name"), this);
+    auto *statusHead = new QLabel(tr("Status"), this);
+    for (QLabel *l : {nameHead, statusHead}) {
+        l->setObjectName("Hint");
+        QFont f = l->font();
+        f.setPointSizeF(f.pointSizeF() * 0.85);
+        l->setFont(f);
+    }
+    head->addWidget(nameHead, 1);
+    head->addWidget(statusHead);
+    layout->addLayout(head);
     m_sessionsLabel->setContentsMargins(6, 4, 0, 0);
     layout->addWidget(m_sessionsLabel);
     layout->addWidget(m_sessions);
-    auto *filesLabel = new QLabel(tr("Files"), this);
-    filesLabel->setContentsMargins(6, 4, 0, 0);
-    layout->addWidget(filesLabel);
+    m_list->setFrameShape(QFrame::NoFrame);
+    m_sessions->setFrameShape(QFrame::NoFrame);
     layout->addWidget(m_list, 1);
+    m_hint = new QLabel(tr("Drop audio files or folders anywhere in the window."), this);
+    m_hint->setObjectName("Hint");
+    m_hint->setWordWrap(true);
+    m_hint->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    m_hint->setContentsMargins(6, 4, 6, 4);
+    layout->insertWidget(layout->indexOf(m_list), m_hint, 1);
     m_sessions->setMaximumHeight(110);
     connect(project, &Project::loaded, this, &FilesPanel::refreshSessions);
     connect(project, &Project::historyChanged, this, &FilesPanel::refreshSessions);
@@ -154,9 +196,21 @@ void FilesPanel::refresh() {
         close->setAutoRaise(true);
         close->setToolTip(tr("Close %1").arg(name));
         connect(close, &QToolButton::clicked, this, [this, i] { Q_EMIT closeRequested(i); });
+        auto *status = new QLabel(dirty ? tr("Edited") : m_session->documentPath(i).isEmpty() ? tr("New") : QString(), row);
+        status->setObjectName("Hint");
         h->addWidget(label, 1);
+        h->addWidget(status);
         h->addWidget(close);
         m_list->setItemWidget(item, row);
     }
     m_list->setCurrentRow(m_session->currentIndex());
+    m_hint->setVisible(n == 0);
+    m_list->setVisible(n > 0);
+    applyFilter();
+}
+
+void FilesPanel::applyFilter() {
+    const QString f = m_filter->text().trimmed();
+    for (int i = 0; i < m_list->count(); ++i)
+        m_list->item(i)->setHidden(!f.isEmpty() && !m_session->documentName(i).contains(f, Qt::CaseInsensitive));
 }

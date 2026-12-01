@@ -16,6 +16,10 @@ public:
 public Q_SLOTS:
     // Linear peaks since the last call.
     void setLevels(float left, float right);
+public:
+    // The panel's big meter: L and R named, a dB scale between the bars and
+    // a clip light at the end of each.
+    void setScaled(bool on) { m_scaled = on; update(); }
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -29,4 +33,6 @@ private:
     void feed(Channel &c, float linear);
 
     Channel m_ch[2];
+    bool m_scaled = false;
+    void paintScaled(QPainter &p);
 };

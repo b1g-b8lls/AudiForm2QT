@@ -7,6 +7,7 @@
 
 class Project;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class Session;
 
@@ -25,6 +26,10 @@ public:
 Q_SIGNALS:
     void closeRequested(int index);
     void sessionCloseRequested(int index);
+    // The buttons at the top.
+    void newSessionRequested();
+    void newFileRequested();
+    void openRequested();
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -32,12 +37,15 @@ protected:
 private:
     void refresh();
     void refreshSessions();
+    void applyFilter();
 
     Session *m_session;
     Project *m_project;
     QLabel *m_sessionsLabel;
     QListWidget *m_sessions;
     QListWidget *m_list;
+    QLineEdit *m_filter;
+    QLabel *m_hint;
     int m_dragRow = -1;
     QPoint m_dragFrom;
 };

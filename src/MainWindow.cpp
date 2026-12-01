@@ -46,6 +46,11 @@
 #include <QStatusBar>
 #include <QToolBar>
 #include <QToolButton>
+#include <QFrame>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QVBoxLayout>
+#include <tuple>
 #include <functional>
 
 #include "Project.h"
@@ -79,6 +84,7 @@
 #include "widgets/HistoryPanel.h"
 #include "widgets/LevelMeter.h"
 #include "widgets/MarkersPanel.h"
+#include "widgets/Chrome.h"
 
 namespace {
 const char *kOpenFilter =
@@ -103,6 +109,8 @@ const QPair<const char *, int> kSpecEdits[] = {
 };
 
 constexpr quint64 kHarmOff = 1u << 1;
+constexpr int kLayoutVersion = 2;   // window/state from an older arrangement is not restored
+constexpr double kNudgeSecs = 5.0;  // Rewind and Fast Forward
 constexpr quint64 kHarmAll = ~quint64(1);
 
 quint64 oddHarmonics() {
@@ -143,14 +151,31 @@ MainWindow::MainWindow(QWidget *parent)
       m_multi(new MultitrackEditor(m_project, m_stack)) {
     Theme::instance()->applySaved();
     PreferencesDialog::applySaved(m_session);
+    m_stack->setObjectName("EditorStack");
     m_stack->addWidget(m_editor);
     m_stack->addWidget(m_multi);
-    setCentralWidget(m_stack);
+    // The middle, as upstream's: the editor (with the transport under it),
+    // the Mixer and the Piano Roll, as tabs.
+    m_center = new QTabWidget(this);
+    m_center->setObjectName("CenterTabs");
+    m_center->tabBar()->setFont(Chrome::tabFont(m_center->tabBar()->font()));
+    m_center->tabBar()->setDrawBase(false);
+    m_editorPage = new QWidget(m_center);
+    {
+        auto *v = new QVBoxLayout(m_editorPage);
+        v->setContentsMargins(0, 0, 0, 0);
+        v->setSpacing(0);
+        m_stack->setParent(m_editorPage);
+        v->addWidget(m_stack, 1);
+    }
+    m_center->addTab(m_editorPage, tr("Editor"));
+    setCentralWidget(m_center);
     setAcceptDrops(true);
     setDockNestingEnabled(true);
 
     m_toolBar = addToolBar(tr("Main"));
     m_toolBar->setObjectName("MainToolBar");
+    m_toolBar->hide(); // upstream has none: the transport sits under the editor
     buildFileMenu();
     buildEditMenu();
     buildViewMenu();
@@ -161,6 +186,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildDocks();
     buildWorkspaceMenu();
     buildStatusBar();
+    buildTransportBar();
 
     QMenu *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&About AudiForm2QT"), this, &MainWindow::showAbout);
@@ -169,14 +195,12 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_session, &Session::playingChanged, this, [this](bool playing) {
         m_playAction->setChecked(playing);
         m_playAction->setText(playing ? tr("&Stop") : tr("&Play"));
-        m_playAction->setIcon(QIcon::fromTheme(playing ? QIcon::ThemeIcon::MediaPlaybackStop
-                                                       : QIcon::ThemeIcon::MediaPlaybackStart));
         updateTime();
     });
     connect(m_session, &Session::positionChanged, this, &MainWindow::updateTime);
     connect(m_session, &Session::recordingProgress, this, [this](double secs, float level) {
         m_timeLabel->setText(tr("\u25CF REC %1").arg(formatTime(secs)));
-        m_meter->setLevels(level, level);
+        Q_EMIT m_session->levels(level, level);
     });
     connect(m_session, &Session::recordingChanged, this, [this](bool on) {
         if (!on)
@@ -206,7 +230,6 @@ MainWindow::MainWindow(QWidget *parent)
         m_progress->setValue(static_cast<int>(std::max(0.0f, p) * 100));
         updateActions();
     });
-    connect(m_session, &Session::levels, m_meter, &LevelMeter::setLevels);
     connect(m_session, &Session::deviceChanged, this, &MainWindow::updateDevice);
     connect(m_session, &Session::message, this,
             [this](const QString &text) { statusBar()->showMessage(text, 8000); });
@@ -253,10 +276,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_multi->lanes(), &MultitrackView::openClip, this, [this](quint64 clip) {
         if (m_session->editor().mt_is_midi_clip(clip)) {
             m_pianoRoll->setClip(clip);
-            if (auto *dock = findChild<QDockWidget *>("PianoRollDock")) {
-                dock->show();
-                dock->raise();
-            }
+            showCenterTab(m_pianoRoll, true, true);
             m_pianoRoll->grid()->setFocus();
             return;
         }
@@ -281,7 +301,14 @@ MainWindow::MainWindow(QWidget *parent)
     QSettings settings;
     if (!restoreGeometry(settings.value("window/geometry").toByteArray()))
         resize(1280, 760);
-    restoreState(settings.value("window/state").toByteArray());
+    // Window layouts from before the panels took upstream's places are
+    // left behind for its Music workspace.
+    const bool oldLayout = settings.value("window/layout").toInt() != kLayoutVersion;
+    if (oldLayout && settings.contains("window/state") && Theme::instance()->current() == QLatin1String("System"))
+        Theme::instance()->apply(QStringLiteral("Analog")); // once, with upstream's arrangement: its look too
+    if (oldLayout || !restoreState(settings.value("window/state").toByteArray(), kLayoutVersion))
+        applyWorkspace(settings.value("workspace/current", QStringLiteral("Music")).toString());
+    settings.setValue("window/layout", kLayoutVersion);
     applyShortcuts(); // the user's own keys over the defaults
 
     // Only the editor in front's tools and keys (T is a tool in both).
@@ -397,18 +424,24 @@ void MainWindow::buildViewMenu() {
     Session *s = m_session;
     QAction *zin = menuAction(m, tr("Zoom &In"), {}, e, [e, mt, s] { s->isMultitrack() ? mt->zoomIn() : e->zoomIn(); });
     zin->setShortcuts({QKeySequence(Qt::Key_Equal), QKeySequence(Qt::Key_Plus)});
-    zin->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ZoomIn));
+    zin->setIcon(Chrome::icon(Chrome::Glyph::Plus));
+    m_zoomInAction = zin;
     QAction *zout = menuAction(m, tr("Zoom &Out"), QKeySequence(Qt::Key_Minus), e,
                                [e, mt, s] { s->isMultitrack() ? mt->zoomOut() : e->zoomOut(); });
-    zout->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ZoomOut));
+    zout->setIcon(Chrome::icon(Chrome::Glyph::Minus));
+    m_zoomOutAction = zout;
     m_zoomSelAction = menuAction(m, tr("Zoom to &Selection"), QKeySequence(Qt::Key_Backslash), e,
                                  [e, mt, s] { s->isMultitrack() ? mt->zoomToSelection() : e->zoomToSelection(); });
     QAction *zfull = menuAction(m, tr("Zoom Out &Full"), QKeySequence(Qt::Key_Bar), e,
                                 [e, mt, s] { s->isMultitrack() ? mt->zoomFull() : e->zoomFull(); });
-    zfull->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ZoomFitBest));
+    zfull->setIcon(Chrome::icon(Chrome::Glyph::ZoomFull));
+    m_zoomFullAction = zfull;
+    m_zoomSelAction->setIcon(Chrome::icon(Chrome::Glyph::ZoomSel));
     m->addSeparator();
-    m_waveOnly << menuAction(m, tr("Amplitude Zoom In"), QKeySequence(Qt::ALT | Qt::Key_Equal), e, [e] { e->ampIn(); });
-    m_waveOnly << menuAction(m, tr("Amplitude Zoom Out"), QKeySequence(Qt::ALT | Qt::Key_Minus), e, [e] { e->ampOut(); });
+    m_waveOnly << (m_ampInAction = menuAction(m, tr("Amplitude Zoom In"), QKeySequence(Qt::ALT | Qt::Key_Equal), e,
+                                              [e] { e->ampIn(); }));
+    m_waveOnly << (m_ampOutAction = menuAction(m, tr("Amplitude Zoom Out"), QKeySequence(Qt::ALT | Qt::Key_Minus), e,
+                                               [e] { e->ampOut(); }));
     m_waveOnly << menuAction(m, tr("Reset Amplitude Zoom"), {}, e, [e] { e->ampReset(); });
     m->addSeparator();
     m_spectralViewAction = m->addAction(tr("S&pectral Display"));
@@ -496,8 +529,10 @@ void MainWindow::runEffect(const QString &id) {
             statusBar()->showMessage(tr("This effect applies to files: use it in the Waveform editor."), 6000);
             return;
         }
-        if (auto *dock = findChild<QDockWidget *>("RackDock"))
+        if (auto *dock = findChild<QDockWidget *>("RackDock")) {
             dock->show();
+            dock->raise();
+        }
         m_rack->setTarget(0);
         m_rack->addEffect(id, true);
         return;
@@ -599,7 +634,7 @@ void MainWindow::buildEffectsMenu() {
 void MainWindow::buildTransportMenu() {
     QMenu *m = menuBar()->addMenu(tr("&Transport"));
     Session *s = m_session;
-    m_playAction = m->addAction(QIcon::fromTheme(QIcon::ThemeIcon::MediaPlaybackStart), tr("&Play"));
+    m_playAction = m->addAction(Chrome::icon(Chrome::Glyph::Play), tr("&Play"));
     m_playAction->setCheckable(true);
     m_playAction->setShortcut(Qt::Key_Space);
     m_playAction->setShortcutContext(Qt::ApplicationShortcut);
@@ -608,7 +643,26 @@ void MainWindow::buildTransportMenu() {
         m_playAction->setChecked(m_session->isPlaying());
         m_session->togglePlay();
     });
-    m_recordAction = m->addAction(QIcon::fromTheme(QIcon::ThemeIcon::MediaRecord), tr("&Record"));
+    m_stopAction = m->addAction(Chrome::icon(Chrome::Glyph::Stop), tr("S&top"), this, [this] {
+        if (m_session->isPlaying() || m_session->isRecording())
+            m_session->stop();
+    });
+    m_stopAction->setObjectName("Stop");
+    m_pauseAction = m->addAction(Chrome::icon(Chrome::Glyph::Pause), tr("P&ause"), this, [this] {
+        // Stops where playback reached (whatever Stop is set to), or goes on.
+        if (!m_session->isPlaying()) {
+            m_session->play();
+            return;
+        }
+        const double reached = m_session->position();
+        m_session->stop();
+        if (m_session->isMultitrack())
+            m_project->setCursor(reached);
+        else
+            m_session->setCursor(std::clamp(reached, 0.0, m_session->duration()));
+    });
+    m_pauseAction->setObjectName("Pause");
+    m_recordAction = m->addAction(Chrome::icon(Chrome::Glyph::Record), tr("&Record"));
     m_recordAction->setObjectName("Record");
     m_recordAction->setCheckable(true);
     m_recordAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Space));
@@ -620,6 +674,7 @@ void MainWindow::buildTransportMenu() {
     });
     connect(m_session, &Session::recordingChanged, m_recordAction, &QAction::setChecked);
     QMenu *source = m->addMenu(tr("Record &Source"));
+    m_recSourceMenu = source;
     connect(source, &QMenu::aboutToShow, this, [this, source] {
         // Listed when shown (devices and applications come and go).
         source->clear();
@@ -651,7 +706,7 @@ void MainWindow::buildTransportMenu() {
         if (!saved.isEmpty())
             m_session->editor().rec_set_default(rust::Str(saved.constData(), static_cast<size_t>(saved.size())));
     }
-    m_loopAction = m->addAction(QIcon::fromTheme(QIcon::ThemeIcon::MediaPlaylistRepeat), tr("&Loop Playback"));
+    m_loopAction = m->addAction(Chrome::icon(Chrome::Glyph::Loop), tr("&Loop Playback"));
     m_loopAction->setCheckable(true);
     m_loopAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
     connect(m_loopAction, &QAction::toggled, s, &Session::setLooping);
@@ -659,11 +714,25 @@ void MainWindow::buildTransportMenu() {
     Project *pr = m_project;
     QAction *toStart = menuAction(m, tr("Go to &Start"), QKeySequence(Qt::Key_Home), s,
                                   [s, pr] { s->isMultitrack() ? pr->setCursor(0.0) : s->setCursor(0.0); });
-    toStart->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::MediaSkipBackward));
+    toStart->setIcon(Chrome::icon(Chrome::Glyph::ToStart));
+    m_toStartAction = toStart;
+    // Rewind and Fast Forward: the cursor a few seconds back or on.
+    auto nudge = [s, pr](double dt) {
+        if (s->isMultitrack()) {
+            pr->setCursor(std::clamp(pr->cursor() + dt, 0.0, std::max(0.0, pr->duration())));
+        } else if (s->isLoaded()) {
+            s->setCursor(std::clamp(s->cursor() + dt, 0.0, s->duration()));
+        }
+    };
+    m_rewindAction = menuAction(m, tr("Re&wind"), {}, s, [nudge] { nudge(-kNudgeSecs); });
+    m_rewindAction->setIcon(Chrome::icon(Chrome::Glyph::Rewind));
+    m_forwardAction = menuAction(m, tr("&Fast Forward"), {}, s, [nudge] { nudge(kNudgeSecs); });
+    m_forwardAction->setIcon(Chrome::icon(Chrome::Glyph::Forward));
     QAction *toEnd = menuAction(m, tr("Go to &End"), QKeySequence(Qt::Key_End), s, [s, pr] {
         s->isMultitrack() ? pr->setCursor(pr->duration()) : s->setCursor(s->duration());
     });
-    toEnd->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::MediaSkipForward));
+    toEnd->setIcon(Chrome::icon(Chrome::Glyph::ToEnd));
+    m_toEndAction = toEnd;
 
     m_toolBar->addAction(toStart);
     m_toolBar->addAction(m_playAction);
@@ -837,6 +906,9 @@ bool MainWindow::closeSession(int index) {
 
 void MainWindow::modeChanged(bool multitrack) {
     m_stack->setCurrentWidget(multitrack ? static_cast<QWidget *>(m_multi) : m_editor);
+    m_center->setCurrentWidget(m_editorPage);
+    for (QWidget *w : std::as_const(m_waveOnlyWidgets))
+        w->setVisible(!multitrack);
     if (QAction *a = m_modes->actions().value(multitrack ? 1 : 0))
         a->setChecked(true);
     // Only the actions of the editor in front take keys (T is a tool in both).
@@ -851,8 +923,7 @@ void MainWindow::modeChanged(bool multitrack) {
         QSettings settings;
         if (!settings.value("multitrack/mixerShown").toBool()) {
             settings.setValue("multitrack/mixerShown", true);
-            if (auto *mixer = findChild<QDockWidget *>("MixerDock"))
-                mixer->show();
+            showCenterTab(m_mixer, true);
         }
         m_multi->lanes()->setFocus();
     }
@@ -937,6 +1008,9 @@ void MainWindow::buildToolsBar() {
     addToolBarBreak();
     m_toolsBar = addToolBar(tr("Tools"));
     m_toolsBar->setObjectName("ToolsToolBar");
+    m_toolsBar->setMovable(false);
+    m_toolsBar->setIconSize(QSize(18, 18));
+    m_toolsBar->setToolButtonStyle(Qt::ToolButtonIconOnly); // text where there is no icon
     m_viewMenu->addAction(m_toolsBar->toggleViewAction());
 
     // Waveform editor | Multitrack.
@@ -954,6 +1028,11 @@ void MainWindow::buildToolsBar() {
         m_modes->addAction(a);
     }
     wave->setChecked(true);
+    for (QAction *a : {wave, multi})
+        if (QWidget *b = m_toolsBar->widgetForAction(a)) {
+            b->setObjectName("ModeButton");
+            b->setFont(Chrome::tabFont(b->font()));
+        }
     connect(wave, &QAction::triggered, m_session, [this] { m_session->setMultitrack(false); });
     connect(multi, &QAction::triggered, m_session, [this] { m_session->setMultitrack(true); });
     m_toolsBar->addSeparator();
@@ -964,13 +1043,14 @@ void MainWindow::buildToolsBar() {
         MultitrackView::Tool tool;
         const char *text, *tip;
         Qt::Key key;
+        Chrome::Glyph glyph;
     } mtEntries[] = {
-        {MultitrackView::Move, "Move", "Move (V): drag clips, their ends, fades and gain", Qt::Key_V},
-        {MultitrackView::Razor, "Razor", "Razor (R): click a clip to split it", Qt::Key_R},
-        {MultitrackView::TimeSelect, "Time", "Time Selection (T)", Qt::Key_T},
+        {MultitrackView::Move, "Move", "Move (V): drag clips, their ends, fades and gain", Qt::Key_V, Chrome::Glyph::Move},
+        {MultitrackView::Razor, "Razor", "Razor (R): click a clip to split it", Qt::Key_R, Chrome::Glyph::Razor},
+        {MultitrackView::TimeSelect, "Time", "Time Selection (T)", Qt::Key_T, Chrome::Glyph::IBeam},
     };
     for (const auto &e : mtEntries) {
-        QAction *a = m_toolsBar->addAction(tr(e.text));
+        QAction *a = m_toolsBar->addAction(Chrome::icon(e.glyph), tr(e.text));
         a->setObjectName(QStringLiteral("MtTool%1").arg(int(e.tool)));
         a->setToolTip(tr(e.tip));
         a->setShortcut(QKeySequence(e.key));
@@ -993,16 +1073,20 @@ void MainWindow::buildToolsBar() {
         const char *text;
         const char *tip;
         QKeySequence key;
+        Chrome::Glyph glyph;
     } entries[] = {
-        {SpectralTools::TimeSelect, "Time", "Time Selection (T)", QKeySequence(Qt::Key_T)},
-        {SpectralTools::BoxSelect, "Box", "Box Select: drag a rectangle in the spectrum (Shift adds)", {}},
-        {SpectralTools::LassoSelect, "Lasso", "Lasso Select: draw around a sound in the spectrum (Shift adds)", {}},
-        {SpectralTools::BrushSelect, "Brush", "Brush Select: paint over a sound in the spectrum (Shift adds)", {}},
+        {SpectralTools::TimeSelect, "Time", "Time Selection (T)", QKeySequence(Qt::Key_T), Chrome::Glyph::IBeam},
+        {SpectralTools::BoxSelect, "Box", "Box Select: drag a rectangle in the spectrum (Shift adds)", {},
+         Chrome::Glyph::Box},
+        {SpectralTools::LassoSelect, "Lasso", "Lasso Select: draw around a sound in the spectrum (Shift adds)", {},
+         Chrome::Glyph::Lasso},
+        {SpectralTools::BrushSelect, "Brush", "Brush Select: paint over a sound in the spectrum (Shift adds)", {},
+         Chrome::Glyph::Brush},
         {SpectralTools::SpotRepair, "Spot Repair", "Spot Repair: paint over a sound; it is repaired when you let go",
-         {}},
+         {}, Chrome::Glyph::Spot},
     };
     for (const auto &e : entries) {
-        QAction *a = m_toolsBar->addAction(tr(e.text));
+        QAction *a = m_toolsBar->addAction(Chrome::icon(e.glyph), tr(e.text));
         a->setObjectName(QStringLiteral("Tool%1").arg(int(e.tool)));
         a->setToolTip(tr(e.tip));
         a->setCheckable(true);
@@ -1023,7 +1107,14 @@ void MainWindow::buildToolsBar() {
 
     // Harmonic selection: copies of each shape at whole multiples of its
     // frequency, whichever are ticked.
+    m_toolsBar->addSeparator();
     m_harmonics = new QToolButton(m_toolsBar);
+    m_harmonics->setObjectName("Flat");
+    {
+        QFont f = m_harmonics->font();
+        f.setPointSizeF(f.pointSizeF() * 0.8);
+        m_harmonics->setFont(f);
+    }
     m_harmonics->setPopupMode(QToolButton::InstantPopup);
     m_harmonics->setToolTip(tr("Harmonic selection: copies of each shape you draw with Box, Lasso or Brush Select, "
                                "the same size, moved to 2, 3, 4... times its frequency, to take a sound's overtones "
@@ -1085,24 +1176,48 @@ void MainWindow::buildDocks() {
         m_viewMenu->addAction(dock->toggleViewAction());
         return dock;
     };
+    setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
     m_viewMenu->addSeparator();
+
+    // The Mixer and the Piano Roll: tabs beside the editor.
+    m_mixer = new MixerPanel(m_project);
+    m_pianoRoll = new PianoRoll(m_project);
+    m_mixerTabAction = m_viewMenu->addAction(tr("Mixer"));
+    m_pianoTabAction = m_viewMenu->addAction(tr("Piano Roll"));
+    for (auto [a, page, obj] : {std::tuple{m_mixerTabAction, static_cast<QWidget *>(m_mixer), "ShowMixer"},
+                                std::tuple{m_pianoTabAction, static_cast<QWidget *>(m_pianoRoll), "ShowPianoRoll"}}) {
+        a->setObjectName(QString::fromLatin1(obj));
+        a->setCheckable(true);
+        page->setParent(m_center);
+        page->hide();
+        connect(a, &QAction::triggered, this, [this, page](bool on) { showCenterTab(page, on, on); });
+    }
+    // The tab font once the style sheet has had its say.
+    QTimer::singleShot(0, m_center, [this] { m_center->tabBar()->setFont(Chrome::tabFont(font())); });
+    showCenterTab(m_mixer, true);
+    showCenterTab(m_pianoRoll, true);
+
     auto *files = new FilesPanel(m_session, m_project);
     connect(files, &FilesPanel::closeRequested, this, [this](int i) { closeDocument(i); });
     connect(files, &FilesPanel::sessionCloseRequested, this, [this](int i) { closeSession(i); });
+    connect(files, &FilesPanel::newSessionRequested, this, [this] {
+        m_project->newSession();
+        m_session->setMultitrack(true);
+    });
+    connect(files, &FilesPanel::newFileRequested, this, [this] { newFile(); });
+    connect(files, &FilesPanel::openRequested, this, [this] { chooseFile(); });
     addDock(tr("Files"), "FilesDock", files, Qt::LeftDockWidgetArea);
-    QDockWidget *info = addDock(tr("File Info"), "FileInfoDock", new FileInfoPanel(m_session), Qt::RightDockWidgetArea);
-    QDockWidget *markers = addDock(tr("Markers"), "MarkersDock", new MarkersPanel(m_session), Qt::RightDockWidgetArea);
-    QDockWidget *history = addDock(tr("History"), "HistoryDock", new HistoryPanel(m_session), Qt::RightDockWidgetArea);
+    addDock(tr("Markers"), "MarkersDock", new MarkersPanel(m_session), Qt::LeftDockWidgetArea);
     m_rack = new RackPanel(m_session, m_project);
-    QDockWidget *rack = addDock(tr("Effects Rack"), "RackDock", m_rack, Qt::RightDockWidgetArea);
-    rack->hide();
-    QDockWidget *mixer = addDock(tr("Mixer"), "MixerDock", new MixerPanel(m_project), Qt::BottomDockWidgetArea);
-    mixer->hide(); // shown with the Multitrack the first time
-    m_pianoRoll = new PianoRoll(m_project);
-    QDockWidget *piano = addDock(tr("Piano Roll"), "PianoRollDock", m_pianoRoll, Qt::BottomDockWidgetArea);
-    piano->hide(); // shown when a MIDI clip opens
-    tabifyDockWidget(mixer, piano);
-    // The analysis panels: shown from the View menu, tabbed together.
+    addDock(tr("Effects"), "RackDock", m_rack, Qt::LeftDockWidgetArea);
+    addDock(tr("Properties"), "FileInfoDock", new FileInfoPanel(m_session), Qt::LeftDockWidgetArea);
+    auto *history = new HistoryPanel(m_session);
+    history->setActions(m_undoAction, m_redoAction);
+    addDock(tr("History"), "HistoryDock", history, Qt::LeftDockWidgetArea);
+    // The analysis panels.
     m_viewMenu->addSeparator();
     auto *range = new RangePanel(m_session, m_project);
     range->viewRange = [this] {
@@ -1113,46 +1228,86 @@ void MainWindow::buildDocks() {
         TimeView *v = m_session->isMultitrack() ? m_multi->timeView() : m_editor->timeView();
         v->setRange(a, b - a);
     };
-    QDockWidget *analysis[] = {
-        addDock(tr("Levels"), "LevelsDock", new LevelsPanel(m_session), Qt::BottomDockWidgetArea),
-        addDock(tr("Loudness"), "LoudnessDock", new LoudnessPanel(m_session), Qt::BottomDockWidgetArea),
-        addDock(tr("Level Statistics"), "StatisticsDock", new StatisticsPanel(m_session), Qt::BottomDockWidgetArea),
-        addDock(tr("Phase Wheel"), "PhaseDock", new PhaseWheelPanel(m_session), Qt::BottomDockWidgetArea),
-        addDock(tr("Spectrum"), "SpectrumDock", new SpectrumPanel(m_session), Qt::BottomDockWidgetArea),
-        addDock(tr("Range"), "RangeDock", range, Qt::BottomDockWidgetArea),
-    };
-    for (QDockWidget *d : analysis) {
-        d->hide();
-        if (d != analysis[0])
-            tabifyDockWidget(analysis[0], d);
-    }
-    QDockWidget *space = addDock(tr("3D Space"), "SpaceDock", new SpacePanel(m_project), Qt::RightDockWidgetArea);
-    space->hide();
-    QDockWidget *diag = addDock(tr("Diagnostics"), "DiagnosticsDock", new DiagnosticsPanel(m_session), Qt::RightDockWidgetArea);
-    diag->hide();
-    QDockWidget *stems = addDock(tr("AI Stems"), "StemsDock", new StemsPanel(m_session), Qt::RightDockWidgetArea);
-    stems->hide();
-    tabifyDockWidget(rack, stems);
+    addDock(tr("Phase"), "PhaseDock", new PhaseWheelPanel(m_session), Qt::RightDockWidgetArea);
+    addDock(tr("Loudness"), "LoudnessDock", new LoudnessPanel(m_session), Qt::RightDockWidgetArea);
+    addDock(tr("Spectrum"), "SpectrumDock", new SpectrumPanel(m_session), Qt::RightDockWidgetArea);
+    addDock(tr("Statistics"), "StatisticsDock", new StatisticsPanel(m_session), Qt::RightDockWidgetArea);
+    addDock(tr("Levels"), "LevelsDock", new LevelsPanel(m_session), Qt::BottomDockWidgetArea);
+    addDock(tr("Range"), "RangeDock", range, Qt::BottomDockWidgetArea);
+    addDock(tr("3D Space"), "SpaceDock", new SpacePanel(m_project), Qt::RightDockWidgetArea);
+    addDock(tr("AI Stems"), "StemsDock", new StemsPanel(m_session), Qt::RightDockWidgetArea);
+    addDock(tr("Diagnostics"), "DiagnosticsDock", new DiagnosticsPanel(m_session), Qt::RightDockWidgetArea)->hide();
     connect(m_session, &Session::separationReady, this, [this] {
         const bool yes = QMessageBox::question(this, tr("Separated Tracks"),
                                                tr("Add the stems as new tracks under the clip's track?")) == QMessageBox::Yes;
         if (m_session->editor().sep_add_tracks(yes))
             m_project->notifyEdited();
     });
-    splitDockWidget(info, markers, Qt::Vertical);
-    splitDockWidget(markers, history, Qt::Vertical);
+    Chrome::installDockChrome(this);
 }
+
+void MainWindow::showCenterTab(QWidget *page, bool show, bool raise) {
+    const int at = m_center->indexOf(page);
+    if (show && at < 0) {
+        const QString title = page == m_mixer ? tr("Mixer") : tr("Piano Roll");
+        const int i = m_center->addTab(page, title);
+        // Mixer and Piano Roll tabs close; the editor's doesn't.
+        QToolButton *close = Chrome::closeButton(m_center->tabBar());
+        close->setToolTip(tr("Close %1").arg(title));
+        connect(close, &QToolButton::clicked, this, [this, page] { showCenterTab(page, false); });
+        m_center->tabBar()->setTabButton(i, QTabBar::RightSide, close);
+    } else if (!show && at > 0) {
+        m_center->removeTab(at);
+        page->hide();
+    }
+    if (show && raise)
+        m_center->setCurrentWidget(page);
+    m_mixerTabAction->setChecked(m_center->indexOf(m_mixer) >= 0);
+    m_pianoTabAction->setChecked(m_center->indexOf(m_pianoRoll) >= 0);
+}
+
+bool MainWindow::isCenterTabShown(QWidget *page) const { return m_center->indexOf(page) >= 0; }
 
 void MainWindow::buildStatusBar() {
     const QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     m_selectionLabel = new QLabel(this);
     m_selectionLabel->setFont(mono);
-    m_timeLabel = new QLabel(this);
-    m_timeLabel->setFont(mono);
-    m_timeLabel->setToolTip(tr("Position / length. Right-click for the time format."));
+    m_deviceLabel = new QLabel(this);
+    m_progress = new QProgressBar(this);
+    m_progress->setRange(0, 100);
+    m_progress->setMaximumWidth(140);
+    m_progress->setFormat(tr("Spectral edit %p%"));
+    m_progress->hide();
+    statusBar()->addPermanentWidget(m_progress);
+    statusBar()->addPermanentWidget(m_selectionLabel);
+    statusBar()->addPermanentWidget(m_deviceLabel);
+    // "Ready" when there is nothing else to say.
+    connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString &text) {
+        if (text.isEmpty())
+            statusBar()->showMessage(tr("Ready"));
+    });
+    statusBar()->showMessage(tr("Ready"));
+    updateDevice();
+}
+
+void MainWindow::buildTransportBar() {
+    // Under the editor, as upstream's: the clock and its format, bars and
+    // beats, tempo and metre; the transport; the zoom buttons.
+    auto *bar = new QFrame(m_editorPage);
+    bar->setObjectName("TransportBar");
+    auto *h = new QHBoxLayout(bar);
+    h->setContentsMargins(6, 5, 6, 5);
+    h->setSpacing(4);
+    const QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+
+    m_timeLabel = new QLabel(bar);
     m_timeLabel->setObjectName("Clock");
+    QFont big = mono;
+    big.setPointSizeF(std::max(11.0, mono.pointSizeF() * 1.25));
+    m_timeLabel->setFont(big);
+    m_timeLabel->setMinimumWidth(110);
     m_timeLabel->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(m_timeLabel, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+    auto formatMenu = [this](QWidget *from, const QPoint &pos) {
         QMenu menu(this);
         auto *group = new QActionGroup(&menu);
         for (int f = Prefs::MinSec; f <= Prefs::Timecode; ++f) {
@@ -1162,25 +1317,96 @@ void MainWindow::buildStatusBar() {
             a->setChecked(f == Prefs::timeFormat());
             group->addAction(a);
         }
-        menu.exec(m_timeLabel->mapToGlobal(pos));
-    });
+        menu.exec(from->mapToGlobal(pos));
+    };
+    connect(m_timeLabel, &QWidget::customContextMenuRequested, this,
+            [this, formatMenu](const QPoint &pos) { formatMenu(m_timeLabel, pos); });
     connect(Prefs::instance(), &Prefs::changed, this, [this] {
         updateTime();
         updateSelectionLabel();
     });
-    m_deviceLabel = new QLabel(this);
-    m_progress = new QProgressBar(this);
-    m_progress->setRange(0, 100);
-    m_progress->setMaximumWidth(140);
-    m_progress->setFormat(tr("Spectral edit %p%"));
-    m_progress->hide();
-    m_meter = new LevelMeter(this);
-    statusBar()->addPermanentWidget(m_progress);
-    statusBar()->addPermanentWidget(m_selectionLabel);
-    statusBar()->addPermanentWidget(m_deviceLabel);
-    statusBar()->addPermanentWidget(m_meter);
-    statusBar()->addPermanentWidget(m_timeLabel);
-    updateDevice();
+    h->addWidget(m_timeLabel);
+
+    m_formatButton = new QToolButton(bar);
+    m_formatButton->setObjectName("TimeFormat");
+    m_formatButton->setToolTip(tr("The clock's time format"));
+    {
+        QFont f = m_formatButton->font();
+        f.setPointSizeF(f.pointSizeF() * 0.8);
+        m_formatButton->setFont(f);
+    }
+    connect(m_formatButton, &QToolButton::clicked, this,
+            [this, formatMenu] { formatMenu(m_formatButton, QPoint(0, m_formatButton->height())); });
+    h->addWidget(m_formatButton);
+    h->addSpacing(6);
+    m_barsLabel = new QLabel(bar);
+    m_barsLabel->setObjectName("Dim");
+    m_barsLabel->setFont(mono);
+    m_barsLabel->setToolTip(tr("Bars, beats and ticks"));
+    h->addWidget(m_barsLabel);
+    m_bpmLabel = new QLabel(bar);
+    m_bpmLabel->setObjectName("Readout");
+    m_bpmLabel->setToolTip(tr("The session's tempo (Multitrack > Tempo and Time Signature)"));
+    h->addWidget(m_bpmLabel);
+    m_meterLabel = new QLabel(bar);
+    m_meterLabel->setObjectName("Dim");
+    m_meterLabel->setToolTip(tr("Time signature"));
+    h->addWidget(m_meterLabel);
+    h->addStretch(1);
+
+    auto button = [bar, h](QAction *a) {
+        auto *b = new QToolButton(bar);
+        b->setDefaultAction(a);
+        b->setIconSize(QSize(14, 14));
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        h->addWidget(b);
+        return b;
+    };
+    for (QAction *a : {m_stopAction, m_playAction, m_pauseAction, m_toStartAction, m_rewindAction, m_forwardAction,
+                       m_toEndAction, m_recordAction})
+        button(a);
+    auto *source = new QToolButton(bar);
+    source->setObjectName("RecordSourceButton");
+    source->setIcon(Chrome::icon(Chrome::Glyph::Down));
+    source->setIconSize(QSize(12, 12));
+    source->setToolTip(tr("Record source"));
+    source->setMenu(m_recSourceMenu);
+    source->setPopupMode(QToolButton::InstantPopup);
+    source->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
+    h->addWidget(source);
+    button(m_loopAction);
+    h->addStretch(1);
+
+    auto textButton = [bar, h](const QString &text, QAction *a) {
+        auto *b = new QToolButton(bar);
+        b->setText(text);
+        b->setToolTip(a->text().remove('&'));
+        connect(b, &QToolButton::clicked, a, &QAction::trigger);
+        h->addWidget(b);
+        return b;
+    };
+    m_waveOnlyWidgets << textButton(QStringLiteral("A+"), m_ampInAction)
+                      << textButton(QStringLiteral("A−"), m_ampOutAction);
+    for (QAction *a : {m_zoomInAction, m_zoomOutAction, m_zoomSelAction, m_zoomFullAction})
+        button(a);
+
+    static_cast<QVBoxLayout *>(m_editorPage->layout())->addWidget(bar);
+    updateTime();
+}
+
+QString MainWindow::formatShort(int format) {
+    switch (format) {
+    case Prefs::Seconds:
+        return tr("SEC");
+    case Prefs::BarsBeats:
+        return tr("BARS");
+    case Prefs::Samples:
+        return tr("SMPL");
+    case Prefs::Timecode:
+        return tr("TC");
+    default:
+        return tr("M:S");
+    }
 }
 
 NoiseDialog *MainWindow::noiseDialog() {
@@ -1412,6 +1638,11 @@ void MainWindow::escape() {
 // --- State shown -------------------------------------------------------------
 
 void MainWindow::updateTitle() {
+    // The editor's tab names what it shows, as upstream's ("Editor: No File").
+    if (m_center)
+        m_center->setTabText(0, m_session->isMultitrack()
+                                    ? tr("Multitrack: %1").arg(m_project->name())
+                                    : m_session->isLoaded() ? tr("Editor: %1").arg(m_session->name()) : tr("Editor: No File"));
     if (m_session->isMultitrack()) {
         setWindowTitle(tr("%1%2 — Multitrack — AudiForm2QT")
                            .arg(m_project->isDirty() ? QStringLiteral("• ") : QString(), m_project->name()));
@@ -1426,10 +1657,21 @@ void MainWindow::updateTitle() {
 }
 
 void MainWindow::updateTime() {
+    if (!m_timeLabel)
+        return;
     const bool mt = m_session->isMultitrack();
     const double t = m_session->isPlaying() ? m_session->position() : mt ? m_project->cursor() : m_session->cursor();
     const double len = mt ? m_project->duration() : m_session->duration();
-    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(Prefs::clock(m_session, t), Prefs::clock(m_session, len)));
+    m_timeLabel->setText(Prefs::clock(m_session, t));
+    m_timeLabel->setToolTip(tr("Position (length %1). Right-click for the time format.").arg(Prefs::clock(m_session, len)));
+    if (m_barsLabel) {
+        const rust::String bars = m_session->editor().format_bars(t);
+        m_barsLabel->setText(QString::fromUtf8(bars.data(), static_cast<qsizetype>(bars.size())));
+        const af2::TempoInfo tempo = m_session->editor().mt_tempo();
+        m_bpmLabel->setText(tr("%1 BPM").arg(tempo.bpm, 0, 'f', 1));
+        m_meterLabel->setText(QStringLiteral("%1/%2").arg(tempo.beats_per_bar).arg(tempo.beat_unit));
+        m_formatButton->setText(formatShort(Prefs::timeFormat()));
+    }
 }
 
 void MainWindow::updateSelectionLabel() {
@@ -1542,7 +1784,7 @@ void MainWindow::closeEvent(QCloseEvent *e) {
     m_session->editor().autosave_clean_exit(); // quitting cleanly: no recovery copies
     QSettings settings;
     settings.setValue("window/geometry", saveGeometry());
-    settings.setValue("window/state", saveState());
+    settings.setValue("window/state", saveState(kLayoutVersion));
     QMainWindow::closeEvent(e);
 }
 

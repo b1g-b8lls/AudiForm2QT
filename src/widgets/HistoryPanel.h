@@ -4,7 +4,10 @@
 
 #include <QWidget>
 
+class QAction;
+class QLabel;
 class QListWidget;
+class QToolButton;
 class Session;
 
 // The undo history (a dock panel): the file as opened, each edit, then
@@ -14,11 +17,15 @@ class HistoryPanel : public QWidget {
     Q_OBJECT
 public:
     explicit HistoryPanel(Session *session, QWidget *parent = nullptr);
+    // Undo and Redo buttons over the list, for these actions.
+    void setActions(QAction *undo, QAction *redo);
 
 private:
     void refresh();
 
     Session *m_session;
     QListWidget *m_list;
+    QToolButton *m_undo, *m_redo;
+    QLabel *m_count;
     int m_current = 0; // row of the state the file is in
 };
