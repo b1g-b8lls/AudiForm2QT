@@ -109,7 +109,7 @@ impl Editor {
     /// Fixes `items` ([start, length, ...]) as one undo step; what audio
     /// was taken out ([at, length, ...]) for the list to follow.
     pub(crate) fn diag_fix(&mut self, k: u8, s: &DiagSettings, items: &[f64]) -> Vec<f64> {
-        let pairs: Vec<(f64, f64)> = items.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+        let pairs: Vec<(f64, f64)> = items.as_chunks::<2>().0.iter().map(|c| (c[0], c[1])).collect();
         let Some(i) = self.current else { return Vec::new() };
         let removed = self.docs[i].apply_diagnostic(kind(k), &settings(s), &pairs);
         self.edited(true);
@@ -251,7 +251,7 @@ mod tests {
         let mut b = AudioBuffer::new(rate, 1, rate as usize * 3);
         for (i, v) in b.channels[0].iter_mut().enumerate() {
             let t = i as f32 / rate as f32;
-            *v = if (1.0..2.0).contains(&t) { 0.001 * ((i * 7919) % 13) as f32 / 13.0 } else { (t * 440.0 * 6.283).sin() * 0.5 };
+            *v = if (1.0..2.0).contains(&t) { 0.001 * ((i * 7919) % 13) as f32 / 13.0 } else { (t * 440.0 * std::f32::consts::TAU).sin() * 0.5 };
         }
         e.docs.push(af2_appcore::Doc::new(None, b));
         e.current = Some(0);
