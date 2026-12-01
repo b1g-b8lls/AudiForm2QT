@@ -58,6 +58,7 @@ fn target_code(t: &LaneTarget) -> u8 {
         LaneTarget::Volume => 0,
         LaneTarget::Pan => 1,
         LaneTarget::Mute => 2,
+        LaneTarget::Effect { .. } => 3,
         _ => 255,
     }
 }
@@ -69,6 +70,20 @@ fn target_of(code: u8) -> Option<LaneTarget> {
         2 => LaneTarget::Mute,
         _ => return None,
     })
+}
+
+/// A lane's control as it is now: the fader, the pan, the effect's value.
+fn control_value(s: &Session, o: Owner, target: &LaneTarget) -> f64 {
+    match (o, target) {
+        (Owner::Master, LaneTarget::Volume) => s.master_db as f64,
+        (Owner::Track(id), LaneTarget::Volume) => s.tracks.iter().find(|t| t.id == id).map_or(0.0, |t| t.volume_db as f64),
+        (Owner::Track(id), LaneTarget::Pan) => s.tracks.iter().find(|t| t.id == id).map_or(0.0, |t| t.pan as f64),
+        (_, LaneTarget::Effect { slot, param, .. }) => af2_appcore::project_ops::chain_of(s, o)
+            .and_then(|c| c.iter().find(|x| x.ext_id.as_deref() == Some(slot.as_str())))
+            .and_then(|x| x.values.get(*param))
+            .map_or(0.0, |v| *v as f64),
+        _ => target.range().0,
+    }
 }
 
 fn curve_code(c: Curve) -> f64 {
@@ -341,7 +356,8 @@ impl Editor {
         lanes
             .iter()
             .map(|l| {
-                let (lo, hi) = l.target.range();
+                let ((lo, hi), label) = self.lane_view(o, &l.target);
+                let value = control_value(&p.session, o, &l.target);
                 // While written, the lane shows what is being written.
                 let draft = self
                     .multi
@@ -352,7 +368,7 @@ impl Editor {
                     .map(|(_, _, pts)| pts.to_vec());
                 LaneInfo {
                     target: target_code(&l.target),
-                    label: l.target.label(),
+                    label,
                     enabled: l.enabled,
                     min: lo,
                     max: hi,
@@ -362,6 +378,7 @@ impl Editor {
                         .iter()
                         .flat_map(|q| [q.time, q.value])
                         .collect(),
+                    value,
                 }
             })
             .collect()

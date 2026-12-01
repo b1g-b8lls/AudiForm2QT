@@ -52,6 +52,7 @@ struct MtLane {
     QList<QPointF> points; // (time, value)
     QList<int> curves;     // 0 linear, 1 hold, 2 spline
     QList<QPointF> draft;  // being written now
+    double value = 0;      // the control now (an empty lane's line)
 };
 
 struct MtSend {
@@ -209,12 +210,18 @@ public Q_SLOTS:
     void deletePoint(qint64 owner, int lane, int index);
     void setPointCurve(qint64 owner, int lane, int index, int curve);
     void clearLane(qint64 owner, int lane);
+    int addEffectLane(qint64 owner, int slot, int param);
     void setAutomationMode(quint64 track, int mode);
     void showLanes(quint64 track, bool on);
 
     bool exportStems(const QString &dir, const QString &ext, int bits, QStringList *files, QString *error);
     bool bounceTrack(quint64 track, const QString &path, QString *error);
     bool mixdownToFile(bool selection, QString *error);
+
+    // A rack (or something else outside these slots) changed the session:
+    // an undo step (notifyEdited) or a live move (notifyLive).
+    void notifyEdited() { edited(true); }
+    void notifyLive() { Q_EMIT changed(); }
 
     void switchSession(int i);
     void closeSession(int i);

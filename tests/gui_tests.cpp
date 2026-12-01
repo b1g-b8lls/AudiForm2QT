@@ -33,9 +33,13 @@
 #include "Project.h"
 #include "Session.h"
 #include <QDialogButtonBox>
+#include <QDockWidget>
+#include <QPushButton>
 #include <QDoubleSpinBox>
 
 #include "dialogs/ClipPropertiesDialog.h"
+#include "dialogs/EffectDialog.h"
+#include "widgets/RackPanel.h"
 #include "multitrack/MixerPanel.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
@@ -185,6 +189,16 @@ private Q_SLOTS:
         // Edits leave the file dirty; close without the save prompt.
         delete m_win;
         m_win = nullptr;
+    }
+
+    void toolKeysBelongToTheEditorInFront() {
+        // At start the Waveform editor: T is its Time tool, and the
+        // Multitrack's tools are not on show.
+        auto *mtMove = m_win->findChild<QAction *>("MtTool0");
+        QVERIFY(mtMove && !mtMove->isVisible());
+        m_win->editor()->tools()->setTool(SpectralTools::BoxSelect);
+        key(Qt::Key_T);
+        QCOMPARE(m_win->editor()->tools()->tool(), SpectralTools::TimeSelect);
     }
 
     void opensWholeFile() {
@@ -988,6 +1002,108 @@ private Q_SLOTS:
         pr()->closeSession(1);
         QCOMPARE(pr()->sessionCount(), 1);
         QCOMPARE(pr()->name(), first);
+    }
+
+    // The left channel's peak around `t` (the 440 Hz tone).
+    double peakAt(double t) const {
+        const auto v = s()->samples(0, static_cast<quint64>(t * s()->rate()), s()->rate() / 10);
+        double m = 0;
+        for (float x : v)
+            m = std::max(m, double(std::abs(x)));
+        return m;
+    }
+
+    void effectsMenuAndWindow() {
+        // The menu lists the categories with both families.
+        QVERIFY(m_win->findChild<QAction *>("Effect:af.reverb"));
+        QVERIFY(m_win->findChild<QAction *>("Effect:normalize"));
+        const double before = peakAt(0.5);
+        s()->setSelection(0.0, 1.0);
+        EffectDialog dlg(s(), "af.gain", m_win);
+        QDoubleSpinBox *gain = dlg.findChildren<QDoubleSpinBox *>().value(0);
+        QVERIFY(gain);
+        QCOMPARE(gain->suffix(), QStringLiteral(" dB"));
+        gain->setValue(-6.0);
+        dlg.findChild<QPushButton *>("ApplyEffect")->click();
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Gain"));
+        QVERIFY2(std::abs(peakAt(0.5) / before - 0.501) < 0.02, qPrintable(QString::number(peakAt(0.5) / before)));
+        QVERIFY(std::abs(peakAt(2.0) - before) < 0.01); // outside the selection
+        QVERIFY(s()->hasSelection());
+        // Remembered for next time.
+        EffectDialog again(s(), "af.gain", m_win);
+        QCOMPARE(again.values().value(0), -6.0f);
+        // A presets list, and effects with no settings go straight in.
+        EffectDialog dyn(s(), "af.dynamics", m_win);
+        QVERIFY(dyn.findChild<QComboBox *>("EffectPresets")->count() > 1);
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            dyn.show();
+            dyn.grab().save(dir + "/effect-dialog.png");
+        }
+        s()->selectAll();
+        m_win->findChild<QAction *>("Effect:af.gain"); // (menu built)
+        s()->applyEffect("invert", {});
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Invert"));
+    }
+
+    void fileRackLiveThenApplied() {
+        auto *dock = m_win->findChild<QDockWidget *>("RackDock");
+        dock->show();
+        RackPanel *rack = m_win->rack();
+        QCOMPARE(rack->kind(), 3); // the file's
+        QVERIFY(rack->addEffect("af.gain", false) == 0);
+        QCOMPARE(rack->slotList()->count(), 1);
+        // The slot's window: changes go to the rack at once.
+        EffectDialog slot(s(), pr(), 3, 0, 0, m_win);
+        slot.findChildren<QDoubleSpinBox *>().value(0)->setValue(-12.0);
+        QCOMPARE(s()->editor().rack_slots(3, 0)[0].values[0], -12.0f);
+        QVERIFY(!s()->isDirty()); // heard live; the file is untouched
+        const double before = peakAt(0.5);
+        shot("rack");
+        rack->findChildren<QPushButton *>().last()->click(); // Apply to File
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Effects Rack"));
+        QVERIFY(std::abs(peakAt(0.5) / before - 0.251) < 0.02);
+        QCOMPARE(rack->slotList()->count(), 0);
+    }
+
+    void trackRacksMixAndEffectLanes() {
+        multitrackWithClip();
+        const quint64 t0 = pr()->tracks()[0].id;
+        pr()->selectTrack(static_cast<qint64>(t0));
+        RackPanel *rack = m_win->rack();
+        QCOMPARE(rack->kind(), 0);
+        QCOMPARE(rack->targetId(), t0);
+        QCOMPARE(rack->addEffect("af.gain", false), 0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Add effect"));
+        EffectDialog slot(s(), pr(), 0, t0, 0, m_win);
+        slot.findChildren<QDoubleSpinBox *>().value(0)->setValue(-6.0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Effect settings"));
+        // The mix goes through it.
+        const QString mix = m_dir.filePath("racked.wav");
+        QString error;
+        QVERIFY2(pr()->mixdown(mix, 32, false, &error), qPrintable(error));
+        Session check;
+        QVERIFY(check.load(mix, &error));
+        const auto v = check.samples(0, static_cast<quint64>(2.0 * check.rate()), check.rate() / 10);
+        double m = 0;
+        for (float x : v)
+            m = std::max(m, double(std::abs(x)));
+        QVERIFY2(std::abs(m - 0.366 * 0.501) < 0.02, qPrintable(QString::number(m)));
+        // A lane on the Gain value.
+        const int lane = pr()->addEffectLane(static_cast<qint64>(t0), 0, 0);
+        QVERIFY(lane >= 0);
+        const MtLane l = pr()->lanes(static_cast<qint64>(t0)).value(lane);
+        QCOMPARE(l.label, QStringLiteral("Gain: Gain"));
+        QCOMPARE(l.min, -48.0);
+        QCOMPARE(l.value, -6.0);
+        // The master's rack, and the Effects menu adds to the track's rack.
+        rack->setTarget(1);
+        QCOMPARE(rack->kind(), 1);
+        QCOMPARE(rack->slotList()->count(), 0);
+        m_win->findChild<QAction *>("Effect:af.reverb")->trigger();
+        QCOMPARE(s()->editor().rack_slots(0, t0).size(), size_t(2));
+        for (QWidget *w : QApplication::topLevelWidgets())
+            if (auto *d = qobject_cast<EffectDialog *>(w))
+                d->close();
     }
 
     void loadFailureKeepsTheFile() {

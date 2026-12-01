@@ -50,6 +50,7 @@ qt_add_library(af2qt_ui STATIC
     src/Session.cpp src/Session.h
     src/TimeFormat.h
     src/dialogs/ClipPropertiesDialog.cpp src/dialogs/ClipPropertiesDialog.h
+    src/dialogs/EffectDialog.cpp src/dialogs/EffectDialog.h
     src/dialogs/GenerateDialog.cpp src/dialogs/GenerateDialog.h
     src/multitrack/MixerPanel.cpp src/multitrack/MixerPanel.h
     src/multitrack/MultitrackEditor.cpp src/multitrack/MultitrackEditor.h
@@ -68,6 +69,7 @@ qt_add_library(af2qt_ui STATIC
     src/widgets/HistoryPanel.cpp src/widgets/HistoryPanel.h
     src/widgets/FilesPanel.cpp src/widgets/FilesPanel.h
     src/widgets/MarkersPanel.cpp src/widgets/MarkersPanel.h
+    src/widgets/RackPanel.cpp src/widgets/RackPanel.h
 )
 target_include_directories(af2qt_ui PUBLIC src)
 target_link_libraries(af2qt_ui PUBLIC Qt6::Widgets af2_bridge_cxx)

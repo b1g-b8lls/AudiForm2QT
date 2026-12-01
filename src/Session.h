@@ -178,6 +178,14 @@ public Q_SLOTS:
     void generateNoise(const af2::NoiseParams &p, double secs, int place, const QList<bool> &keep);
     void generateTones(const af2::ToneParams &p, double secs, int place, const QList<bool> &keep);
     void previewNoise(const af2::NoiseParams &p, double secs);
+    // Effects (Waveform editor): applied to the selection as one step, or
+    // previewed without touching the file.
+    bool applyEffect(const QString &id, const QList<float> &values);
+    void previewEffect(const QString &id, const QList<float> &values);
+    // The open file's rack into the file.
+    void applyFileRack();
+    // The file rack changed (it is heard live): tell the views.
+    void fileRackEdited() { Q_EMIT fileRackChanged(); }
     void previewTones(const af2::ToneParams &p, double secs);
 
     void play();
@@ -204,6 +212,7 @@ Q_SIGNALS:
     void deviceChanged();
     void message(const QString &text);
     void modeChanged(bool multitrack);
+    void fileRackChanged();
     void multitrackEdited(); // the session changed through Session (undo, markers)
     void trackLevels(const QList<float> &peaks); // per track, while in the Multitrack
 

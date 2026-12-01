@@ -41,6 +41,8 @@
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
+#include "dialogs/EffectDialog.h"
+#include "widgets/RackPanel.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
 #include "views/TimeView.h"
@@ -214,10 +216,8 @@ MainWindow::MainWindow(QWidget *parent)
         resize(1280, 760);
     restoreState(settings.value("window/state").toByteArray());
 
-    updateTitle();
-    updateTime();
-    updateSelectionLabel();
-    updateActions();
+    // Only the editor in front's tools and keys (T is a tool in both).
+    modeChanged(m_session->isMultitrack());
 }
 
 // --- Menus -------------------------------------------------------------------
@@ -345,8 +345,58 @@ void MainWindow::buildViewMenu() {
     m_toolBar->addSeparator();
 }
 
+void MainWindow::runEffect(const QString &id) {
+    const QByteArray b = id.toUtf8();
+    const rust::Str rid(b.constData(), static_cast<size_t>(b.size()));
+    if (m_session->isMultitrack()) {
+        // In the Multitrack an effect goes into the selected track's rack.
+        bool live = false;
+        for (const af2::FxCategory &c : af2::fx_catalog())
+            for (const af2::FxEntry &e : c.entries)
+                live |= QString::fromUtf8(e.id.data(), static_cast<qsizetype>(e.id.size())) == id;
+        if (!live) {
+            statusBar()->showMessage(tr("This effect applies to files: use it in the Waveform editor."), 6000);
+            return;
+        }
+        if (auto *dock = findChild<QDockWidget *>("RackDock"))
+            dock->show();
+        m_rack->setTarget(0);
+        m_rack->addEffect(id, true);
+        return;
+    }
+    if (!m_session->isLoaded()) {
+        statusBar()->showMessage(tr("Open a file first."), 5000);
+        return;
+    }
+    // No settings to make (Invert, Reverse...): straight in.
+    bool any = false;
+    for (const af2::FxControl &c : af2::fx_controls(rid))
+        any |= !c.hidden;
+    if (!any) {
+        m_session->applyEffect(id, {});
+        return;
+    }
+    EffectDialog dlg(m_session, id, this);
+    dlg.exec();
+}
+
 void MainWindow::buildEffectsMenu() {
     QMenu *m = menuBar()->addMenu(tr("Effe&cts"));
+    auto str = [](const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); };
+    for (const af2::FxEntry &e : af2::fx_top_level()) {
+        const QString id = str(e.id);
+        m->addAction(str(e.name), this, [this, id] { runEffect(id); });
+    }
+    m->addSeparator();
+    for (const af2::FxCategory &c : af2::fx_menu()) {
+        QMenu *sub = m->addMenu(str(c.name));
+        for (const af2::FxEntry &e : c.entries) {
+            const QString id = str(e.id);
+            QAction *a = sub->addAction(str(e.name) + QStringLiteral("…"), this, [this, id] { runEffect(id); });
+            a->setObjectName(QStringLiteral("Effect:") + id);
+        }
+    }
+    m->addSeparator();
     QMenu *gen = m->addMenu(tr("&Generate"));
     menuAction(gen, tr("&Noise…"), {}, this, [this] {
         noiseDialog()->show();
@@ -797,6 +847,9 @@ void MainWindow::buildDocks() {
     QDockWidget *info = addDock(tr("File Info"), "FileInfoDock", new FileInfoPanel(m_session), Qt::RightDockWidgetArea);
     QDockWidget *markers = addDock(tr("Markers"), "MarkersDock", new MarkersPanel(m_session), Qt::RightDockWidgetArea);
     QDockWidget *history = addDock(tr("History"), "HistoryDock", new HistoryPanel(m_session), Qt::RightDockWidgetArea);
+    m_rack = new RackPanel(m_session, m_project);
+    QDockWidget *rack = addDock(tr("Effects Rack"), "RackDock", m_rack, Qt::RightDockWidgetArea);
+    rack->hide();
     QDockWidget *mixer = addDock(tr("Mixer"), "MixerDock", new MixerPanel(m_project), Qt::BottomDockWidgetArea);
     mixer->hide(); // shown with the Multitrack the first time
     splitDockWidget(info, markers, Qt::Vertical);

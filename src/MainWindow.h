@@ -20,6 +20,7 @@ class MixerPanel;
 class MultitrackEditor;
 class Project;
 class QStackedWidget;
+class RackPanel;
 class NoiseDialog;
 class Session;
 class TonesDialog;
@@ -38,6 +39,7 @@ public:
     Project *project() const { return m_project; }
     WaveformEditor *editor() const { return m_editor; }
     MultitrackEditor *multitrack() const { return m_multi; }
+    RackPanel *rack() const { return m_rack; }
     // Opens a session file (.audfrm, or .sesx / .aup3 / .otio) after
     // offering to save the one open.
     bool openSession(const QString &path);
@@ -62,6 +64,9 @@ private:
     bool saveSession(bool askPath);
     void exportMixdown();
     void exportStems();
+    // An Effects menu item: a window to apply it (Waveform editor), or into
+    // the selected track's rack (Multitrack).
+    void runEffect(const QString &id);
     // Closes open session `index` (0: the one in front), asking about
     // unsaved changes; false if the user cancelled.
     bool closeSession(int index);
@@ -93,6 +98,7 @@ private:
     QStackedWidget *m_stack;
     WaveformEditor *m_editor;
     MultitrackEditor *m_multi;
+    RackPanel *m_rack = nullptr;
     NoiseDialog *m_noise = nullptr;
     TonesDialog *m_tones = nullptr;
 

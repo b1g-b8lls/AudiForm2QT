@@ -11,3 +11,5 @@ af2-core = { path = "../../upstream/crates/af2-core" }
 af2-dsp = { path = "../../upstream/crates/af2-dsp" }
 af2-io = { path = "../../upstream/crates/af2-io" }
 serde_json = "1"
+af2-fx = { path = "../../upstream/crates/af2-fx" }
+af2-engine = { path = "../../upstream/crates/af2-engine" }

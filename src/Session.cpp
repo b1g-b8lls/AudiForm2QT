@@ -532,6 +532,45 @@ void Session::previewTones(const af2::ToneParams &p, double secs) {
     Q_EMIT playingChanged(true);
 }
 
+// --- Effects ----------------------------------------------------------------------
+
+namespace {
+rust::Vec<float> toVec(const QList<float> &v) {
+    rust::Vec<float> out;
+    for (float x : v)
+        out.push_back(x);
+    return out;
+}
+} // namespace
+
+bool Session::applyEffect(const QString &id, const QList<float> &values) {
+    const QByteArray b = id.toUtf8();
+    const rust::Vec<float> v = toVec(values);
+    const bool ok = m_editor->apply_effect(rust::Str(b.constData(), static_cast<size_t>(b.size())),
+                                           rust::Slice<const float>(v.data(), v.size()));
+    afterEdit(ok, tr("Open a file and select the audio first."));
+    return ok;
+}
+
+void Session::previewEffect(const QString &id, const QList<float> &values) {
+    if (!m_editor->has_engine()) {
+        Q_EMIT message(deviceDescription());
+        return;
+    }
+    const QByteArray b = id.toUtf8();
+    const rust::Vec<float> v = toVec(values);
+    if (m_editor->preview_effect(rust::Str(b.constData(), static_cast<size_t>(b.size())),
+                                 rust::Slice<const float>(v.data(), v.size()))) {
+        m_wasPlaying = true;
+        Q_EMIT playingChanged(true);
+    }
+}
+
+void Session::applyFileRack() {
+    afterEdit(m_editor->rack_apply_file(), tr("The rack has no effects to apply."));
+    Q_EMIT fileRackChanged();
+}
+
 // --- Device and transport ---------------------------------------------------
 
 bool Session::hasDevice() const { return m_editor->has_engine(); }

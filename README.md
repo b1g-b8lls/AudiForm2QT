@@ -103,9 +103,21 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   File, Export Track Stems, Bounce Track to New Track
 - The session's own undo history and markers in the History and Markers panels
 
-Left for Phase 4, with the parts they need: track, master and clip effect
-racks (and lanes for effect values), MIDI tracks and the piano roll, recording
-onto armed tracks, the metronome and tempo.
+**Phase 4 (everything else):** in progress.
+- Effects: every effect upstream offers, built-in and Audiform's (35 in all),
+  in the Effects menu's categories with Invert, Reverse, Silence and Match
+  Loudness at the top. In the Waveform editor an effect opens a window built
+  from its controls (with its own presets): Preview plays the selection as it
+  would sound, Apply changes it as one undo step, on the channels switched on
+- Effects racks (16 slots, power, reorder, the rack's power, input and output
+  gain and mix, upstream's built-in rack presets and your own): the open
+  file's (heard live in the Waveform editor until Apply to File), and in the
+  Multitrack each track's, bus's, the master's and each clip's; Audiform
+  effects take new settings while playing, without rebuilding the mix
+- Automation lanes on any effect value of a track's rack
+
+Still to come in Phase 4: the export dialog, recording, MIDI tracks and the
+piano roll, VST3 plug-ins, themes, and AI stem separation.
 
 ## License
 

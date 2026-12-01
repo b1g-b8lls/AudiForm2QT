@@ -461,6 +461,7 @@ QList<MtLane> Project::lanes(qint64 owner) const {
         m.enabled = l.enabled;
         m.min = l.min;
         m.max = l.max;
+        m.value = l.value;
         for (size_t i = 0; i + 2 < l.points.size(); i += 3) {
             m.points << QPointF(l.points[i], l.points[i + 1]);
             m.curves << static_cast<int>(l.points[i + 2]);
@@ -628,4 +629,12 @@ void Project::closeSession(int i) {
     edited(true);
     Q_EMIT m_s->historyChanged();
     Q_EMIT m_s->markersChanged();
+}
+
+int Project::addEffectLane(qint64 owner, int slot, int param) {
+    const int i = (slot < 0 || param < 0)
+                      ? -1
+                      : m_s->editor().mt_add_effect_lane(owner, static_cast<uint32_t>(slot), static_cast<uint32_t>(param));
+    edited(i >= 0);
+    return i;
 }

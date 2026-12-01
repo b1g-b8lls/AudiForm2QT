@@ -75,6 +75,7 @@ fn mix_view(s: &Session) -> Session {
             snd.enabled = true;
         }
     }
+    crate::racks::strip_live(&mut s);
     s
 }
 

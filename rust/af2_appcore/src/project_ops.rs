@@ -32,6 +32,39 @@ pub fn lanes_of_mut(s: &mut Session, owner: Owner) -> Option<&mut Vec<Lane>> {
     }
 }
 
+/// The chain a lane's owner runs (a track's, or the master's).
+pub fn chain_of(s: &Session, owner: Owner) -> Option<&Vec<af2_core::EffectSlot>> {
+    match owner {
+        Owner::Master => Some(&s.master_chain),
+        Owner::Track(id) => s.tracks.iter().find(|t| t.id == id).map(|t| &t.chain),
+    }
+}
+
+/// The range a lane's values cover: an effect value's own (from its
+/// control), else the target's.
+pub fn lane_range(s: &Session, owner: Owner, target: &LaneTarget) -> (f64, f64) {
+    if let LaneTarget::Effect { slot, param, .. } = target {
+        if let Some(sl) = chain_of(s, owner).and_then(|c| c.iter().find(|x| x.ext_id.as_deref() == Some(slot.as_str()))) {
+            if let Some(c) = crate::fx::controls(&sl.effect).get(*param) {
+                return (c.min as f64, c.max as f64);
+            }
+        }
+    }
+    target.range()
+}
+
+/// A lane's name: "Volume", or "Reverb: Decay" for an effect value.
+pub fn lane_label(s: &Session, owner: Owner, target: &LaneTarget) -> String {
+    if let LaneTarget::Effect { slot, param, .. } = target {
+        if let Some(sl) = chain_of(s, owner).and_then(|c| c.iter().find(|x| x.ext_id.as_deref() == Some(slot.as_str()))) {
+            if let Some(c) = crate::fx::controls(&sl.effect).get(*param) {
+                return format!("{}: {}", crate::fx::name(&sl.effect), c.name);
+            }
+        }
+    }
+    target.label()
+}
+
 /// The session with only track `ti` playing (solo ignored); buses stay
 /// so a track routed through one still reaches the master.
 pub fn only_track(s: &Session, ti: usize) -> Session {
@@ -236,9 +269,12 @@ impl Project {
     /// Adds a point; returns its index (points stay in time order).
     pub fn add_point(&mut self, owner: Owner, lane: usize, t: f64, v: f64) -> Option<usize> {
         let mut index = None;
+        let range = lanes_of(&self.session, owner)
+            .and_then(|ls| ls.get(lane))
+            .map(|l| lane_range(&self.session, owner, &l.target));
         self.edit("Add point", |s| {
             if let Some(l) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)) {
-                let (lo, hi) = l.target.range();
+                let (lo, hi) = range.unwrap_or((0.0, 1.0));
                 let p = LanePoint { time: t.max(0.0), value: v.clamp(lo, hi), curve: Curve::Linear };
                 let i = l.points.partition_point(|q| q.time <= p.time);
                 l.points.insert(i, p);
@@ -251,13 +287,19 @@ impl Project {
     /// Moves a point (live: inside begin_live / end_drag). It stays
     /// between its neighbours. Returns its index.
     pub fn move_point(&mut self, owner: Owner, lane: usize, index: usize, t: f64, v: f64) -> usize {
+        let Some(range) = lanes_of(&self.session, owner)
+            .and_then(|ls| ls.get(lane))
+            .map(|l| lane_range(&self.session, owner, &l.target))
+        else {
+            return index;
+        };
         let Some(l) = lanes_of_mut(&mut self.session, owner).and_then(|ls| ls.get_mut(lane)) else {
             return index;
         };
         if index >= l.points.len() {
             return index;
         }
-        let (lo, hi) = l.target.range();
+        let (lo, hi) = range;
         let before = if index > 0 { l.points[index - 1].time } else { 0.0 };
         let after = l.points.get(index + 1).map_or(f64::MAX, |p| p.time);
         let p = &mut l.points[index];
@@ -285,12 +327,127 @@ impl Project {
         })
     }
 
+    /// A lane for value `param` of the owner's effect in slot `slot`.
+    pub fn add_effect_lane(&mut self, owner: Owner, slot: usize, param: usize) -> Option<usize> {
+        let s = chain_of(&self.session, owner)?.get(slot)?.clone();
+        let ext = s.ext_id.clone()?;
+        let key = af2_fx::info(&s.effect).and_then(|i| i.params.get(param).map(|p| p.key.to_string()));
+        self.add_lane(owner, LaneTarget::Effect { slot: ext, param, key })
+    }
+
     pub fn clear_lane(&mut self, owner: Owner, lane: usize) -> bool {
         self.edit("Clear lane", |s| {
             if let Some(l) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)) {
                 l.points.clear();
             }
         })
+    }
+}
+
+/// Whose effects rack: a track's, the master's or a clip's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RackOwner {
+    Track(TrackId),
+    Master,
+    Clip(ClipId),
+}
+
+impl Project {
+    pub fn chain(&self, r: RackOwner) -> Option<(&Vec<af2_core::EffectSlot>, af2_core::Rack)> {
+        let s = &self.session;
+        match r {
+            RackOwner::Master => Some((&s.master_chain, s.master_rack)),
+            RackOwner::Track(id) => s.tracks.iter().find(|t| t.id == id).map(|t| (&t.chain, t.rack)),
+            RackOwner::Clip(id) => self.clip(id).map(|c| (&c.props.chain, c.props.rack)),
+        }
+    }
+
+    /// The chain and rack controls of `r`, to change in place.
+    pub fn chain_mut(&mut self, r: RackOwner) -> Option<(&mut Vec<af2_core::EffectSlot>, &mut af2_core::Rack)> {
+        let s = &mut self.session;
+        match r {
+            RackOwner::Master => Some((&mut s.master_chain, &mut s.master_rack)),
+            RackOwner::Track(id) => s.track_mut(id).map(|t| (&mut t.chain, &mut t.rack)),
+            RackOwner::Clip(id) => {
+                let (ti, ci) = s.find_clip(id)?;
+                let c = &mut s.tracks[ti].clips[ci];
+                Some((&mut c.props.chain, &mut c.props.rack))
+            }
+        }
+    }
+
+    fn edit_chain(&mut self, r: RackOwner, label: &str, f: impl FnOnce(&mut Vec<af2_core::EffectSlot>, &mut af2_core::Rack)) -> bool {
+        let before = self.session.clone();
+        if let Some((c, k)) = self.chain_mut(r) {
+            f(c, k);
+        }
+        let changed = before != self.session;
+        self.commit(label, before);
+        changed
+    }
+
+    /// Adds effect `id` at the end of the rack (16 at most); its index.
+    pub fn add_effect(&mut self, r: RackOwner, id: &str) -> Option<usize> {
+        if self.chain(r)?.0.len() >= af2_core::session::CHAIN_SLOTS {
+            return None;
+        }
+        let mut at = None;
+        self.edit_chain(r, "Add effect", |c, _| {
+            c.push(crate::fx::new_slot(id));
+            at = Some(c.len() - 1);
+        });
+        at
+    }
+
+    pub fn remove_effect(&mut self, r: RackOwner, i: usize) -> bool {
+        self.edit_chain(r, "Remove effect", |c, _| {
+            if i < c.len() {
+                c.remove(i);
+            }
+        })
+    }
+
+    pub fn move_effect(&mut self, r: RackOwner, from: usize, to: usize) -> bool {
+        self.edit_chain(r, "Move effect", |c, _| {
+            if from < c.len() && to < c.len() {
+                let s = c.remove(from);
+                c.insert(to, s);
+            }
+        })
+    }
+
+    pub fn set_effect_bypass(&mut self, r: RackOwner, i: usize, off: bool) -> bool {
+        self.edit_chain(r, if off { "Effect off" } else { "Effect on" }, |c, _| {
+            if let Some(s) = c.get_mut(i) {
+                s.bypass = off;
+            }
+        })
+    }
+
+    /// Live (inside begin_live / end_drag).
+    pub fn set_effect_values(&mut self, r: RackOwner, i: usize, values: &[f32]) {
+        if let Some(s) = self.chain_mut(r).and_then(|(c, _)| c.get_mut(i)) {
+            let ctl = crate::fx::controls(&s.effect);
+            s.values = values
+                .iter()
+                .enumerate()
+                .map(|(k, v)| ctl.get(k).map_or(*v, |c| v.clamp(c.min, c.max)))
+                .collect();
+        }
+        self.changed();
+    }
+
+    /// Live: the rack's power, gains and mix.
+    pub fn set_rack(&mut self, r: RackOwner, rack: af2_core::Rack) {
+        if let Some((_, k)) = self.chain_mut(r) {
+            *k = rack;
+        }
+        self.changed();
+    }
+
+    /// A whole chain in place of the rack's (a preset), one undo step.
+    pub fn set_chain(&mut self, r: RackOwner, chain: Vec<af2_core::EffectSlot>, label: &str) -> bool {
+        self.edit_chain(r, label, |c, _| *c = chain)
     }
 }
 
@@ -381,6 +538,42 @@ mod tests {
         let alone = only_track(&p.session, 0);
         assert!(!alone.tracks[0].mute && alone.tracks[1].mute && !alone.tracks[1].solo);
         assert!(!alone.tracks.iter().find(|t| t.id == bus).unwrap().mute, "buses stay");
+    }
+
+    #[test]
+    fn racks_add_move_bypass_and_effect_lanes_use_the_values_range() {
+        let mut p = project();
+        let t0 = p.session.tracks[0].id;
+        let r = RackOwner::Track(t0);
+        let gain = af2_fx::effects::dynamics::GAIN;
+        assert_eq!(p.add_effect(r, gain), Some(0));
+        assert_eq!(p.add_effect(r, "af.reverb"), Some(1));
+        assert!(p.move_effect(r, 1, 0));
+        assert_eq!(p.chain(r).unwrap().0[0].effect, "af.reverb");
+        assert!(p.set_effect_bypass(r, 0, true));
+        p.begin_live();
+        let mut v = crate::fx::defaults(gain);
+        v[0] = 999.0;
+        p.set_effect_values(r, 1, &v);
+        p.end_drag("Effect settings");
+        let max = crate::fx::controls(gain)[0].max;
+        assert_eq!(p.chain(r).unwrap().0[1].values[0], max, "kept in range");
+        assert_eq!(p.undo_label(), Some("Effect settings"));
+        // An automation lane on the Gain's first value covers its range.
+        let lane = p.add_effect_lane(Owner::Track(t0), 1, 0).unwrap();
+        let (lo, hi) = lane_range(&p.session, Owner::Track(t0), &p.session.tracks[0].lanes[lane].target);
+        assert_eq!((lo as f32, hi as f32), (crate::fx::controls(gain)[0].min, max));
+        assert!(lane_label(&p.session, Owner::Track(t0), &p.session.tracks[0].lanes[lane].target).contains(':'));
+        let i = p.add_point(Owner::Track(t0), lane, 1.0, lo - 50.0).unwrap();
+        assert_eq!(p.session.tracks[0].lanes[lane].points[i].value, lo);
+        // Clip and master racks.
+        let c = p.session.tracks[0].clips[0].id;
+        assert_eq!(p.add_effect(RackOwner::Clip(c), gain), Some(0));
+        assert_eq!(p.add_effect(RackOwner::Master, gain), Some(0));
+        for _ in 0..20 {
+            p.add_effect(RackOwner::Master, gain);
+        }
+        assert_eq!(p.chain(RackOwner::Master).unwrap().0.len(), 16, "sixteen slots");
     }
 
     #[test]

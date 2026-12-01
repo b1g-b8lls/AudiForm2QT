@@ -496,6 +496,30 @@ impl Doc {
         true
     }
 
+    /// Puts `out` (the selection, or the whole file, processed) in its
+    /// place as one undo step named `label`: the channels switched off
+    /// keep their audio (and the length), markers move with a change of
+    /// length, and the processed audio stays selected.
+    pub fn replace_target(&mut self, label: &str, out: AudioBuffer) -> bool {
+        let r = self.target();
+        if r.is_empty() {
+            return false;
+        }
+        let out = self.chans.fit_len(out, r.len());
+        let new_len = out.frames();
+        let mut b = (*self.buf).clone();
+        b.replace(r, &out);
+        let before = self.markers.clone();
+        self.markers_follow(r, new_len);
+        let moved = std::mem::replace(&mut self.markers, before);
+        self.set_buffer_on(label, b);
+        self.markers = moved;
+        if self.sel.is_some() {
+            self.set_selection(self.secs(r.start), self.secs(r.start + new_len));
+        }
+        true
+    }
+
     // --- Undo -------------------------------------------------------------
 
     pub fn undo(&mut self) -> bool {
@@ -790,6 +814,21 @@ mod tests {
         // Playback hears the right channel silent.
         assert!(d.audible().channels[1].iter().all(|v| *v == 0.0));
         assert_eq!(d.buf().channels[1][1], -1.0);
+    }
+
+    #[test]
+    fn processed_audio_replaces_the_selection() {
+        let mut d = ramp();
+        d.set_file_markers(vec![marker("after", 0.8, 0.0)]);
+        d.set_selection(0.2, 0.5);
+        // Three frames become two (as a speed-up would make them).
+        let out = AudioBuffer::new(10, 2, 2);
+        assert!(d.replace_target("Speed", out));
+        assert_eq!(d.frames(), 9);
+        let (a, b) = d.selection().unwrap();
+        assert!((a - 0.2).abs() < 1e-9 && (b - 0.4).abs() < 1e-9);
+        assert!((d.markers()[0].time - 0.7).abs() < 1e-9);
+        assert_eq!(d.undo_label(), Some("Speed"));
     }
 
     #[test]

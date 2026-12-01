@@ -23,11 +23,13 @@ use af2_engine::Engine;
 mod extras;
 mod multi;
 mod multi2;
+mod racks;
 mod spec;
 
 use extras::{
     generator_noise_names, generator_wave_names, marker_kind_names, noise_psd_db, wave_at,
 };
+use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
 #[cxx::bridge(namespace = "af2")]
@@ -143,6 +145,58 @@ mod ffi {
         length: f64,
     }
 
+    /// One effect in a menu.
+    struct FxEntry {
+        id: String,
+        name: String,
+    }
+
+    /// An Effects menu category.
+    struct FxCategory {
+        name: String,
+        entries: Vec<FxEntry>,
+    }
+
+    /// One control of an effect.
+    struct FxControl {
+        name: String,
+        unit: String,
+        min: f32,
+        max: f32,
+        default_value: f32,
+        log: bool,
+        /// A pick-one control's options (the value is the index).
+        choices: Vec<String>,
+        toggle: bool,
+        hidden: bool,
+        group: String,
+    }
+
+    /// One of an effect's own presets.
+    struct FxPreset {
+        name: String,
+        values: Vec<f32>,
+    }
+
+    /// One slot of an effects rack.
+    struct SlotInfo {
+        effect: String,
+        name: String,
+        bypass: bool,
+        values: Vec<f32>,
+        /// Takes new values while playing (an Audiform effect).
+        live: bool,
+    }
+
+    /// A rack's own controls.
+    struct RackInfo {
+        bypass: bool,
+        input_db: f32,
+        output_db: f32,
+        /// Dry/wet, 0..1.
+        mix: f32,
+    }
+
     /// One automation lane.
     struct LaneInfo {
         /// 0 volume, 1 pan, 2 mute, 255 another kind (shown, not edited).
@@ -155,6 +209,8 @@ mod ffi {
         points: Vec<f64>,
         /// What is being written now, (time, value) pairs.
         draft: Vec<f64>,
+        /// The control's value now (where an empty lane's line sits).
+        value: f64,
     }
 
     /// One marker of the current file.
@@ -576,6 +632,42 @@ mod ffi {
         fn mt_switch_session(&mut self, i: u32) -> bool;
         fn mt_close_session(&mut self, i: u32) -> bool;
 
+        // --- Effects ---
+        /// The Effects menu: categories of (id, name).
+        fn fx_menu() -> Vec<FxCategory>;
+        /// What a rack can hold (live effects only).
+        fn fx_catalog() -> Vec<FxCategory>;
+        /// Invert, Reverse, Silence, Match Loudness.
+        fn fx_top_level() -> Vec<FxEntry>;
+        fn fx_name(id: &str) -> String;
+        fn fx_description(id: &str) -> String;
+        fn fx_controls(id: &str) -> Vec<FxControl>;
+        fn fx_presets(id: &str) -> Vec<FxPreset>;
+        /// Applies an effect to the Waveform editor's selection (one step).
+        fn apply_effect(&mut self, id: &str, values: &[f32]) -> bool;
+        /// Plays the selection as the effect would make it.
+        fn preview_effect(&mut self, id: &str, values: &[f32]) -> bool;
+        /// Racks: `kind` 0 a track (id), 1 the master, 2 a clip (id), 3 the
+        /// open file's (heard live in the Waveform editor until applied).
+        fn rack_slots(&self, kind: u8, id: u64) -> Vec<SlotInfo>;
+        fn rack_info(&self, kind: u8, id: u64) -> RackInfo;
+        fn rack_add(&mut self, kind: u8, id: u64, effect: &str) -> i32;
+        fn rack_remove(&mut self, kind: u8, id: u64, index: u32) -> bool;
+        fn rack_move(&mut self, kind: u8, id: u64, from: u32, to: u32) -> bool;
+        fn rack_set_bypass(&mut self, kind: u8, id: u64, index: u32, off: bool) -> bool;
+        /// Live (session racks: between mt_begin_live and mt_end_drag).
+        fn rack_set_values(&mut self, kind: u8, id: u64, index: u32, values: &[f32]);
+        fn rack_set_rack(&mut self, kind: u8, id: u64, r: RackInfo);
+        /// Built-in rack presets, "group/name".
+        fn rack_preset_names() -> Vec<String>;
+        fn rack_load_preset(&mut self, kind: u8, id: u64, index: u32) -> bool;
+        fn rack_chain_json(&self, kind: u8, id: u64) -> String;
+        fn rack_set_chain_json(&mut self, kind: u8, id: u64, json: &str) -> bool;
+        /// The file rack into the file, as one step; the rack empties.
+        fn rack_apply_file(&mut self) -> bool;
+        /// A lane on value `param` of the effect in `slot` (owner -1: master).
+        fn mt_add_effect_lane(&mut self, owner: i64, slot: u32, param: u32) -> i32;
+
         // --- Transport ---
         /// Plays `from..to` (to <= from: to the end), looping when asked.
         /// With a spectral selection only its sounds play (once they are
@@ -624,7 +716,7 @@ use ffi::{FileSummary, Peaks, SaveReport};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProgramKey {
     /// The document's audio, with these channels on.
-    File { doc: u64, version: u64, on: u64 },
+    File { doc: u64, version: u64, on: u64, fx: u64 },
     /// The spectral selection's sounds alone.
     Audition { doc: u64, version: u64, sel: u64, on: u64, fft: usize },
     /// The Multitrack's session (a fingerprint of what the mix plays).
@@ -647,9 +739,11 @@ pub struct Editor {
     /// The Multitrack is in front (else the Waveform editor).
     multitrack: bool,
     multi: multi::Multi,
+    file_racks: racks::FileRacks,
 }
 
 fn new_editor() -> Box<Editor> {
+    af2_appcore::fx::register();
     let (engine, engine_error) = match Engine::new() {
         Ok(e) => (Some(e), String::new()),
         Err(e) => (None, e),
@@ -665,6 +759,7 @@ fn new_editor() -> Box<Editor> {
         spec: SpecState::default(),
         multitrack: false,
         multi: multi::Multi::default(),
+        file_racks: racks::FileRacks::default(),
     })
 }
 
@@ -731,6 +826,7 @@ impl Editor {
                 doc: d.id,
                 version: d.version(),
                 on,
+                fx: self.file_fx_key(),
             }
         } else {
             ProgramKey::Audition {
@@ -760,7 +856,20 @@ impl Editor {
         }
         let program = match want {
             ProgramKey::Empty | ProgramKey::Mix(_) => Arc::new(AudioBuffer::new(48_000, 2, 0)),
-            ProgramKey::File { .. } => self.doc().map(|d| d.audible()).unwrap(),
+            ProgramKey::File { fx, .. } => {
+                let buf = self.doc().map(|d| d.audible()).unwrap();
+                if fx != 0 {
+                    // Through the file's rack, live.
+                    if let Some(p) = self.file_rack_program(buf.clone()) {
+                        if let Some(e) = &mut self.engine {
+                            e.set_program(p);
+                        }
+                        self.program = Some(want);
+                        return true;
+                    }
+                }
+                buf
+            }
             ProgramKey::Audition { .. } => match self.spec.audition_for(want) {
                 Some(b) => b,
                 None => {
@@ -1180,6 +1289,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         spec: SpecState::default(),
         multitrack: false,
         multi: multi::Multi::default(),
+        file_racks: racks::FileRacks::default(),
     }
 }
 

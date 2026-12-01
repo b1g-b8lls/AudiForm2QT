@@ -189,12 +189,12 @@ QList<MultitrackView::ShownLane> MultitrackView::shownLanes() const {
             continue;
         const int lane = std::clamp(m_project->shownLane(static_cast<qint64>(t.id)), 0, int(it->size()) - 1);
         const MtLane &l = (*it)[lane];
-        const double fb = l.target == 1 ? t.pan : t.volumeDb;
+        const double fb = l.value;
         out << ShownLane{static_cast<qint64>(t.id), lane, l, QRectF(0, rowTop(i), width(), t.height), fb};
     }
     if (hasMasterRow()) {
         const int lane = std::clamp(m_project->shownLane(-1), 0, int(m_masterLanes.size()) - 1);
-        out << ShownLane{-1, lane, m_masterLanes[lane], masterRow(), m_project->masterDb()};
+        out << ShownLane{-1, lane, m_masterLanes[lane], masterRow(), m_masterLanes[lane].value};
     }
     return out;
 }

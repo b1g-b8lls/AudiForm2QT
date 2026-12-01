@@ -8,10 +8,12 @@
 //! the tests share one implementation.
 
 pub mod channels;
+pub mod fx;
 mod doc;
 pub mod overlap;
 pub mod project;
 pub mod project_ops;
+pub mod rack_presets;
 pub mod spec_sel;
 pub mod spectral;
 

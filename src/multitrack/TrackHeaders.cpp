@@ -284,6 +284,26 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
                 p->setShownLane(static_cast<qint64>(id), i);
         });
     }
+    // A value of one of the track's effects.
+    auto qstr = [](const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); };
+    const rust::Vec<af2::SlotInfo> fxSlots = p->session()->editor().rack_slots(0, id);
+    if (!fxSlots.empty())
+        add->addSeparator();
+    for (size_t si = 0; si < fxSlots.size(); ++si) {
+        QMenu *slotMenu = add->addMenu(QStringLiteral("%1. %2").arg(si + 1).arg(qstr(fxSlots[si].name)));
+        const QByteArray eb = qstr(fxSlots[si].effect).toUtf8();
+        const rust::Vec<af2::FxControl> ctl = af2::fx_controls(rust::Str(eb.constData(), static_cast<size_t>(eb.size())));
+        for (size_t pi = 0; pi < ctl.size(); ++pi) {
+            if (ctl[pi].hidden)
+                continue;
+            const int s = static_cast<int>(si), k = static_cast<int>(pi);
+            slotMenu->addAction(qstr(ctl[pi].name), parent, [p, id, s, k] {
+                const int i = p->addEffectLane(static_cast<qint64>(id), s, k);
+                if (i >= 0)
+                    p->setShownLane(static_cast<qint64>(id), i);
+            });
+        }
+    }
     // Switches.
     QMenu *opts = menu.addMenu(QObject::tr("Track Options"));
     const QStringList flags = {QObject::tr("Mono"), QObject::tr("Polarity Flipped"), QObject::tr("Solo Safe")};
