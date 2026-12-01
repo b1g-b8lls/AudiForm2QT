@@ -7,9 +7,12 @@
 
 #include "Project.h"
 
+class Knob;
+class QComboBox;
+class QLabel;
 class QLineEdit;
 class QMenu;
-class QSlider;
+class QPushButton;
 class QToolButton;
 class TrackHeader;
 
@@ -22,6 +25,11 @@ class TrackHeaders : public QWidget {
     Q_OBJECT
 public:
     static constexpr int kWidth = 210;
+    // What the headers show under the name, as upstream's strip picks:
+    // the mix (level, pan, input, output), the routing, or the racks.
+    enum View { Mix, Routing, Effects };
+    static View view();
+    void setView(View v);
 
     explicit TrackHeaders(Project *project, QWidget *parent = nullptr);
     QSize sizeHint() const override { return {kWidth, 200}; }
@@ -52,13 +60,16 @@ public:
     QToolButton *muteButton() const { return m_mute; }
     QToolButton *soloButton() const { return m_solo; }
     QToolButton *armButton() const { return m_arm; }
-    QSlider *volume() const { return m_volume; }
+    Knob *volume() const { return m_volume; }
+    Knob *pan() const { return m_pan; }
+    QComboBox *outputBox() const { return m_output; }
 
     // The track's menu (also from the lanes' header area).
     static void fillMenu(QMenu &menu, Project *project, const MtTrack &t, int row, QWidget *parent);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *e) override;
+    void resizeEvent(QResizeEvent *) override;
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
@@ -70,9 +81,16 @@ private:
     Project *m_project;
     MtTrack m_track;
     int m_row = 0;
+    void fitRows();
     QLineEdit *m_name;
-    QToolButton *m_mute, *m_solo, *m_arm;
-    QSlider *m_volume, *m_pan;
+    QLabel *m_kindIcon;
+    QToolButton *m_mute, *m_solo, *m_arm, *m_mono, *m_polarity, *m_lanes, *m_lanesMenu, *m_send;
+    Knob *m_volume, *m_pan;
+    QLabel *m_volumeText, *m_panText, *m_fxList;
+    QComboBox *m_input, *m_output, *m_auto;
+    QPushButton *m_instrument;
+    // The rows under the name, in the order they give way as it shrinks.
+    QWidget *m_mixRow, *m_instRow, *m_inRow, *m_outRow, *m_optRow, *m_sendRow, *m_fxRow;
     bool m_resizing = false;
     double m_pressY = 0, m_pressH = 0;
 };

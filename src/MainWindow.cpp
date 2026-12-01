@@ -273,6 +273,13 @@ MainWindow::MainWindow(QWidget *parent)
         m_exportProgress->setLabelText(QString::fromUtf8(label.data(), static_cast<qsizetype>(label.size())));
         m_exportProgress->setValue(static_cast<int>(p * 1000));
     });
+    connect(m_multi, &MultitrackEditor::masterRackRequested, this, [this] {
+        m_rack->setTarget(1);
+        if (auto *dock = findChild<QDockWidget *>("RackDock")) {
+            dock->show();
+            dock->raise();
+        }
+    });
     connect(m_multi->lanes(), &MultitrackView::openClip, this, [this](quint64 clip) {
         if (m_session->editor().mt_is_midi_clip(clip)) {
             m_pianoRoll->setClip(clip);
@@ -909,6 +916,9 @@ void MainWindow::modeChanged(bool multitrack) {
     m_center->setCurrentWidget(m_editorPage);
     for (QWidget *w : std::as_const(m_waveOnlyWidgets))
         w->setVisible(!multitrack);
+    for (QWidget *w : std::as_const(m_multiOnlyWidgets))
+        w->setVisible(multitrack);
+    updateInfoLabel();
     if (QAction *a = m_modes->actions().value(multitrack ? 1 : 0))
         a->setChecked(true);
     // Only the actions of the editor in front take keys (T is a tool in both).
@@ -919,6 +929,12 @@ void MainWindow::modeChanged(bool multitrack) {
     const auto t = m_editor->tools()->tool();
     m_brushAction->setVisible(!multitrack && (t == SpectralTools::BrushSelect || t == SpectralTools::SpotRepair));
     if (multitrack) {
+        // The bridge makes a session the first time the Multitrack shows,
+        // without a word: the panels hear of it here.
+        if (m_project->hasSession() && !m_sessionAnnounced) {
+            m_sessionAnnounced = true;
+            Q_EMIT m_project->loaded();
+        }
         // The Mixer comes along the first time.
         QSettings settings;
         if (!settings.value("multitrack/mixerShown").toBool()) {
@@ -1279,8 +1295,15 @@ void MainWindow::buildStatusBar() {
     m_progress->setFormat(tr("Spectral edit %p%"));
     m_progress->hide();
     statusBar()->addPermanentWidget(m_progress);
+    m_infoLabel = new QLabel(this);
+    m_infoLabel->setObjectName("SessionInfo");
     statusBar()->addPermanentWidget(m_selectionLabel);
+    statusBar()->addPermanentWidget(m_infoLabel);
     statusBar()->addPermanentWidget(m_deviceLabel);
+    for (auto sig : {&Session::loaded, &Session::currentChanged, &Session::audioChanged, &Session::documentsChanged})
+        connect(m_session, sig, this, &MainWindow::updateInfoLabel);
+    connect(m_project, &Project::changed, this, &MainWindow::updateInfoLabel);
+    connect(m_project, &Project::loaded, this, &MainWindow::updateInfoLabel);
     // "Ready" when there is nothing else to say.
     connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString &text) {
         if (text.isEmpty())
@@ -1385,6 +1408,16 @@ void MainWindow::buildTransportBar() {
         h->addWidget(b);
         return b;
     };
+    for (auto [text, factor, tip] : {std::tuple{QStringLiteral("H+"), 1.25, tr("Taller tracks")},
+                                     std::tuple{QStringLiteral("H\u2212"), 0.8, tr("Shorter tracks")}}) {
+        auto *b = new QToolButton(bar);
+        b->setText(text);
+        b->setToolTip(tip);
+        const double f = factor;
+        connect(b, &QToolButton::clicked, m_multi, [this, f] { m_multi->scaleTrackHeights(f); });
+        h->addWidget(b);
+        m_multiOnlyWidgets << b;
+    }
     m_waveOnlyWidgets << textButton(QStringLiteral("A+"), m_ampInAction)
                       << textButton(QStringLiteral("A−"), m_ampOutAction);
     for (QAction *a : {m_zoomInAction, m_zoomOutAction, m_zoomSelAction, m_zoomFullAction})
@@ -1641,7 +1674,7 @@ void MainWindow::updateTitle() {
     // The editor's tab names what it shows, as upstream's ("Editor: No File").
     if (m_center)
         m_center->setTabText(0, m_session->isMultitrack()
-                                    ? tr("Multitrack: %1").arg(m_project->name())
+                                    ? tr("Editor: %1").arg(m_project->name())
                                     : m_session->isLoaded() ? tr("Editor: %1").arg(m_session->name()) : tr("Editor: No File"));
     if (m_session->isMultitrack()) {
         setWindowTitle(tr("%1%2 — Multitrack — AudiForm2QT")
@@ -1686,6 +1719,28 @@ void MainWindow::updateSelectionLabel() {
     m_selectionLabel->setText(tr("Sel %1–%2 (%3)")
                                   .arg(Prefs::clock(m_session, a), Prefs::clock(m_session, b), formatTime(b - a)));
     m_selectionLabel->show();
+}
+
+void MainWindow::updateInfoLabel() {
+    // As upstream's status line: the session's rate, tracks and length, or
+    // the file's rate, format, channels, length and size.
+    if (!m_infoLabel)
+        return;
+    QStringList parts;
+    if (m_session->isMultitrack()) {
+        if (m_project->hasSession()) {
+            parts << tr("%1 Hz session").arg(m_session->editor().mt_rate())
+                  << tr("%n track(s)", nullptr, int(m_project->tracks().size())) << formatTime(m_project->duration());
+        }
+    } else if (m_session->isLoaded()) {
+        const int ch = m_session->channels();
+        parts << tr("%1 Hz").arg(m_session->rate()) << tr("32-bit float")
+              << (ch == 1 ? tr("Mono") : ch == 2 ? tr("Stereo") : tr("%1 channels").arg(ch)) << formatTime(m_session->duration())
+              << QLocale().formattedDataSize(qint64(m_session->duration() * m_session->rate()) * ch * 4, 1,
+                                             QLocale::DataSizeTraditionalFormat);
+    }
+    m_infoLabel->setText(parts.join(QStringLiteral(" \u2022 ")));
+    m_infoLabel->setVisible(!parts.isEmpty());
 }
 
 void MainWindow::updateDevice() {

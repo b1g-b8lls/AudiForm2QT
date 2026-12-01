@@ -20,15 +20,76 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSignalBlocker>
-#include <QSlider>
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QSettings>
+#include <QVBoxLayout>
+#include "widgets/Chrome.h"
+#include "widgets/Knob.h"
 #include <QToolButton>
 #include <cmath>
 
 namespace {
 constexpr double kDefaultH = 84.0;
-constexpr int kGrip = 4; // bottom edge that resizes
+constexpr int kGrip = 4;   // bottom edge that resizes
+constexpr int kRowH = 22;  // upstream's ROW_H
+constexpr int kKey = 18;   // a header button's side
+
+QString qstr(const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); }
 
 QString dbText(float db) { return db <= -90 ? QStringLiteral("-inf dB") : QStringLiteral("%1 dB").arg(db, 0, 'f', 1); }
+
+// A combo box that lists its choices only when opened (devices and buses
+// come and go; listing them on every change would cost).
+class LazyCombo : public QComboBox {
+public:
+    explicit LazyCombo(QWidget *parent) : QComboBox(parent) {}
+    std::function<void()> fill;
+    void showPopup() override {
+        if (fill)
+            fill();
+        QComboBox::showPopup();
+    }
+};
+
+QToolButton *key(QWidget *parent, Chrome::Glyph g, const QString &tip, bool checkable = true) {
+    auto *b = new QToolButton(parent);
+    b->setObjectName("HeadKey");
+    b->setIcon(Chrome::icon(g));
+    b->setIconSize(QSize(13, 13));
+    b->setFixedSize(kKey, kKey);
+    b->setCheckable(checkable);
+    b->setToolTip(tip);
+    b->setFocusPolicy(Qt::NoFocus);
+    return b;
+}
+
+QLabel *glyphLabel(QWidget *parent, Chrome::Glyph g, const QString &tip = {}) {
+    auto *l = new QLabel(parent);
+    l->setPixmap(Chrome::icon(g).pixmap(QSize(13, 13), parent->devicePixelRatioF()));
+    l->setFixedWidth(16);
+    l->setAlignment(Qt::AlignCenter);
+    l->setToolTip(tip);
+    return l;
+}
+
+QFont smallFont(const QFont &f) {
+    QFont s = f;
+    s.setPointSizeF(std::max(7.0, f.pointSizeF() * 0.82));
+    return s;
+}
+
+QWidget *row(QWidget *parent, QHBoxLayout **h) {
+    auto *w = new QWidget(parent);
+    w->setFixedHeight(kRowH);
+    *h = new QHBoxLayout(w);
+    (*h)->setContentsMargins(0, 0, 0, 0);
+    (*h)->setSpacing(3);
+    return w;
+}
 } // namespace
 
 // --- One header ------------------------------------------------------------------------
@@ -36,43 +97,217 @@ QString dbText(float db) { return db <= -90 ? QStringLiteral("-inf dB") : QStrin
 TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m_project(project) {
     setAutoFillBackground(false);
     setMouseTracking(true);
-    auto *g = new QGridLayout(this);
-    g->setContentsMargins(10, 4, 4, kGrip + 2);
-    g->setHorizontalSpacing(3);
-    g->setVerticalSpacing(2);
-    m_name = new QLineEdit(this);
+    auto *v = new QVBoxLayout(this);
+    v->setContentsMargins(10, 3, 6, kGrip + 1);
+    v->setSpacing(2);
+    const QFont small = smallFont(font());
+
+    // The name and the keys, at every height.
+    QHBoxLayout *h = nullptr;
+    QWidget *top = row(this, &h);
+    m_kindIcon = new QLabel(top);
+    m_kindIcon->setFixedWidth(16);
+    m_name = new QLineEdit(top);
     m_name->setFrame(false);
     m_name->setReadOnly(true);
     m_name->setToolTip(tr("Double-click to rename"));
+    m_name->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; padding: 0; }"));
     m_name->installEventFilter(this);
-    m_mute = new QToolButton(this);
-    m_mute->setText(QStringLiteral("M"));
-    m_mute->setCheckable(true);
-    m_mute->setToolTip(tr("Mute"));
-    m_solo = new QToolButton(this);
-    m_solo->setText(QStringLiteral("S"));
-    m_solo->setCheckable(true);
-    m_solo->setToolTip(tr("Solo (Ctrl+click: this one only)"));
-    m_arm = new QToolButton(this);
-    m_arm->setText(QStringLiteral("R"));
-    m_arm->setCheckable(true);
-    m_arm->setToolTip(tr("Arm for recording (Record then records onto every armed track)"));
-    m_volume = new QSlider(Qt::Horizontal, this);
-    m_volume->setRange(-900, 120); // tenths of a dB
-    m_volume->setToolTip(tr("Volume (double-click a header's empty part for its menu)"));
-    m_pan = new QSlider(Qt::Horizontal, this);
+    m_mute = key(top, Chrome::Glyph::Speaker, tr("Mute"));
+    m_solo = key(top, Chrome::Glyph::Headphones, tr("Solo (Ctrl+click: this one only)"));
+    m_arm = key(top, Chrome::Glyph::Record, tr("Arm for recording (Record then records onto every armed track)"));
+    m_mono = key(top, Chrome::Glyph::Mono, tr("Mono: left and right folded to one centred signal"));
+    h->addWidget(m_kindIcon);
+    h->addWidget(m_name, 1);
+    h->setSpacing(1);
+    for (QToolButton *b : {m_mute, m_solo, m_arm, m_mono})
+        h->addWidget(b);
+    v->addWidget(top);
+
+    // Mix: level and pan dials.
+    m_mixRow = row(this, &h);
+    m_volume = new Knob(m_mixRow);
+    m_volume->setRange(-600, 120); // tenths of a dB, as upstream's dial
+    m_volume->setSingleStep(10);
+    m_volume->setDefaultValue(0);
+    m_volumeText = new QLabel(m_mixRow);
+    m_volumeText->setObjectName("Accent");
+    m_volumeText->setFont(small);
+    m_volumeText->setMinimumWidth(30);
+    m_volume->setValueLabel(m_volumeText, [](int v) {
+        return v <= -600 ? QStringLiteral("-inf") : QStringLiteral("%1%2").arg(v >= 0 ? "+" : "").arg(std::lround(v / 10.0));
+    });
+    m_volume->setToolTip(tr("Volume (dB). Double-click for 0 dB."));
+    m_pan = new Knob(m_mixRow);
     m_pan->setRange(-100, 100);
-    m_pan->setMaximumWidth(56);
-    m_pan->setToolTip(tr("Pan"));
-    g->addWidget(m_name, 0, 0, 1, 2);
-    g->addWidget(m_mute, 0, 2);
-    g->addWidget(m_solo, 0, 3);
-    g->addWidget(m_arm, 0, 4);
-    g->addWidget(m_volume, 1, 0);
-    g->addWidget(m_pan, 1, 1, 1, 4);
-    g->setRowStretch(2, 1);
+    m_pan->setSingleStep(5);
+    m_pan->setToolTip(tr("Pan. Double-click for centre."));
+    m_panText = new QLabel(m_mixRow);
+    m_panText->setObjectName("Accent");
+    m_panText->setFont(small);
+    m_pan->setValueLabel(m_panText, [](int v) { return QString::number(v); });
+    h->addWidget(glyphLabel(m_mixRow, Chrome::Glyph::Volume, tr("Volume")));
+    h->addWidget(m_volume);
+    h->addWidget(m_volumeText);
+    h->addSpacing(6);
+    h->addWidget(glyphLabel(m_mixRow, Chrome::Glyph::Pan, tr("Pan")));
+    h->addWidget(m_pan);
+    h->addWidget(m_panText);
+    h->addStretch(1);
+    v->addWidget(m_mixRow);
+
+    // A MIDI track's instrument.
+    m_instRow = row(this, &h);
+    m_instrument = new QPushButton(m_instRow);
+    m_instrument->setFont(small);
+    m_instrument->setToolTip(tr("The instrument that plays its notes"));
+    h->addWidget(glyphLabel(m_instRow, Chrome::Glyph::Midi));
+    h->addWidget(m_instrument, 1);
+    connect(m_instrument, &QPushButton::clicked, this, [this] {
+        InstrumentDialog dlg(m_project, m_track.id, this);
+        dlg.exec();
+    });
+    v->addWidget(m_instRow);
+
+    // Where it records from, and polarity.
+    m_inRow = row(this, &h);
+    auto *input = new LazyCombo(m_inRow);
+    m_input = input;
+    m_input->setFont(small);
+    m_input->setToolTip(tr("Where it records from"));
+    m_polarity = key(m_inRow, Chrome::Glyph::Polarity, tr("Invert polarity"));
+    h->addWidget(glyphLabel(m_inRow, Chrome::Glyph::In, tr("Input")));
+    h->addWidget(m_input, 1);
+    h->addWidget(m_polarity);
+    input->fill = [this] {
+        const QSignalBlocker b(m_input);
+        const QString cur = m_input->currentData().toString();
+        m_input->clear();
+        if (m_track.isMidi()) {
+            m_input->addItem(tr("All MIDI Inputs"), QString());
+            m_input->addItem(tr("No MIDI Input"), QStringLiteral("none"));
+            for (const rust::String &n : af2::midi_inputs())
+                m_input->addItem(qstr(n), qstr(n));
+        } else {
+            m_input->addItem(tr("Default input"), QString());
+            for (const af2::RecSource &r : af2::rec_sources())
+                m_input->addItem(qstr(r.label), qstr(r.line));
+        }
+        m_input->setCurrentIndex(std::max(0, m_input->findData(cur)));
+    };
+    connect(m_input, &QComboBox::activated, this, [this](int i) {
+        const QByteArray b = m_input->itemData(i).toString().toUtf8();
+        const rust::Str line(b.constData(), static_cast<size_t>(b.size()));
+        af2::Editor &ed = m_project->session()->editor();
+        if (m_track.isMidi() ? ed.mt_set_midi_input(m_track.id, line) : ed.rec_set_track_line(m_track.id, line))
+            m_project->notifyEdited();
+    });
+    connect(m_polarity, &QToolButton::clicked, this, [this](bool on) { m_project->setTrackFlag(m_track.id, 1, on); });
+    v->addWidget(m_inRow);
+
+    // Where it plays to.
+    m_outRow = row(this, &h);
+    auto *output = new LazyCombo(m_outRow);
+    m_output = output;
+    m_output->setFont(small);
+    m_output->setToolTip(tr("Output: the master or a bus"));
+    h->addWidget(glyphLabel(m_outRow, Chrome::Glyph::Out, tr("Output")));
+    h->addWidget(m_output, 1);
+    output->fill = [this] {
+        const QSignalBlocker b(m_output);
+        m_output->clear();
+        m_output->addItem(tr("Master"), qint64(-1));
+        for (const MtTrack &t : m_project->tracks())
+            if (t.isBus() && t.id != m_track.id)
+                m_output->addItem(t.name, static_cast<qint64>(t.id));
+        m_output->setCurrentIndex(std::max(0, m_output->findData(m_track.output)));
+    };
+    connect(m_output, &QComboBox::activated, this,
+            [this](int i) { m_project->setOutput(m_track.id, m_output->itemData(i).toLongLong()); });
+    v->addWidget(m_outRow);
+
+    // The automation mode and the lanes.
+    m_optRow = row(this, &h);
+    m_auto = new QComboBox(m_optRow);
+    m_auto->setFont(small);
+    m_auto->addItems({tr("Read"), tr("Write"), tr("Latch"), tr("Touch")});
+    m_auto->setToolTip(tr("Automation: Read plays the lanes; Write, Latch and Touch record the volume and pan "
+                          "you move while playing."));
+    m_lanes = new QToolButton(m_optRow);
+    m_lanes->setObjectName("Flat");
+    m_lanes->setText(tr("Lanes"));
+    m_lanes->setFont(small);
+    m_lanes->setCheckable(true);
+    m_lanes->setToolTip(tr("Show or hide this track's automation lanes over its clips"));
+    m_lanesMenu = new QToolButton(m_optRow);
+    m_lanesMenu->setObjectName("Flat");
+    m_lanesMenu->setText(QStringLiteral("▾"));
+    m_lanesMenu->setFont(small);
+    m_lanesMenu->setPopupMode(QToolButton::InstantPopup);
+    m_lanesMenu->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
+    auto *lanesMenu = new QMenu(m_lanesMenu);
+    connect(lanesMenu, &QMenu::aboutToShow, this, [this, lanesMenu] {
+        lanesMenu->clear();
+        const qint64 id = static_cast<qint64>(m_track.id);
+        QMenu *add = lanesMenu->addMenu(tr("Add Lane"));
+        add->addAction(tr("Volume"), this, [this, id] { m_project->setShownLane(id, m_project->addLane(id, 0)); });
+        add->addAction(tr("Pan"), this, [this, id] { m_project->setShownLane(id, m_project->addLane(id, 1)); });
+        const QList<MtLane> lanes = m_project->lanes(id);
+        if (!lanes.isEmpty())
+            lanesMenu->addSeparator();
+        for (int i = 0; i < lanes.size(); ++i) {
+            QAction *a = lanesMenu->addAction(lanes[i].label, this, [this, id, i] {
+                m_project->setShownLane(id, i);
+                m_project->showLanes(m_track.id, true);
+            });
+            a->setCheckable(true);
+            a->setChecked(i == m_project->shownLane(id));
+        }
+    });
+    m_lanesMenu->setMenu(lanesMenu);
+    h->addWidget(m_auto);
+    h->addWidget(m_lanes);
+    h->addWidget(m_lanesMenu);
+    h->addStretch(1);
+    connect(m_auto, &QComboBox::activated, this, [this](int m) { m_project->setAutomationMode(m_track.id, m); });
+    connect(m_lanes, &QToolButton::clicked, this, [this](bool on) { m_project->showLanes(m_track.id, on); });
+    v->addWidget(m_optRow);
+
+    // Sends.
+    m_sendRow = row(this, &h);
+    m_send = new QToolButton(m_sendRow);
+    m_send->setObjectName("Flat");
+    m_send->setFont(small);
+    m_send->setPopupMode(QToolButton::InstantPopup);
+    m_send->setStyleSheet(QStringLiteral("QToolButton::menu-indicator { image: none; width: 0; }"));
+    m_send->setToolTip(tr("A send to a bus"));
+    auto *sendMenu = new QMenu(m_send);
+    connect(sendMenu, &QMenu::aboutToShow, this, [this, sendMenu] {
+        sendMenu->clear();
+        for (const MtTrack &b : m_project->tracks())
+            if (b.isBus() && b.id != m_track.id)
+                sendMenu->addAction(b.name, this, [this, bus = b.id] { m_project->addSend(m_track.id, bus); });
+        if (sendMenu->isEmpty())
+            sendMenu->addAction(tr("Add a bus first"))->setEnabled(false);
+    });
+    m_send->setMenu(sendMenu);
+    h->addWidget(m_send);
+    h->addStretch(1);
+    v->addWidget(m_sendRow);
+
+    // Effects view: the rack, by name.
+    m_fxRow = new QWidget(this);
+    auto *fh = new QVBoxLayout(m_fxRow);
+    fh->setContentsMargins(18, 0, 0, 0);
+    m_fxList = new QLabel(m_fxRow);
+    m_fxList->setFont(small);
+    m_fxList->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    fh->addWidget(m_fxList);
+    v->addWidget(m_fxRow, 1);
+    v->addStretch(0);
 
     connect(m_mute, &QToolButton::clicked, this, [this](bool on) { m_project->setMute(m_track.id, on); });
+    connect(m_mono, &QToolButton::clicked, this, [this](bool on) { m_project->setTrackFlag(m_track.id, 0, on); });
     connect(m_arm, &QToolButton::clicked, this, [this](bool on) {
         if (m_project->session()->editor().mt_set_armed(m_track.id, on))
             m_project->notifyEdited();
@@ -81,25 +316,24 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
         m_project->setSolo(m_track.id, on,
                               Prefs::exclusiveSolo() || (QGuiApplication::keyboardModifiers() & Qt::ControlModifier));
     });
-    connect(m_volume, &QSlider::sliderPressed, m_project, &Project::beginLive);
-    connect(m_volume, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_volume, &QAbstractSlider::sliderPressed, m_project, &Project::beginLive);
+    connect(m_volume, &QAbstractSlider::valueChanged, this, [this](int v) {
         if (!m_volume->isSliderDown())
             m_project->beginLive();
-        m_project->setVolume(m_track.id, v / 10.0f);
-        m_volume->setToolTip(tr("Volume: %1").arg(dbText(v / 10.0f)));
+        m_project->setVolume(m_track.id, v <= -600 ? -120.0f : v / 10.0f);
         if (!m_volume->isSliderDown())
             m_project->endGesture(tr("Volume")); // keys and wheel: a step each
     });
-    connect(m_volume, &QSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Volume")); });
-    connect(m_pan, &QSlider::sliderPressed, m_project, &Project::beginLive);
-    connect(m_pan, &QSlider::valueChanged, this, [this](int v) {
+    connect(m_volume, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Volume")); });
+    connect(m_pan, &QAbstractSlider::sliderPressed, m_project, &Project::beginLive);
+    connect(m_pan, &QAbstractSlider::valueChanged, this, [this](int v) {
         if (!m_pan->isSliderDown())
             m_project->beginLive();
         m_project->setPan(m_track.id, v / 100.0f);
         if (!m_pan->isSliderDown())
             m_project->endGesture(tr("Pan"));
     });
-    connect(m_pan, &QSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Pan")); });
+    connect(m_pan, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Pan")); });
     connect(m_name, &QLineEdit::editingFinished, this, [this] {
         if (m_name->isReadOnly())
             return;
@@ -117,21 +351,101 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     m_row = row;
     if (m_name->isReadOnly())
         m_name->setText(t.name);
-    const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan), b5(m_arm);
+    const af2::TrackOptions o = m_project->trackOptions(t.id);
+    af2::Editor &ed = m_project->session()->editor();
+    const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan), b5(m_arm), b6(m_mono), b7(m_polarity),
+        b8(m_lanes), b9(m_auto), b10(m_input), b11(m_output);
+    m_kindIcon->setPixmap(Chrome::icon(t.isBus() ? Chrome::Glyph::Bus : t.isMidi() ? Chrome::Glyph::Midi : Chrome::Glyph::Wave)
+                              .pixmap(QSize(14, 14), devicePixelRatioF()));
+    m_kindIcon->setToolTip(t.isBus() ? tr("Bus") : t.isMidi() ? tr("MIDI track") : tr("Audio track"));
     m_arm->setVisible(!t.isBus());
-    m_arm->setChecked(m_project->session()->editor().mt_armed(t.id));
+    m_arm->setChecked(ed.mt_armed(t.id));
     m_mute->setChecked(t.mute);
     m_solo->setChecked(t.solo);
+    m_mono->setChecked(o.mono);
+    m_polarity->setChecked(o.polarity);
+    m_polarity->setVisible(!t.isMidi());
     if (!m_volume->isSliderDown())
-        m_volume->setValue(static_cast<int>(std::lround(t.volumeDb * 10)));
+        m_volume->setValue(t.volumeDb <= -60 ? -600 : static_cast<int>(std::lround(t.volumeDb * 10)));
     if (!m_pan->isSliderDown())
         m_pan->setValue(static_cast<int>(std::lround(t.pan * 100)));
-    m_volume->setToolTip(tr("Volume: %1").arg(dbText(t.volumeDb)));
-    const bool roomy = t.height >= 52;
-    m_volume->setVisible(roomy);
-    m_pan->setVisible(roomy);
+    m_volume->setToolTip(tr("Volume: %1. Double-click for 0 dB.").arg(dbText(t.volumeDb)));
+    m_auto->setCurrentIndex(std::clamp(int(o.automation), 0, 3));
+    m_lanes->setChecked(o.show_lanes);
+    // The input and output boxes show the current one; they list the rest when opened.
+    if (!m_input->view()->isVisible()) {
+        m_input->clear();
+        if (t.isMidi()) {
+            const QString in = qstr(ed.mt_midi_input(t.id));
+            m_input->addItem(in.isEmpty() ? tr("All MIDI Inputs") : in == QLatin1String("none") ? tr("No MIDI Input") : in, in);
+        } else {
+            const QString line = qstr(ed.rec_track_line(t.id));
+            m_input->addItem(line.isEmpty() ? tr("Default input") : line, line);
+        }
+    }
+    if (!m_output->view()->isVisible()) {
+        m_output->clear();
+        QString out = tr("Master");
+        for (const MtTrack &b : m_project->tracks())
+            if (static_cast<qint64>(b.id) == t.output)
+                out = b.name;
+        m_output->addItem(out, t.output);
+    }
+    if (t.isMidi()) {
+        const rust::String plug = ed.mt_instrument_plugin(t.id);
+        const rust::Vec<int32_t> cur = ed.mt_instrument(t.id);
+        QString name = qstr(plug);
+        if (name.isEmpty() && cur.size() == 2) {
+            const auto models = af2::synth_models();
+            const auto kits = af2::drum_kits();
+            if (cur[1] >= 0 && size_t(cur[1]) < kits.size())
+                name = tr("Drums: %1").arg(qstr(kits[cur[1]]));
+            else if (cur[0] >= 0 && size_t(cur[0]) < models.size())
+                name = qstr(models[cur[0]]);
+        }
+        m_instrument->setText(name.isEmpty() ? tr("Instrument…") : name);
+    }
+    const int sends = static_cast<int>(m_project->sends(t.id).size());
+    m_send->setText(sends > 0 ? tr("+ Send (%1)").arg(sends) : tr("+ Send"));
+    if (TrackHeaders::view() == TrackHeaders::Effects) {
+        QStringList names;
+        int k = 0;
+        for (const af2::SlotInfo &si : ed.rack_slots(0, t.id))
+            names << QStringLiteral("%1. %2").arg(++k).arg(qstr(si.name));
+        m_fxList->setText(names.isEmpty() ? tr("No effects: add one in the Effects panel") : names.join('\n'));
+    }
+    fitRows();
     QWidget::show();
     update();
+}
+
+void TrackHeader::resizeEvent(QResizeEvent *) { fitRows(); }
+
+void TrackHeader::fitRows() {
+    // Rows come and go with the track's height, in order of use, only when
+    // a whole row fits (none is ever cut off), as upstream's.
+    const TrackHeaders::View view = TrackHeaders::view();
+    QList<QWidget *> order;
+    if (view == TrackHeaders::Mix)
+        order << m_mixRow;
+    if (m_track.isMidi() && view != TrackHeaders::Effects)
+        order << m_instRow;
+    if (!m_track.isBus() && view != TrackHeaders::Effects)
+        order << m_inRow;
+    if (view != TrackHeaders::Effects)
+        order << m_outRow;
+    if (view == TrackHeaders::Mix)
+        order << m_optRow;
+    if (view != TrackHeaders::Effects)
+        order << m_sendRow;
+    int room = height() - 3 - kGrip - 1 - kRowH;
+    for (QWidget *w : {m_mixRow, m_instRow, m_inRow, m_outRow, m_optRow, m_sendRow}) {
+        const bool fits = order.contains(w) && room >= kRowH + 2;
+        if (fits)
+            room -= kRowH + 2;
+        w->setVisible(fits);
+    }
+    m_fxRow->setVisible(view == TrackHeaders::Effects && room >= kRowH);
 }
 
 bool TrackHeader::eventFilter(QObject *watched, QEvent *e) {
@@ -158,24 +472,6 @@ void TrackHeader::paintEvent(QPaintEvent *) {
     p.fillRect(QRect(0, 0, 5, height()), m_track.color);
     p.setPen(pal.color(QPalette::Mid));
     p.drawLine(0, height() - 1, width(), height() - 1);
-    const int mode = m_project->trackOptions(m_track.id).automation;
-    if (m_track.isBus() || !m_track.heard || m_track.output >= 0 || m_track.sends > 0 || mode != 0) {
-        QStringList tags;
-        static const char *modes[] = {"", "Write", "Latch", "Touch"};
-        if (mode > 0 && mode < 4)
-            tags << QObject::tr(modes[mode]);
-        if (m_track.isBus())
-            tags << tr("Bus");
-        if (m_track.output >= 0)
-            tags << tr("→ bus");
-        if (m_track.sends > 0)
-            tags << tr("%n send(s)", nullptr, m_track.sends);
-        p.setPen(pal.color(QPalette::PlaceholderText));
-        QFont f = font();
-        f.setPointSizeF(std::max(6.0, f.pointSizeF() - 1.5));
-        p.setFont(f);
-        p.drawText(rect().adjusted(10, 0, -4, -kGrip - 1), Qt::AlignBottom | Qt::AlignLeft, tags.join(QStringLiteral(" · ")));
-    }
 }
 
 void TrackHeader::mousePressEvent(QMouseEvent *e) {
@@ -517,6 +813,15 @@ TrackHeaders::TrackHeaders(Project *project, QWidget *parent) : QWidget(parent),
 }
 
 TrackHeader *TrackHeaders::header(int row) const { return m_headers.value(row); }
+
+TrackHeaders::View TrackHeaders::view() {
+    return static_cast<View>(std::clamp(QSettings().value("multitrack/headerView", 0).toInt(), 0, 2));
+}
+
+void TrackHeaders::setView(View v) {
+    QSettings().setValue("multitrack/headerView", int(v));
+    reload();
+}
 
 void TrackHeaders::setScroll(int px) {
     m_scroll = px;

@@ -170,6 +170,97 @@ void drawGlyph(QPainter &p, Glyph g, const QColor &c) {
                                            std::array{2.5, 13.5, 1.0, -1.0}, std::array{13.5, 13.5, -1.0, -1.0}})
             p.drawPolyline(QPolygonF({QPointF(x + 4 * dx, y), QPointF(x, y), QPointF(x, y + 4 * dy)}));
         break;
+    case Glyph::Speaker:
+        fill(QPolygonF(QRectF(2.5, 6, 3, 4)));
+        fill(QPolygonF({QPointF(5.5, 6), QPointF(9, 3), QPointF(9, 13), QPointF(5.5, 10)}));
+        p.drawLine(QPointF(10.8, 6), QPointF(14, 10));
+        p.drawLine(QPointF(10.8, 10), QPointF(14, 6));
+        break;
+    case Glyph::Headphones:
+        p.drawArc(QRectF(3, 3, 10, 10), 0, 180 * 16);
+        fill(QPolygonF(QRectF(2.3, 8, 3, 5)));
+        fill(QPolygonF(QRectF(10.7, 8, 3, 5)));
+        break;
+    case Glyph::Mono:
+        p.drawEllipse(QPointF(8, 8), 4.6, 4.6);
+        p.setBrush(c);
+        p.drawEllipse(QPointF(8, 8), 1.2, 1.2);
+        p.setBrush(Qt::NoBrush);
+        break;
+    case Glyph::Polarity:
+        p.drawEllipse(QPointF(8, 8), 4.4, 4.4);
+        p.drawLine(QPointF(3, 13), QPointF(13, 3));
+        break;
+    case Glyph::Monitor:
+        p.setBrush(c);
+        p.drawEllipse(QPointF(8, 8), 1.6, 1.6);
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(QRectF(4, 4, 8, 8), -50 * 16, 100 * 16);
+        p.drawArc(QRectF(4, 4, 8, 8), 130 * 16, 100 * 16);
+        p.drawArc(QRectF(1.5, 1.5, 13, 13), -50 * 16, 100 * 16);
+        p.drawArc(QRectF(1.5, 1.5, 13, 13), 130 * 16, 100 * 16);
+        break;
+    case Glyph::Wave:
+        for (int i = 0; i < 6; ++i) {
+            static const double hs[] = {3, 7, 11, 8, 5, 2.5};
+            const double x = 3 + i * 2;
+            p.drawLine(QPointF(x, 8 - hs[i] / 2), QPointF(x, 8 + hs[i] / 2));
+        }
+        break;
+    case Glyph::Midi:
+        p.drawRoundedRect(QRectF(2.5, 4, 11, 8), 1, 1);
+        for (double x : {5.5, 8.0, 10.5})
+            p.drawLine(QPointF(x, 4), QPointF(x, 9));
+        break;
+    case Glyph::Bus:
+        p.drawLine(QPointF(2.5, 4), QPointF(8, 8));
+        p.drawLine(QPointF(2.5, 12), QPointF(8, 8));
+        p.drawLine(QPointF(8, 8), QPointF(13.5, 8));
+        break;
+    case Glyph::Volume:
+        for (int i = 0; i < 4; ++i) {
+            const double x = 3.5 + i * 3, h = 3 + i * 3;
+            p.drawLine(QPointF(x, 13), QPointF(x, 13 - h));
+        }
+        break;
+    case Glyph::Pan:
+        p.drawLine(QPointF(2.5, 4), QPointF(2.5, 12));
+        p.drawLine(QPointF(13.5, 4), QPointF(13.5, 12));
+        p.drawEllipse(QPointF(8, 8), 2.2, 2.2);
+        break;
+    case Glyph::In:
+        p.drawLine(QPointF(2.5, 8), QPointF(12, 8));
+        arrowHead(QPointF(13.5, 8), 0, 3.2);
+        break;
+    case Glyph::Out:
+        p.drawLine(QPointF(4, 8), QPointF(13.5, 8));
+        arrowHead(QPointF(2.5, 8), 180, 3.2);
+        break;
+    case Glyph::Mix:
+        for (int i = 0; i < 3; ++i) {
+            const double x = 4 + i * 4;
+            static const double knob[] = {10, 5, 8};
+            p.drawLine(QPointF(x, 2.5), QPointF(x, 13.5));
+            fill(QPolygonF(QRectF(x - 1.6, knob[i] - 1.2, 3.2, 2.4)));
+        }
+        break;
+    case Glyph::Routing:
+        p.drawLine(QPointF(2.5, 5.5), QPointF(12, 5.5));
+        arrowHead(QPointF(13.5, 5.5), 0, 2.8);
+        p.drawLine(QPointF(4, 10.5), QPointF(13.5, 10.5));
+        arrowHead(QPointF(2.5, 10.5), 180, 2.8);
+        break;
+    case Glyph::Metronome:
+        p.drawPolygon(QPolygonF({QPointF(5.5, 2.5), QPointF(10.5, 2.5), QPointF(13, 13.5), QPointF(3, 13.5)}));
+        p.drawLine(QPointF(8, 11), QPointF(11.5, 4));
+        break;
+    case Glyph::Snap:
+        p.drawArc(QRectF(3.5, 2.5, 9, 9), 180 * 16, 180 * 16);
+        p.drawLine(QPointF(3.5, 7), QPointF(3.5, 3));
+        p.drawLine(QPointF(12.5, 7), QPointF(12.5, 3));
+        p.drawLine(QPointF(2, 3), QPointF(5, 3));
+        p.drawLine(QPointF(11, 3), QPointF(14, 3));
+        break;
     case Glyph::Plus:
         p.drawLine(QPointF(8, 3.5), QPointF(8, 12.5));
         [[fallthrough]];
@@ -394,6 +485,12 @@ QStatusBar::item { border: none; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { border: 1px solid %3; border-radius: 2px; padding: 2px 4px; background: %10; }
 QHeaderView::section { background: %2; color: %9; border: none; padding: 2px 4px; }
 QLabel#Hint { color: %9; }
+QLabel#Accent { color: %5; }
+QToolButton#HeadKey { background: %6; border: 1px solid %3; border-radius: 2px; padding: 0; }
+QToolButton#HeadKey:hover { background: %7; }
+QToolButton#HeadKey:checked { background: %8; border-color: %5; }
+QWidget#HeaderStrip, QWidget#MasterHeader { background: %2; }
+QWidget#MasterHeader { border-top: 1px solid %3; }
 QFrame#TransportBar { background: %2; border-top: 1px solid %3; }
 QFrame#TransportBar QToolButton { background: %6; border: 1px solid %3; border-radius: 2px; padding: 3px; min-width: 22px; }
 QFrame#TransportBar QToolButton:hover { background: %7; }

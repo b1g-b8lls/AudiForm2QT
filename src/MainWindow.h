@@ -123,6 +123,7 @@ private:
     void updateTime();
     void updateSelectionLabel();
     void updateDevice();
+    void updateInfoLabel();
     void updateActions();
     void updateHarmonicsButton();
     void showAbout();
@@ -204,7 +205,10 @@ private:
     QAction *m_zoomInAction = nullptr, *m_zoomOutAction = nullptr, *m_zoomFullAction = nullptr;
     QAction *m_ampInAction = nullptr, *m_ampOutAction = nullptr;
     QMenu *m_recSourceMenu = nullptr;
-    QList<QWidget *> m_waveOnlyWidgets; // transport buttons for the Waveform editor only
+    QList<QWidget *> m_waveOnlyWidgets;
+    QList<QWidget *> m_multiOnlyWidgets;
+    QLabel *m_infoLabel = nullptr;
+    bool m_sessionAnnounced = false; // transport buttons for the Waveform editor only
     QLabel *m_selectionLabel = nullptr;
     QLabel *m_deviceLabel = nullptr;
     QProgressBar *m_progress = nullptr;

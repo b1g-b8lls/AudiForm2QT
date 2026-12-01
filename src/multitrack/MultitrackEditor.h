@@ -10,6 +10,36 @@ class QScrollBar;
 class TimeRuler;
 class TimeView;
 class TrackHeaders;
+class Knob;
+class QLabel;
+class QToolButton;
+
+class HeaderStrip : public QWidget {
+    Q_OBJECT
+public:
+    HeaderStrip(Project *project, TrackHeaders *headers, QWidget *parent);
+
+private:
+    void sync();
+    Project *m_project;
+    QToolButton *m_metronome;
+};
+
+class MasterHeader : public QWidget {
+    Q_OBJECT
+public:
+    MasterHeader(Project *project, QWidget *parent);
+Q_SIGNALS:
+    void rackRequested();
+
+private:
+    void sync();
+    Project *m_project;
+    Knob *m_volume, *m_pan;
+    QToolButton *m_fx, *m_mono, *m_invert;
+    QLabel *m_device;
+    bool m_syncing = false;
+};
 
 // The Multitrack editor: the ruler over the lanes, the track headers
 // beside them, and the scrollbars; its own time view (it reaches past
@@ -26,6 +56,10 @@ public:
     TrackHeaders *headers() const { return m_headers; }
     TimeRuler *ruler() const { return m_ruler; }
 
+    MasterHeader *masterHeader() const { return m_master; }
+    void scaleTrackHeights(double factor);
+Q_SIGNALS:
+    void masterRackRequested();
 public Q_SLOTS:
     void zoomIn();
     void zoomOut();
@@ -44,4 +78,5 @@ private:
     MultitrackView *m_lanes;
     QScrollBar *m_hscroll;
     QScrollBar *m_vscroll;
+    MasterHeader *m_master;
 };

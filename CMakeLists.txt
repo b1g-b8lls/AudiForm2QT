@@ -77,6 +77,7 @@ qt_add_library(af2qt_ui STATIC
     src/views/WaveformView.cpp src/views/WaveformView.h
     src/views/WheelInput.h
     src/widgets/Chrome.cpp src/widgets/Chrome.h
+    src/widgets/Knob.cpp src/widgets/Knob.h
     src/widgets/LevelMeter.cpp src/widgets/LevelMeter.h
     src/widgets/AnalysisPanels.cpp src/widgets/AnalysisPanels.h
     src/widgets/DiagnosticsPanel.cpp src/widgets/DiagnosticsPanel.h

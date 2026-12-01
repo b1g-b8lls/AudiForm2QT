@@ -21,6 +21,10 @@ enum class Glyph {
     Stop, Play, Pause, ToStart, Rewind, Forward, ToEnd, Record, Loop, Down,
     Move, Razor, IBeam, Box, Lasso, Brush, Spot,
     Undo, Redo, Save, Trash, Power, ZoomSel, ZoomFull, Plus, Minus,
+    // Track headers.
+    Speaker, Headphones, Mono, Polarity, Wave, Midi, Bus, Volume, Pan, In, Out, Monitor,
+    // The strip over them.
+    Mix, Routing, Metronome, Snap,
 };
 
 // An icon drawn in the palette's text colour (accent when checked, dim

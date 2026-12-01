@@ -12,6 +12,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QSettings>
 #include <QUrl>
 #include <QWheelEvent>
 #include <cmath>
@@ -296,7 +297,12 @@ void MultitrackView::drawLane(QPainter &p, const ShownLane &s) {
     p.drawText(a.adjusted(4, 0, 0, 0), Qt::AlignLeft | Qt::AlignTop, l.label + (l.enabled ? QString() : tr(" (off)")));
 }
 
-double MultitrackView::snapTol() const { return kSnapPx * m_view->length() / std::max(1, width()); }
+double MultitrackView::snapTol() const {
+    // Off by the strip's Snapping button.
+    if (!QSettings().value("multitrack/snap", true).toBool())
+        return 0.0;
+    return kSnapPx * m_view->length() / std::max(1, width());
+}
 double MultitrackView::rulerStep() const { return TimeRuler::labelStep(m_view->length(), width()); }
 
 // --- Painting -----------------------------------------------------------------------------
@@ -510,6 +516,12 @@ void MultitrackView::paintEvent(QPaintEvent *) {
     if (m_playhead >= 0) {
         p.setPen(QPen(pal.color(QPalette::Accent), 2));
         p.drawLine(QPointF(timeToX(m_playhead), 0), QPointF(timeToX(m_playhead), height()));
+    }
+    // An empty session: what to do, as upstream's.
+    if (m_clips.isEmpty()) {
+        p.setPen(pal.color(QPalette::PlaceholderText));
+        p.drawText(rect(), Qt::AlignCenter,
+                   tr("Drag files here from the Files panel or the file manager, or open a .sesx / .audfrm / .af2 session"));
     }
 }
 
