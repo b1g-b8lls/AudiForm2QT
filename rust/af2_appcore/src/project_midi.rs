@@ -295,6 +295,15 @@ impl Project {
         })
     }
 
+    /// Changes a track's instrument without an undo step of its own (inside
+    /// a `begin_live` gesture, which `end_drag` makes one step).
+    pub fn set_instrument_live(&mut self, track: TrackId, f: impl FnOnce(&mut af2_core::midi::Instrument)) {
+        if let Some(t) = self.session.track_mut(track) {
+            f(&mut t.instrument);
+        }
+        self.changed_live();
+    }
+
     pub fn set_metronome(&mut self, on: bool) -> bool {
         self.edit(if on { "Metronome on" } else { "Metronome off" }, |s| s.tempo.metronome = on)
     }

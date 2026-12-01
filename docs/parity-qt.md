@@ -80,8 +80,9 @@ Roughly by how much they'd matter to a user.
     bend and more), drum names on drum-kit tracks, notes heard as they are
     drawn and moved and the keys when clicked ✅
   - not yet ⬜: MIDI keyboard input (`midi_in.rs`)
-- ⬜ **Synth and drum editors** (`synth_ui.rs`, `drums_ui.rs`): the built-in
-  synth models and kits can be picked but not edited
+- ✅ **Instrument window**: every control of the built-in synth (upstream's
+  sections and ranges) and each drum part's level and tuning; upstream's
+  live waveform picture and drawn filter/envelope curves are not drawn
 - ✅ **Tempo**: the tempo map (changes at bars, glides), a bars-and-beats
   ruler and clock
 - ⬜ Clip automation lanes (track lanes are done) (`clip_lanes.rs`)

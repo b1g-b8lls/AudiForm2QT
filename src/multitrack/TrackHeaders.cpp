@@ -3,6 +3,7 @@
 #include "multitrack/TrackHeaders.h"
 
 #include "Prefs.h"
+#include "dialogs/InstrumentDialog.h"
 
 #include <QActionGroup>
 #include <QColorDialog>
@@ -374,6 +375,11 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
             grp->addAction(a);
             ++k;
         }
+        inst->addSeparator();
+        inst->addAction(QObject::tr("Edit Instrument…"), parent, [p, id, parent] {
+            InstrumentDialog dlg(p, id, parent);
+            dlg.exec();
+        })->setEnabled(curPlug.isEmpty());
         // Instrument plug-ins (VST3 / VST 2), each in a host process.
         bool anyPlug = false;
         for (const af2::PluginEntry &e : af2::plugin_list()) {

@@ -8,7 +8,7 @@
 use af2_core::midi::{note_name, MidiNote};
 use af2_core::TrackKind;
 
-use crate::ffi::{NoteInfo, TempoChangeInfo, TempoInfo};
+use crate::ffi::{NoteInfo, SynthParam, TempoChangeInfo, TempoInfo};
 use crate::Editor;
 
 pub fn synth_models() -> Vec<String> {
@@ -21,6 +21,27 @@ pub fn drum_kits() -> Vec<String> {
 
 pub fn midi_note_name(pitch: u8) -> String {
     note_name(pitch)
+}
+
+/// The synth's controls, for a window built from them.
+pub fn synth_params() -> Vec<SynthParam> {
+    use af2_appcore::synth_params::{params, Kind};
+    params()
+        .into_iter()
+        .map(|p| {
+            let (kind, min, max, def, log, choices) = match p.kind {
+                Kind::Num(lo, hi, d, l) => (0, lo, hi, d, l, Vec::new()),
+                Kind::Int(lo, hi) => (1, lo as f64, hi as f64, 0.0, false, Vec::new()),
+                Kind::Choice(o) => (2, 0.0, 0.0, 0.0, false, o.iter().map(|s| s.to_string()).collect()),
+                Kind::Toggle => (3, 0.0, 1.0, 0.0, false, Vec::new()),
+            };
+            SynthParam { section: p.section.into(), key: p.key.into(), label: p.label.into(), kind, min, max, def, log, choices }
+        })
+        .collect()
+}
+
+pub fn drum_parts() -> Vec<String> {
+    af2_appcore::synth_params::drum_parts().into_iter().map(String::from).collect()
 }
 
 /// A key's General MIDI drum name ("" for none).
@@ -335,6 +356,42 @@ impl Editor {
     /// Seconds where bar `bar` (from 0) starts on the session's tempo map.
     pub(crate) fn mt_bar_secs(&self, bar: u32) -> f64 {
         self.multi.project.as_ref().map_or(bar as f64 * 2.0, |p| p.session.tempo.secs(p.session.tempo.bar_start(bar)))
+    }
+
+    /// A synth control's value as text (see `af2_appcore::synth_params`).
+    pub(crate) fn mt_synth_get(&self, track: u64, key: &str) -> String {
+        self.multi
+            .project
+            .as_ref()
+            .and_then(|p| p.session.tracks.iter().find(|t| t.id == track))
+            .and_then(|t| af2_appcore::synth_params::get(&t.instrument, key))
+            .unwrap_or_default()
+    }
+
+    /// Sets a synth control (inside `mt_begin_live` .. `mt_end_drag`).
+    pub(crate) fn mt_synth_set(&mut self, track: u64, key: &str, text: &str) -> bool {
+        let mut ok = false;
+        if let Some(p) = self.multi.project.as_mut() {
+            p.set_instrument_live(track, |i| ok = af2_appcore::synth_params::set(i, key, text));
+        }
+        self.mt_edited(ok)
+    }
+
+    /// The drum part's [level dB, tuning semitones].
+    pub(crate) fn mt_drum_part(&self, track: u64, part: u32) -> Vec<f32> {
+        let Some(t) = self.multi.project.as_ref().and_then(|p| p.session.tracks.iter().find(|t| t.id == track)) else {
+            return vec![0.0, 0.0];
+        };
+        let (l, tu) = af2_appcore::synth_params::drum_part(&t.instrument.kit_mix, part as usize);
+        vec![l, tu]
+    }
+
+    /// Sets a drum part's level and tuning (inside a live gesture).
+    pub(crate) fn mt_set_drum_part(&mut self, track: u64, part: u32, level_db: f32, tune: f32) {
+        if let Some(p) = self.multi.project.as_mut() {
+            p.set_instrument_live(track, |i| af2_appcore::synth_params::set_drum_part(&mut i.kit_mix, part as usize, level_db, tune));
+        }
+        self.mt_edited(true);
     }
 
     pub(crate) fn mt_set_metronome(&mut self, on: bool) -> bool {

@@ -22,6 +22,7 @@ pub mod record;
 pub mod separate;
 pub mod spec_sel;
 pub mod spoken;
+pub mod synth_params;
 pub mod spectral;
 pub mod classic_themes;
 pub mod theme;

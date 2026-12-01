@@ -55,6 +55,7 @@ qt_add_library(af2qt_ui STATIC
     src/dialogs/EffectDialog.cpp src/dialogs/EffectDialog.h
     src/dialogs/ExportDialog.cpp src/dialogs/ExportDialog.h
     src/dialogs/GenerateDialog.cpp src/dialogs/GenerateDialog.h
+    src/dialogs/InstrumentDialog.cpp src/dialogs/InstrumentDialog.h
     src/dialogs/PluginManagerDialog.cpp src/dialogs/PluginManagerDialog.h
     src/dialogs/PreferencesDialog.cpp src/dialogs/PreferencesDialog.h
     src/dialogs/SpokenWordDialog.cpp src/dialogs/SpokenWordDialog.h

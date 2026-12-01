@@ -61,6 +61,7 @@
 #include "widgets/DiagnosticsPanel.h"
 #include "widgets/EqGraph.h"
 #include "multitrack/OverviewStrip.h"
+#include "dialogs/InstrumentDialog.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
@@ -1601,6 +1602,32 @@ private Q_SLOTS:
         pr()->notifyEdited();
         QVERIFY(g->drums());
         QCOMPARE(g->keysW(), PianoGrid::kDrumKeysW);
+    }
+
+    void instrumentWindow() {
+        multitrackWithClip();
+        const quint64 midi = pr()->addMidiTrack();
+        InstrumentDialog dlg(pr(), midi, m_win);
+        auto *cut = dlg.findChild<QDoubleSpinBox *>("Synth_cut");
+        QVERIFY(cut);
+        cut->setValue(1200);
+        QCOMPARE(std::stod(std::string(s()->editor().mt_synth_get(midi, "cut"))), 1200.0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Synth settings"));
+        dlg.setControl("o2wave", "Square");
+        QCOMPARE(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString(), QStringLiteral("Square"));
+        dlg.setControl("o1oct", "-1");
+        QCOMPARE(dlg.findChild<QSpinBox *>("Synth_o1oct")->value(), -1);
+        // One step back: the octave as it was.
+        s()->undo();
+        QCOMPARE(s()->editor().mt_synth_get(midi, "o1oct"), rust::String("0"));
+        // A drum kit: each part's level.
+        QVERIFY(s()->editor().mt_set_drum_kit(midi, 0));
+        InstrumentDialog drums(pr(), midi, m_win);
+        auto *snare = drums.findChild<QDoubleSpinBox *>("DrumLevel1");
+        QVERIFY(snare);
+        snare->setValue(-6);
+        QCOMPARE(s()->editor().mt_drum_part(midi, 1)[0], -6.0f);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Drum kit settings"));
     }
 
     void autosaveOffersNothingFromThisRun() {

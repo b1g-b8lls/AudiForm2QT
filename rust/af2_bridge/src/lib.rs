@@ -48,7 +48,7 @@ use prefs::audio_devices;
 use stems::sep_folders;
 use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
-use midi::{drum_kits, gm_drum_name, midi_controllers, midi_note_name, synth_models};
+use midi::{drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
@@ -598,6 +598,20 @@ mod ffi {
         meter_high: u32,
         track_colors: Vec<u32>,
         font_scale: f32,
+    }
+
+    /// A control of the built-in synth: kind 0 number (min, max, def, log),
+    /// 1 whole number, 2 choice (choices; "" for none), 3 toggle.
+    struct SynthParam {
+        section: String,
+        key: String,
+        label: String,
+        kind: u8,
+        min: f64,
+        max: f64,
+        def: f64,
+        log: bool,
+        choices: Vec<String>,
     }
 
     /// A tempo change: the bar (from 1) it takes over at, its tempo and
@@ -1150,6 +1164,14 @@ mod ffi {
         fn mt_tempo(&self) -> TempoInfo;
         fn mt_set_tempo(&mut self, bpm: f64, top: u32, unit: u32) -> bool;
         fn mt_set_metronome(&mut self, on: bool) -> bool;
+        fn synth_params() -> Vec<SynthParam>;
+        fn drum_parts() -> Vec<String>;
+        fn mt_synth_get(&self, track: u64, key: &str) -> String;
+        /// Inside `mt_begin_live` .. `mt_end_drag`.
+        fn mt_synth_set(&mut self, track: u64, key: &str, text: &str) -> bool;
+        /// [level dB, tuning semitones].
+        fn mt_drum_part(&self, track: u64, part: u32) -> Vec<f32>;
+        fn mt_set_drum_part(&mut self, track: u64, part: u32, level_db: f32, tune: f32);
         fn mt_tempo_changes(&self) -> Vec<TempoChangeInfo>;
         fn mt_tempo_add_change(&mut self, bar: u32) -> i32;
         /// Change `i` (-1: the start).
