@@ -1,0 +1,16 @@
+[package]
+name = "af2_bridge"
+description = "C++/Qt bridge to the AudiForm 2 core crates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+cxx = "1.0"
+af2-core = { path = "../../upstream/crates/af2-core" }
+af2-io = { path = "../../upstream/crates/af2-io" }
+af2-engine = { path = "../../upstream/crates/af2-engine" }

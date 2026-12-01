@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["rust/*"]
+# The AudiForm 2 core crates are used in place from the submodule; they
+# keep their own workspace (upstream/Cargo.toml).
+exclude = ["upstream"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# Mirrors upstream: audio code is far too slow unoptimised.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+
+# Upstream's patched Vorbis decoder (multitrack .mogg); a [patch] only
+# applies from the root workspace, so it is repeated here.
+[patch.crates-io]
+symphonia-codec-vorbis = { path = "upstream/vendor/symphonia-codec-vorbis" }
