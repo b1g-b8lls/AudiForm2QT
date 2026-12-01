@@ -49,7 +49,7 @@ use stems::sep_folders;
 use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, midi_note_name, synth_models};
-use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
+use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
 #[cxx::bridge(namespace = "af2")]
@@ -492,6 +492,19 @@ mod ffi {
         saved: i64,
     }
 
+    /// A band of the Parametric EQ: indexes of its values (-1 none);
+    /// kind 0 high-pass, 1 low shelf, 2 bell, 3 high shelf, 4 low-pass.
+    struct EqBandInfo {
+        label: String,
+        name: String,
+        kind: u8,
+        on: i32,
+        freq: i32,
+        gain: i32,
+        q: i32,
+        slope: i32,
+    }
+
     /// A separation model.
     struct SepModel {
         id: String,
@@ -929,9 +942,22 @@ mod ffi {
         fn fx_controls(id: &str) -> Vec<FxControl>;
         fn fx_presets(id: &str) -> Vec<FxPreset>;
         /// Applies an effect to the Waveform editor's selection (one step).
-        fn apply_effect(&mut self, id: &str, values: &[f32]) -> bool;
+        fn apply_effect(&mut self, id: &str, values: &[f32], data: &str) -> bool;
         /// Plays the selection as the effect would make it.
-        fn preview_effect(&mut self, id: &str, values: &[f32]) -> bool;
+        fn preview_effect(&mut self, id: &str, values: &[f32], data: &str) -> bool;
+        /// What file an effect takes: 0 none, 1 Amp Model, 2 Convolution Reverb.
+        fn fx_data_kind(id: &str) -> u8;
+        /// The effect's gain in dB at each of `freqs` ([] without a curve).
+        fn fx_response(id: &str, values: &[f32], rate: u32, freqs: &[f64]) -> Vec<f64>;
+        fn eq_bands() -> Vec<EqBandInfo>;
+        /// The Parametric EQ's output gain value index.
+        fn eq_gain_index() -> i32;
+        fn fx_data_summary(id: &str, data: &str) -> String;
+        /// Data with a file loaded: 0 capture (.nam), 1 cabinet, 2 impulse response.
+        fn fx_data_load(prev: &str, which: u8, path: &str) -> Result<String>;
+        fn fx_data_clear(prev: &str, which: u8) -> String;
+        fn rack_slot_data(&self, kind: u8, id: u64, slot: u32) -> String;
+        fn rack_set_slot_data(&mut self, kind: u8, id: u64, slot: u32, data: &str) -> bool;
         /// Racks: `kind` 0 a track (id), 1 the master, 2 a clip (id), 3 the
         /// open file's (heard live in the Waveform editor until applied).
         fn rack_slots(&self, kind: u8, id: u64) -> Vec<SlotInfo>;

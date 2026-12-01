@@ -9,6 +9,7 @@
 
 class Project;
 class QComboBox;
+class QLabel;
 class Session;
 
 // An effect's window, built from its controls (upstream's effect windows
@@ -49,5 +50,15 @@ private:
     QList<float> m_values;
     QList<std::function<void(float)>> m_setters; // show a value in its control
     bool m_loading = false;
+    QString m_data; // the capture or impulse response loaded (Apply mode)
+    QLabel *m_fileLabel = nullptr;
+    class EqGraph *m_graph = nullptr;
+    void loadFile(int which);
+    void setData(const QString &data);
+
+public:
+    QString data() const { return m_data; }
+    // Loads a file into the effect (tests; the buttons ask for one).
+    bool loadFilePath(int which, const QString &path, QString *error = nullptr);
     bool m_gesture = false;
 };

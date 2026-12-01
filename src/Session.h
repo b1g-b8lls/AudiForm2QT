@@ -183,8 +183,9 @@ public Q_SLOTS:
     void previewNoise(const af2::NoiseParams &p, double secs);
     // Effects (Waveform editor): applied to the selection as one step, or
     // previewed without touching the file.
-    bool applyEffect(const QString &id, const QList<float> &values);
-    void previewEffect(const QString &id, const QList<float> &values);
+    // `data`: a capture or impulse response loaded for the effect ("" none).
+    bool applyEffect(const QString &id, const QList<float> &values, const QString &data = QString());
+    void previewEffect(const QString &id, const QList<float> &values, const QString &data = QString());
     // An export was started (ExportDialog): its progress is reported.
     void exportStarted() {
         m_exporting = true;

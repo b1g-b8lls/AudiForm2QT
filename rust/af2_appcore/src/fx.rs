@@ -488,12 +488,81 @@ pub fn process_offline(slot: &EffectSlot, input: &AudioBuffer) -> Option<AudioBu
 /// built-ins by their own processing (some change the length: Speed),
 /// Audiform's through a chain. None for an unknown effect.
 pub fn apply(id: &str, values: &[f32], input: &AudioBuffer) -> Option<AudioBuffer> {
+    apply_with_data(id, values, None, input)
+}
+
+/// [`apply`] with the slot's data (the Amp Model's capture and cabinet,
+/// the Convolution Reverb's impulse response).
+pub fn apply_with_data(id: &str, values: &[f32], data: Option<&str>, input: &AudioBuffer) -> Option<AudioBuffer> {
     if let Some(e) = Effect::from_id(id) {
         return Some(e.process(input, values));
     }
     let mut slot = new_slot(id);
     slot.values = values.to_vec();
+    if data.is_some() {
+        slot.data = data.map(str::to_string);
+    }
     process_offline(&slot, input)
+}
+
+/// What file an effect takes: 0 none, 1 the Amp Model (a capture and a
+/// cabinet impulse response), 2 the Convolution Reverb (an impulse response).
+pub fn data_kind(id: &str) -> u8 {
+    match id {
+        af2_fx::effects::amp::AMP => 1,
+        af2_fx::effects::reverb::ID => 2,
+        _ => 0,
+    }
+}
+
+/// What an effect's data holds, for its window ("" for nothing loaded).
+pub fn data_summary(id: &str, data: Option<&str>) -> String {
+    match data_kind(id) {
+        1 => {
+            let s = af2_fx::effects::amp::summary(data);
+            let mut parts = Vec::new();
+            if let Some(m) = &s.model {
+                parts.push(format!("Capture: {} ({})", m.name, m.detail));
+            }
+            if let Some((name, ms, rate)) = &s.ir {
+                parts.push(format!("Cabinet: {name} ({ms} ms at {rate} Hz)"));
+            }
+            if let Some(p) = &s.problem {
+                parts.push(p.clone());
+            }
+            parts.join("\n")
+        }
+        2 => data
+            .and_then(|t| serde_json::from_str::<af2_fx::effects::reverb::ReverbData>(t).ok())
+            .map(|d| format!("Impulse response: {}", d.name))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The data with a file loaded: `which` 0 the Amp Model's capture (.nam),
+/// 1 its cabinet, 2 the Convolution Reverb's impulse response.
+pub fn data_load(prev: Option<&str>, which: u8, path: &std::path::Path) -> Result<Option<String>, String> {
+    use af2_fx::effects::{amp, reverb};
+    match which {
+        0 => amp::with_model(prev, path),
+        1 => amp::with_ir(prev, path),
+        _ => {
+            reverb::forget(path);
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let d = reverb::ReverbData { path: path.to_path_buf(), name };
+            serde_json::to_string(&d).map(Some).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// The data without the file `which` (as in [`data_load`]).
+pub fn data_clear(prev: Option<&str>, which: u8) -> Option<String> {
+    match which {
+        0 => af2_fx::effects::amp::without(prev, true),
+        1 => af2_fx::effects::amp::without(prev, false),
+        _ => None,
+    }
 }
 
 /// A whole rack applied to audio (the file rack's Apply): input gain, the
@@ -587,5 +656,82 @@ mod tests {
             assert_eq!(vals.len(), controls(id).len());
         }
         assert!(presets("amplify").is_empty());
+    }
+}
+
+
+/// The effect's gain in dB at each of `freqs`, from the sections it runs
+/// (the Parametric EQ and the filters); None for effects without a curve.
+pub fn response(id: &str, values: &[f32], rate: u32, freqs: &[f64]) -> Option<Vec<f64>> {
+    use af2_fx::effects::{filters, parametric_eq};
+    let p = params_for(id, values)?;
+    if id == parametric_eq::ID {
+        return Some(freqs.iter().map(|&f| parametric_eq::response_db(&p, rate, f)).collect());
+    }
+    filters::response_db(id, &p, rate, 1000.0)?;
+    Some(freqs.iter().map(|&f| filters::response_db(id, &p, rate, f).unwrap_or(0.0)).collect())
+}
+
+/// One band of the Parametric EQ for its graph: what it is, and the
+/// indexes of its values (-1 for none).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EqBand {
+    pub label: String,
+    pub name: String,
+    /// 0 high-pass, 1 low shelf, 2 bell, 3 high shelf, 4 low-pass.
+    pub kind: u8,
+    pub on: i32,
+    pub freq: i32,
+    pub gain: i32,
+    pub q: i32,
+    pub slope: i32,
+}
+
+/// The Parametric EQ's bands, and the index of its output gain last.
+pub fn eq_bands() -> (Vec<EqBand>, i32) {
+    use af2_fx::effects::parametric_eq::{self as eq, Kind, BANDS};
+    let Some(info) = af2_fx::info(eq::ID) else { return (Vec::new(), -1) };
+    let at = |k: &str| info.params.iter().position(|p| p.key == k).map_or(-1, |i| i as i32);
+    let bands = BANDS
+        .iter()
+        .map(|b| EqBand {
+            label: b.label.into(),
+            name: b.name.into(),
+            kind: match b.kind {
+                Kind::HighPass => 0,
+                Kind::LowShelf => 1,
+                Kind::Bell => 2,
+                Kind::HighShelf => 3,
+                Kind::LowPass => 4,
+            },
+            on: at(b.on),
+            freq: at(b.freq),
+            gain: b.gain.map_or(-1, at),
+            q: b.q.map_or(-1, at),
+            slope: b.slope.map_or(-1, at),
+        })
+        .collect();
+    (bands, at(eq::GAIN))
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+
+    #[test]
+    fn the_eq_curve_follows_its_bands() {
+        let id = af2_fx::effects::parametric_eq::ID;
+        let (bands, gain) = eq_bands();
+        assert_eq!(bands.len(), 9);
+        assert!(gain >= 0);
+        let mut v = defaults(id);
+        let b1 = &bands[2];
+        v[b1.on as usize] = 1.0;
+        v[b1.freq as usize] = 1000.0;
+        v[b1.gain as usize] = 6.0;
+        let r = response(id, &v, 48_000, &[100.0, 1000.0, 10_000.0]).unwrap();
+        assert!((r[1] - 6.0).abs() < 0.5, "{r:?}");
+        assert!(r[0].abs() < 1.0 && r[2].abs() < 1.0, "{r:?}");
+        assert!(response("af.echo", &defaults("af.echo"), 48_000, &[1000.0]).is_none());
     }
 }

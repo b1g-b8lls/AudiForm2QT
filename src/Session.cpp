@@ -549,24 +549,26 @@ rust::Vec<float> toVec(const QList<float> &v) {
 }
 } // namespace
 
-bool Session::applyEffect(const QString &id, const QList<float> &values) {
-    const QByteArray b = id.toUtf8();
+bool Session::applyEffect(const QString &id, const QList<float> &values, const QString &data) {
+    const QByteArray b = id.toUtf8(), d = data.toUtf8();
     const rust::Vec<float> v = toVec(values);
     const bool ok = m_editor->apply_effect(rust::Str(b.constData(), static_cast<size_t>(b.size())),
-                                           rust::Slice<const float>(v.data(), v.size()));
+                                           rust::Slice<const float>(v.data(), v.size()),
+                                           rust::Str(d.constData(), static_cast<size_t>(d.size())));
     afterEdit(ok, tr("Open a file and select the audio first."));
     return ok;
 }
 
-void Session::previewEffect(const QString &id, const QList<float> &values) {
+void Session::previewEffect(const QString &id, const QList<float> &values, const QString &data) {
     if (!m_editor->has_engine()) {
         Q_EMIT message(deviceDescription());
         return;
     }
-    const QByteArray b = id.toUtf8();
+    const QByteArray b = id.toUtf8(), d = data.toUtf8();
     const rust::Vec<float> v = toVec(values);
     if (m_editor->preview_effect(rust::Str(b.constData(), static_cast<size_t>(b.size())),
-                                 rust::Slice<const float>(v.data(), v.size()))) {
+                                 rust::Slice<const float>(v.data(), v.size()),
+                                 rust::Str(d.constData(), static_cast<size_t>(d.size())))) {
         m_wasPlaying = true;
         Q_EMIT playingChanged(true);
     }

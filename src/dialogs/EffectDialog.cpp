@@ -2,10 +2,14 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "dialogs/EffectDialog.h"
 
+#include "widgets/EqGraph.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QMessageBox>
+#include <QFileDialog>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -63,6 +67,7 @@ EffectDialog::EffectDialog(Session *session, Project *project, int kind, quint64
         m_effect = qs(slots[index].effect);
         for (float v : slots[index].values)
             m_values << v;
+        m_data = qs(session->editor().rack_slot_data(static_cast<uint8_t>(kind), id, static_cast<uint32_t>(index)));
     }
     build();
 }
@@ -125,6 +130,24 @@ void EffectDialog::build() {
         presetBox->setEnabled(false);
 
     // The controls, under their headings.
+    // The response curve (Parametric EQ with its band nodes; the filters).
+    {
+        std::vector<float> v(m_values.begin(), m_values.end());
+        const double probe = 1000.0;
+        if (!af2::fx_response(rs(idb), rust::Slice<const float>(v.data(), v.size()), 48000,
+                              rust::Slice<const double>(&probe, 1))
+                 .empty()) {
+            m_graph = new EqGraph(
+                m_effect, m_session->isLoaded() ? m_session->rate() : 48000, [this] { return m_values; },
+                [this](int k, float x, bool final) {
+                    changed(k, x, final);
+                    if (k >= 0 && k < m_setters.size())
+                        m_setters[k](x);
+                },
+                this);
+            static_cast<QVBoxLayout *>(layout())->addWidget(m_graph);
+        }
+    }
     auto *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -224,7 +247,39 @@ void EffectDialog::build() {
             f->addRow(lab, row);
         }
     }
-    if (controls.empty())
+    // Effects that play a file: the Amp Model's capture and cabinet, the
+    // Convolution Reverb's impulse response.
+    const uint8_t fileKind = af2::fx_data_kind(rs(idb));
+    if (fileKind) {
+        auto *box = new QGroupBox(fileKind == 1 ? tr("Capture and cabinet") : tr("Impulse response"), inner);
+        auto *bv = new QVBoxLayout(box);
+        m_fileLabel = new QLabel(box);
+        m_fileLabel->setObjectName("EffectFile");
+        m_fileLabel->setWordWrap(true);
+        bv->addWidget(m_fileLabel);
+        auto *row = new QHBoxLayout;
+        auto button = [&](const QString &text, std::function<void()> f) {
+            auto *b = new QPushButton(text, box);
+            connect(b, &QPushButton::clicked, this, std::move(f));
+            row->addWidget(b);
+        };
+        if (fileKind == 1) {
+            button(tr("Load Capture…"), [this] { loadFile(0); });
+            button(tr("Load Cabinet…"), [this] { loadFile(1); });
+            button(tr("No Cabinet"), [this] {
+                const QByteArray p = m_data.toUtf8();
+                setData(qs(af2::fx_data_clear(rs(p), 1)));
+            });
+        } else {
+            button(tr("Load Impulse Response…"), [this] { loadFile(2); });
+            button(tr("Built-in Room"), [this] { setData(QString()); });
+        }
+        row->addStretch();
+        bv->addLayout(row);
+        iv->addWidget(box);
+        setData(m_data);
+    }
+    if (controls.empty() && !fileKind)
         iv->addWidget(new QLabel(tr("This effect has no settings."), inner));
     iv->addStretch(1);
     scroll->setWidget(inner);
@@ -239,7 +294,7 @@ void EffectDialog::build() {
             if (m_session->isPlaying())
                 m_session->stop();
             else
-                m_session->previewEffect(m_effect, m_values);
+                m_session->previewEffect(m_effect, m_values, m_data);
         });
         connect(m_session, &Session::playingChanged, preview,
                 [preview](bool on) { preview->setText(on ? tr("■ Stop") : tr("▶ Preview")); });
@@ -255,7 +310,7 @@ void EffectDialog::build() {
             remembered().insert(m_effect, m_values);
             if (m_session->isPlaying())
                 m_session->stop();
-            if (m_session->applyEffect(m_effect, m_values))
+            if (m_session->applyEffect(m_effect, m_values, m_data))
                 accept();
         });
         buttons->addWidget(apply);
@@ -276,6 +331,8 @@ void EffectDialog::changed(int k, float v, bool final) {
     if (k < 0 || k >= m_values.size())
         return;
     m_values[k] = v;
+    if (m_graph)
+        m_graph->update();
     if (!m_slot) {
         remembered().insert(m_effect, m_values);
         return;
@@ -300,4 +357,46 @@ void EffectDialog::changed(int k, float v, bool final) {
         m_gesture = false;
         m_project->endGesture(tr("Effect settings"));
     }
+}
+
+void EffectDialog::setData(const QString &data) {
+    const bool changed = data != m_data;
+    m_data = data;
+    if (m_fileLabel) {
+        const QByteArray id = m_effect.toUtf8(), d = m_data.toUtf8();
+        const QString text = qs(af2::fx_data_summary(rs(id), rs(d)));
+        m_fileLabel->setText(text.isEmpty() ? tr("Nothing loaded.") : text);
+    }
+    if (changed && m_slot) {
+        const QByteArray d = m_data.toUtf8();
+        if (m_session->editor().rack_set_slot_data(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(m_index), rs(d)) &&
+            m_project && m_kind != 3)
+            m_project->notifyEdited();
+        else if (m_kind == 3)
+            Q_EMIT m_session->fileRackChanged();
+    }
+}
+
+bool EffectDialog::loadFilePath(int which, const QString &path, QString *error) {
+    try {
+        const QByteArray prev = m_data.toUtf8(), p = path.toUtf8();
+        setData(qs(af2::fx_data_load(rs(prev), static_cast<uint8_t>(which), rs(p))));
+        return true;
+    } catch (const rust::Error &e) {
+        if (error)
+            *error = QString::fromUtf8(e.what());
+        return false;
+    }
+}
+
+void EffectDialog::loadFile(int which) {
+    const QString filter = which == 0 ? tr("Neural amp captures (*.nam)")
+                                      : tr("Audio files (*.wav *.flac *.aif *.aiff *.mp3 *.ogg *.m4a)");
+    const QString path = QFileDialog::getOpenFileName(this, which == 0 ? tr("Load Capture") : tr("Load Impulse Response"),
+                                                      QString(), filter);
+    if (path.isEmpty())
+        return;
+    QString error;
+    if (!loadFilePath(which, path, &error))
+        QMessageBox::warning(this, windowTitle(), error);
 }

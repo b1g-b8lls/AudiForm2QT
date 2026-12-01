@@ -376,7 +376,7 @@ impl Project {
         }
     }
 
-    fn edit_chain(&mut self, r: RackOwner, label: &str, f: impl FnOnce(&mut Vec<af2_core::EffectSlot>, &mut af2_core::Rack)) -> bool {
+    pub fn edit_chain(&mut self, r: RackOwner, label: &str, f: impl FnOnce(&mut Vec<af2_core::EffectSlot>, &mut af2_core::Rack)) -> bool {
         let before = self.session.clone();
         if let Some((c, k)) = self.chain_mut(r) {
             f(c, k);

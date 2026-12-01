@@ -190,14 +190,14 @@ impl Editor {
 
     /// Applies effect `id` to the selection (the whole file without one),
     /// on the channels switched on, as one undo step.
-    pub(crate) fn apply_effect(&mut self, id: &str, values: &[f32]) -> bool {
+    pub(crate) fn apply_effect(&mut self, id: &str, values: &[f32], data: &str) -> bool {
         let Some(d) = self.doc() else { return false };
         let r = d.target();
         if r.is_empty() {
             return false;
         }
         let seg = d.buf().slice(r);
-        let Some(out) = fx::apply(id, values, &seg) else { return false };
+        let Some(out) = fx::apply_with_data(id, values, (!data.is_empty()).then_some(data), &seg) else { return false };
         let name = fx::name(id);
         let changed = self.doc_mut().is_some_and(|d| d.replace_target(&name, out));
         self.edited(changed)
@@ -205,7 +205,7 @@ impl Editor {
 
     /// Plays the selection (at most its first 30 s) as the effect would
     /// make it; the file is not changed.
-    pub(crate) fn preview_effect(&mut self, id: &str, values: &[f32]) -> bool {
+    pub(crate) fn preview_effect(&mut self, id: &str, values: &[f32], data: &str) -> bool {
         let Some(d) = self.doc() else { return false };
         let mut r = d.target();
         r.end = r.end.min(r.start + 30 * d.rate() as usize);
@@ -213,7 +213,7 @@ impl Editor {
             return false;
         }
         let seg = d.buf().slice(r);
-        let Some(out) = fx::apply(id, values, &seg) else { return false };
+        let Some(out) = fx::apply_with_data(id, values, (!data.is_empty()).then_some(data), &seg) else { return false };
         self.play_buffer(out);
         true
     }
@@ -234,6 +234,32 @@ impl Editor {
         if !self.multitrack {
             self.refresh_program();
         }
+    }
+
+    /// A slot's data ("" for none): the capture or impulse response loaded.
+    pub(crate) fn rack_slot_data(&self, kind: u8, id: u64, slot: u32) -> String {
+        self.rack_slot(kind, id, slot).and_then(|s| s.data).unwrap_or_default()
+    }
+
+    /// Sets a slot's data as one undo step (the chain is rebuilt).
+    pub(crate) fn rack_set_slot_data(&mut self, kind: u8, id: u64, slot: u32, data: &str) -> bool {
+        let value = (!data.is_empty()).then(|| data.to_string());
+        if kind == FILE {
+            let Some((c, _)) = self.file_rack_mut() else { return false };
+            let Some(s) = c.get_mut(slot as usize) else { return false };
+            s.data = value;
+            self.file_rack_changed();
+            return true;
+        }
+        let Some(o) = owner(kind, id) else { return false };
+        let ok = self.multi.project.as_mut().is_some_and(|p| {
+            p.edit_chain(o, "Effect file", |c, _| {
+                if let Some(s) = c.get_mut(slot as usize) {
+                    s.data = value;
+                }
+            })
+        });
+        self.mt_edited(ok)
     }
 
     /// Slot `slot` of rack `kind`/`id`, as it is.
@@ -601,11 +627,11 @@ mod tests {
         let id = af2_fx::effects::dynamics::GAIN;
         let mut v: Vec<f32> = fx_controls(id).iter().map(|c| c.default_value).collect();
         v[0] = -6.0;
-        assert!(e.apply_effect(id, &v));
+        assert!(e.apply_effect(id, &v, ""));
         assert!((peak(&e) / before - 0.501).abs() < 0.02);
         assert_eq!(e.undo_label(), fx_name(id));
-        assert!(e.apply_effect("invert", &[]));
-        assert!(e.apply_effect("normalize", &[-1.0]));
+        assert!(e.apply_effect("invert", &[], ""));
+        assert!(e.apply_effect("normalize", &[-1.0], ""));
         assert!((peak(&e) - 0.891).abs() < 0.01, "normalized to -1 dBFS: {}", peak(&e));
     }
 
@@ -663,4 +689,73 @@ mod tests {
         let ls = e.mt_lanes(t0 as i64);
         assert!(ls[lane as usize].label.contains(':'));
     }
+
+    #[test]
+    fn effect_files_load_into_apply_and_slots() {
+        assert_eq!(fx_data_kind("af.amp_model"), 1);
+        assert_eq!(fx_data_kind("af.convolution_reverb"), 2);
+        assert_eq!(fx_data_kind("invert"), 0);
+        // An impulse response from a WAV file.
+        let dir = std::env::temp_dir().join(format!("af2qt-ir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("hall.wav");
+        let mut ir = AudioBuffer::new(48_000, 1, 4800);
+        ir.channels[0][0] = 1.0;
+        ir.channels[0][100] = 0.5;
+        af2_io::export::export_buffer(&wav, &ir, &af2_io::export::Options::default(), &af2_io::export::Meta::default()).unwrap();
+        let data = fx_data_load("", 2, wav.to_str().unwrap()).unwrap();
+        assert!(fx_data_summary("af.convolution_reverb", &data).contains("hall.wav"));
+        let cab = fx_data_load("", 1, wav.to_str().unwrap()).unwrap();
+        assert!(fx_data_summary("af.amp_model", &cab).contains("Cabinet"));
+        assert!(fx_data_clear(&cab, 1).is_empty() || !fx_data_summary("af.amp_model", &fx_data_clear(&cab, 1)).contains("Cabinet"));
+        assert!(fx_data_load("", 0, wav.to_str().unwrap()).is_err(), "not a capture");
+        // Applied with its impulse response, and kept in a rack slot.
+        let mut e = crate::new_editor_for_tests();
+        let mut b = AudioBuffer::new(48_000, 2, 48_000);
+        b.channels[0][10] = 0.8;
+        e.docs.push(af2_appcore::Doc::new(None, b));
+        e.current = Some(e.docs.len() - 1);
+        let ctl = fx_controls("af.convolution_reverb");
+        let v: Vec<f32> = ctl.iter().map(|c| c.default_value).collect();
+        assert!(e.apply_effect("af.convolution_reverb", &v, &data));
+        e.set_multitrack(true);
+        let t = e.mt_tracks()[0].id;
+        let i = e.rack_add(0, t, "af.convolution_reverb");
+        assert!(i >= 0);
+        assert!(e.rack_set_slot_data(0, t, i as u32, &data));
+        assert_eq!(e.rack_slot_data(0, t, i as u32), data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+pub fn fx_data_kind(id: &str) -> u8 {
+    fx::data_kind(id)
+}
+
+pub fn fx_data_summary(id: &str, data: &str) -> String {
+    fx::data_summary(id, (!data.is_empty()).then_some(data))
+}
+
+/// The data with a file loaded (`which`: 0 capture, 1 cabinet, 2 impulse response).
+pub fn fx_data_load(prev: &str, which: u8, path: &str) -> Result<String, String> {
+    fx::data_load((!prev.is_empty()).then_some(prev), which, std::path::Path::new(path)).map(Option::unwrap_or_default)
+}
+
+pub fn fx_data_clear(prev: &str, which: u8) -> String {
+    fx::data_clear((!prev.is_empty()).then_some(prev), which).unwrap_or_default()
+}
+
+pub fn fx_response(id: &str, values: &[f32], rate: u32, freqs: &[f64]) -> Vec<f64> {
+    fx::response(id, values, rate, freqs).unwrap_or_default()
+}
+
+pub fn eq_bands() -> Vec<crate::ffi::EqBandInfo> {
+    fx::eq_bands()
+        .0
+        .into_iter()
+        .map(|b| crate::ffi::EqBandInfo { label: b.label, name: b.name, kind: b.kind, on: b.on, freq: b.freq, gain: b.gain, q: b.q, slope: b.slope })
+        .collect()
+}
+
+pub fn eq_gain_index() -> i32 {
+    fx::eq_bands().1
 }

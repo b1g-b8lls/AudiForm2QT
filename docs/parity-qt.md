@@ -62,12 +62,12 @@ Roughly by how much they'd matter to a user.
   and ad lists (timestamps, CSV, podcast JSON)
 
 ### Effects
-- 🟡 **Effect windows**: every effect gets a generic window built from its
-  controls ✅. Upstream's custom windows ⬜, which include:
-  - the parametric EQ graph editor (`eq_editor.rs`)
-  - file inputs: neural amp models (`.nam`) for the amp sim, impulse
-    responses for the convolution reverb. Without these, those two effects
-    run only on their defaults.
+- ✅ The Parametric EQ's graph (drag band nodes for frequency and gain,
+  wheel or Alt-drag for Q, double-click to switch a band), response curves
+  for the filters, file inputs for the Amp Model (.nam capture, cabinet IR)
+  and Convolution Reverb (impulse response), in Apply and in racks
+- 🟡 Upstream's other custom windows (dynamics, delay, modulation, width
+  and so on) are the generic controls window here
 - ⬜ Generic controls window for plug-ins without their own (`plugin_view.rs`)
 
 ### Multitrack and MIDI

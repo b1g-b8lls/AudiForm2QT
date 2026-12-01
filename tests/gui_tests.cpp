@@ -59,6 +59,7 @@
 #include "Prefs.h"
 #include "widgets/AnalysisPanels.h"
 #include "widgets/DiagnosticsPanel.h"
+#include "widgets/EqGraph.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
@@ -1500,6 +1501,35 @@ private Q_SLOTS:
         // Strip Silence on the tone's track (no silences in a steady tone).
         SpokenWordDialog strip(pr(), SpokenWordDialog::StripSilence, m_win);
         QVERIFY(strip.run() >= 0);
+    }
+
+    void effectWindowsEqGraphAndFiles() {
+        // The Parametric EQ: a node per band; dragging one moves its band.
+        EffectDialog eq(s(), "af.parametric_eq", m_win);
+        eq.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&eq));
+        auto *graph = eq.findChild<EqGraph *>();
+        QVERIFY(graph);
+        QCOMPARE(graph->bandCount(), 9);
+        const QPoint from = graph->nodePos(2).toPoint();
+        const QPoint to(static_cast<int>(graph->xAt(2000)), static_cast<int>(graph->yAt(6)));
+        drag(graph, from, to);
+        const QPointF now = graph->nodePos(2);
+        QVERIFY2(std::abs(graph->freqAt(now.x()) - 2000) < 200, qPrintable(QString::number(graph->freqAt(now.x()))));
+        QVERIFY(std::abs(now.y() - graph->yAt(6)) < 3);
+        // The Convolution Reverb takes an impulse response from a file.
+        EffectDialog rev(s(), "af.convolution_reverb", m_win);
+        auto *label = rev.findChild<QLabel *>("EffectFile");
+        QVERIFY(label);
+        QCOMPARE(label->text(), QStringLiteral("Nothing loaded."));
+        QString error;
+        QVERIFY2(rev.loadFilePath(2, m_wav, &error), qPrintable(error));
+        QVERIFY(label->text().contains("tone.wav"));
+        QVERIFY(!rev.data().isEmpty());
+        // The Amp Model refuses a WAV as a capture, with why.
+        EffectDialog amp(s(), "af.amp_model", m_win);
+        QVERIFY(!amp.loadFilePath(0, m_wav, &error));
+        QVERIFY(!error.isEmpty());
     }
 
     void autosaveOffersNothingFromThisRun() {
