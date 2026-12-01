@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "multitrack/TrackHeaders.h"
 
+#include <QActionGroup>
 #include <QColorDialog>
 #include <QDateTime>
 #include <QDir>
@@ -49,6 +50,10 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     m_solo->setText(QStringLiteral("S"));
     m_solo->setCheckable(true);
     m_solo->setToolTip(tr("Solo (Ctrl+click: this one only)"));
+    m_arm = new QToolButton(this);
+    m_arm->setText(QStringLiteral("R"));
+    m_arm->setCheckable(true);
+    m_arm->setToolTip(tr("Arm for recording (Record then records onto every armed track)"));
     m_volume = new QSlider(Qt::Horizontal, this);
     m_volume->setRange(-900, 120); // tenths of a dB
     m_volume->setToolTip(tr("Volume (double-click a header's empty part for its menu)"));
@@ -59,11 +64,16 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     g->addWidget(m_name, 0, 0, 1, 2);
     g->addWidget(m_mute, 0, 2);
     g->addWidget(m_solo, 0, 3);
+    g->addWidget(m_arm, 0, 4);
     g->addWidget(m_volume, 1, 0);
-    g->addWidget(m_pan, 1, 1, 1, 3);
+    g->addWidget(m_pan, 1, 1, 1, 4);
     g->setRowStretch(2, 1);
 
     connect(m_mute, &QToolButton::clicked, this, [this](bool on) { m_project->setMute(m_track.id, on); });
+    connect(m_arm, &QToolButton::clicked, this, [this](bool on) {
+        if (m_project->session()->editor().mt_set_armed(m_track.id, on))
+            m_project->notifyEdited();
+    });
     connect(m_solo, &QToolButton::clicked, this, [this](bool on) {
         m_project->setSolo(m_track.id, on, QGuiApplication::keyboardModifiers() & Qt::ControlModifier);
     });
@@ -103,7 +113,9 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     m_row = row;
     if (m_name->isReadOnly())
         m_name->setText(t.name);
-    const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan);
+    const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan), b5(m_arm);
+    m_arm->setVisible(!t.isBus());
+    m_arm->setChecked(m_project->session()->editor().mt_armed(t.id));
     m_mute->setChecked(t.mute);
     m_solo->setChecked(t.solo);
     if (!m_volume->isSliderDown())
@@ -325,6 +337,31 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
             ->setEnabled(o.stereo_clips > 0);
         opts->addAction(QObject::tr("Split Stereo to Center Mono") + note, parent, [p, id] { p->setStereo(id, false); })
             ->setEnabled(o.stereo_clips > 0);
+    }
+    if (!t.isBus()) {
+        // Where it records from: the default (by the Record button) or its own.
+        QMenu *input = menu.addMenu(QObject::tr("Input"));
+        auto qs = [](const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); };
+        af2::Editor &ed = p->session()->editor();
+        const QString cur = qs(ed.rec_track_line(id));
+        auto *grp = new QActionGroup(input);
+        auto pick = [p, id](const QString &line) {
+            const QByteArray b = line.toUtf8();
+            if (p->session()->editor().rec_set_track_line(id, rust::Str(b.constData(), static_cast<size_t>(b.size()))))
+                p->notifyEdited();
+        };
+        QAction *def = input->addAction(QObject::tr("Default (Transport > Record Source)"), parent, [pick] { pick(QString()); });
+        def->setCheckable(true);
+        def->setChecked(cur.isEmpty());
+        grp->addAction(def);
+        input->addSeparator();
+        for (const af2::RecSource &r : af2::rec_sources()) {
+            const QString line = qs(r.line);
+            QAction *a = input->addAction(qs(r.label), parent, [pick, line] { pick(line); });
+            a->setCheckable(true);
+            a->setChecked(line == cur);
+            grp->addAction(a);
+        }
     }
     menu.addSeparator();
     if (!t.isBus()) {

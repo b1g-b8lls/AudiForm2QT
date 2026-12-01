@@ -137,6 +137,7 @@ private:
     QAction *m_zoomSelAction = nullptr;
     QAction *m_playAction = nullptr;
     QAction *m_loopAction = nullptr;
+    QAction *m_recordAction = nullptr;
     QAction *m_spectralViewAction = nullptr;
     QList<QAction *> m_specActions; // need a spectral selection
     QList<QAction *> m_waveOnly;    // Waveform editor only

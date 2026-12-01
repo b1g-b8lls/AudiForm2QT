@@ -1200,6 +1200,26 @@ private Q_SLOTS:
         QCOMPARE(again.plan().existing.size(), size_t(2));
     }
 
+    void armingAndRecordingWithoutADevice() {
+        multitrackWithClip();
+        TrackHeader *h = m_win->multitrack()->headers()->header(1);
+        h->armButton()->click();
+        QVERIFY(s()->editor().mt_armed(pr()->tracks()[1].id));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Arm track"));
+        // A track's own input, saved with the session.
+        const QByteArray line("system");
+        QVERIFY(s()->editor().rec_set_track_line(pr()->tracks()[1].id, rust::Str(line.constData(), line.size())));
+        // No audio device here: Record says why and records nothing.
+        QSignalSpy msg(s(), &Session::message);
+        m_win->findChild<QAction *>("Record")->trigger();
+        QVERIFY(!s()->isRecording());
+        if (!s()->hasDevice()) {
+            QVERIFY(!msg.isEmpty());
+            QVERIFY(msg.last().value(0).toString().contains("audio device"));
+            QVERIFY(!m_win->findChild<QAction *>("Record")->isChecked());
+        }
+    }
+
     void loadFailureKeepsTheFile() {
         QString error;
         QVERIFY(!s()->load(m_dir.filePath("missing.wav"), &error));

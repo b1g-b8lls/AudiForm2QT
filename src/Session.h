@@ -131,6 +131,7 @@ public:
     bool isPlaying() const;
     double position() const;
     bool isLooping() const { return m_loop; }
+    bool isRecording() const { return m_editor->is_recording(); }
 
 public Q_SLOTS:
     void setCursor(double seconds);
@@ -197,6 +198,11 @@ public Q_SLOTS:
     void play();
     void stop();
     void togglePlay();
+    // Recording: into the open file at the cursor (Waveform editor), or
+    // onto the armed tracks while the session plays (Multitrack).
+    void record();
+    void stopRecording();
+    void toggleRecord();
     void setLooping(bool on);
 
 Q_SIGNALS:
@@ -220,6 +226,8 @@ Q_SIGNALS:
     void modeChanged(bool multitrack);
     void fileRackChanged();
     void exportProgress(float progress); // 0..1; negative: done
+    void recordingChanged(bool on);
+    void recordingProgress(double seconds, float level);
     void multitrackEdited(); // the session changed through Session (undo, markers)
     void trackLevels(const QList<float> &peaks); // per track, while in the Multitrack
 

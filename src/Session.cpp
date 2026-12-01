@@ -3,6 +3,7 @@
 #include "Session.h"
 
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QtGlobal>
 #include <algorithm>
 
@@ -35,6 +36,9 @@ Session::Session(QObject *parent)
     m_timer.start(kTickMs);
     if (!m_editor->has_engine())
         m_retryTicks = kRetryTicks;
+    const QByteArray dir =
+        (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/recordings").toUtf8();
+    m_editor->rec_set_dir(rust::Str(dir.constData(), static_cast<size_t>(dir.size())));
 }
 
 // --- Open documents ------------------------------------------------------------
@@ -627,8 +631,56 @@ void Session::play() {
 }
 
 void Session::stop() {
+    if (isRecording()) {
+        stopRecording();
+        return;
+    }
     m_editor->stop();
     playingStopped();
+}
+
+void Session::record() {
+    if (isRecording())
+        return;
+    const bool hadDoc = isLoaded();
+    try {
+        m_editor->record_start();
+    } catch (const rust::Error &e) {
+        Q_EMIT message(QString::fromUtf8(e.what()));
+        return;
+    }
+    if (!hadDoc && !m_multitrack)
+        emitAll(); // a new file to record into
+    Q_EMIT recordingChanged(true);
+    if (m_multitrack) {
+        m_wasPlaying = true;
+        Q_EMIT playingChanged(true);
+    }
+}
+
+void Session::stopRecording() {
+    if (!isRecording())
+        return;
+    const QString msg = toQString(m_editor->record_stop());
+    playingStopped();
+    Q_EMIT recordingChanged(false);
+    if (m_multitrack) {
+        Q_EMIT documentsChanged();
+        Q_EMIT multitrackEdited();
+        Q_EMIT historyChanged();
+    } else {
+        afterEdit(true);
+        emitAll();
+    }
+    if (!msg.isEmpty())
+        Q_EMIT message(msg);
+}
+
+void Session::toggleRecord() {
+    if (isRecording())
+        stopRecording();
+    else
+        record();
 }
 
 void Session::playingStopped() {
@@ -709,6 +761,8 @@ void Session::tick() {
         Q_EMIT specProgress(-1.0f);
     }
 
+    if (m_editor->is_recording())
+        Q_EMIT recordingProgress(m_editor->recording_secs(), m_editor->recording_level());
     if (m_editor->is_playing())
         Q_EMIT positionChanged(m_editor->position());
     else

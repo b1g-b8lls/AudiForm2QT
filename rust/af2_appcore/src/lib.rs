@@ -14,6 +14,7 @@ pub mod overlap;
 pub mod project;
 pub mod project_ops;
 pub mod rack_presets;
+pub mod record;
 pub mod spec_sel;
 pub mod spectral;
 

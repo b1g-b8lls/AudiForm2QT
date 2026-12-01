@@ -147,6 +147,14 @@ MainWindow::MainWindow(QWidget *parent)
         updateTime();
     });
     connect(m_session, &Session::positionChanged, this, &MainWindow::updateTime);
+    connect(m_session, &Session::recordingProgress, this, [this](double secs, float level) {
+        m_timeLabel->setText(tr("\u25CF REC %1").arg(formatTime(secs)));
+        m_meter->setLevels(level, level);
+    });
+    connect(m_session, &Session::recordingChanged, this, [this](bool on) {
+        if (!on)
+            updateTime();
+    });
     connect(m_session, &Session::cursorChanged, this, &MainWindow::updateTime);
     connect(m_session, &Session::selectionChanged, this, [this] {
         updateSelectionLabel();
@@ -461,6 +469,49 @@ void MainWindow::buildTransportMenu() {
         m_playAction->setChecked(m_session->isPlaying());
         m_session->togglePlay();
     });
+    m_recordAction = m->addAction(QIcon::fromTheme(QIcon::ThemeIcon::MediaRecord), tr("&Record"));
+    m_recordAction->setObjectName("Record");
+    m_recordAction->setCheckable(true);
+    m_recordAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Space));
+    m_recordAction->setShortcutContext(Qt::ApplicationShortcut);
+    m_recordAction->setToolTip(tr("Record into the open file at the cursor, or onto the armed tracks in the Multitrack"));
+    connect(m_recordAction, &QAction::triggered, this, [this] {
+        m_recordAction->setChecked(m_session->isRecording());
+        m_session->toggleRecord();
+    });
+    connect(m_session, &Session::recordingChanged, m_recordAction, &QAction::setChecked);
+    QMenu *source = m->addMenu(tr("Record &Source"));
+    connect(source, &QMenu::aboutToShow, this, [this, source] {
+        // Listed when shown (devices and applications come and go).
+        source->clear();
+        const rust::String cur = m_session->editor().rec_default_line();
+        const QString current = QString::fromUtf8(cur.data(), static_cast<qsizetype>(cur.size()));
+        QHash<QString, QMenu *> groups;
+        auto *group = new QActionGroup(source);
+        for (const af2::RecSource &r : af2::rec_sources()) {
+            auto qs = [](const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); };
+            const QString g = qs(r.group), line = qs(r.line);
+            QMenu *into = source;
+            if (g != tr("Inputs") && g != tr("System audio")) {
+                into = groups.value(g);
+                if (!into)
+                    groups.insert(g, into = source->addMenu(g));
+            }
+            QAction *a = into->addAction(qs(r.label), this, [this, line] {
+                const QByteArray b = line.toUtf8();
+                m_session->editor().rec_set_default(rust::Str(b.constData(), static_cast<size_t>(b.size())));
+                QSettings().setValue("record/source", line);
+            });
+            a->setCheckable(true);
+            a->setChecked(line == current);
+            group->addAction(a);
+        }
+    });
+    {
+        const QByteArray saved = QSettings().value("record/source").toString().toUtf8();
+        if (!saved.isEmpty())
+            m_session->editor().rec_set_default(rust::Str(saved.constData(), static_cast<size_t>(saved.size())));
+    }
     m_loopAction = m->addAction(QIcon::fromTheme(QIcon::ThemeIcon::MediaPlaylistRepeat), tr("&Loop Playback"));
     m_loopAction->setCheckable(true);
     m_loopAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
@@ -477,6 +528,7 @@ void MainWindow::buildTransportMenu() {
 
     m_toolBar->addAction(toStart);
     m_toolBar->addAction(m_playAction);
+    m_toolBar->addAction(m_recordAction);
     m_toolBar->addAction(toEnd);
     m_toolBar->addAction(m_loopAction);
 }

@@ -25,12 +25,14 @@ mod extras;
 mod multi;
 mod multi2;
 mod racks;
+mod record;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
 use extras::{
     generator_noise_names, generator_wave_names, marker_kind_names, noise_psd_db, wave_at,
 };
+use record::rec_sources;
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
@@ -116,6 +118,13 @@ mod ffi {
         loudness: u8,
         lufs: f64,
         true_peak: f64,
+    }
+
+    /// A recording source: its saved form, its name, its group in menus.
+    struct RecSource {
+        line: String,
+        label: String,
+        group: String,
     }
 
     /// What an export would do.
@@ -721,6 +730,28 @@ mod ffi {
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
 
+        // --- Recording ---
+        /// Every source this computer offers (the default input first).
+        fn rec_sources() -> Vec<RecSource>;
+        /// The default source (by the Record button), as its saved form.
+        fn rec_default_line(&self) -> String;
+        fn rec_set_default(&mut self, line: &str) -> bool;
+        /// Where take files are kept.
+        fn rec_set_dir(&mut self, dir: &str);
+        /// A track's own source ("" for the default), saved with the session.
+        fn rec_track_line(&self, track: u64) -> String;
+        fn rec_set_track_line(&mut self, track: u64, line: &str) -> bool;
+        fn mt_set_armed(&mut self, track: u64, on: bool) -> bool;
+        fn mt_armed(&self, track: u64) -> bool;
+        /// Into the open file at the cursor (Waveform editor), or onto the
+        /// armed tracks while the session plays (Multitrack).
+        fn record_start(&mut self) -> Result<()>;
+        /// Stops; the takes land. What to tell the user ("" for nothing).
+        fn record_stop(&mut self) -> String;
+        fn is_recording(&self) -> bool;
+        fn recording_secs(&self) -> f64;
+        fn recording_level(&self) -> f32;
+
         // --- Transport ---
         /// Plays `from..to` (to <= from: to the end), looping when asked.
         /// With a spectral selection only its sounds play (once they are
@@ -794,6 +825,7 @@ pub struct Editor {
     multi: multi::Multi,
     file_racks: racks::FileRacks,
     export_job: Option<export::ExportJob>,
+    recording: record::Recording,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -815,6 +847,7 @@ fn new_editor() -> Box<Editor> {
         multi: multi::Multi::default(),
         file_racks: racks::FileRacks::default(),
         export_job: None,
+        recording: record::Recording::default(),
     })
 }
 
@@ -1346,6 +1379,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         multi: multi::Multi::default(),
         file_racks: racks::FileRacks::default(),
         export_job: None,
+        recording: record::Recording::default(),
     }
 }
 

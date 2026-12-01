@@ -51,6 +51,7 @@ public:
     quint64 trackId() const { return m_track.id; }
     QToolButton *muteButton() const { return m_mute; }
     QToolButton *soloButton() const { return m_solo; }
+    QToolButton *armButton() const { return m_arm; }
     QSlider *volume() const { return m_volume; }
 
     // The track's menu (also from the lanes' header area).
@@ -70,7 +71,7 @@ private:
     MtTrack m_track;
     int m_row = 0;
     QLineEdit *m_name;
-    QToolButton *m_mute, *m_solo;
+    QToolButton *m_mute, *m_solo, *m_arm;
     QSlider *m_volume, *m_pan;
     bool m_resizing = false;
     double m_pressY = 0, m_pressH = 0;

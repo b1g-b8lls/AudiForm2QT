@@ -303,8 +303,13 @@ impl Editor {
         self.poll_audition(&mut ev);
         self.auto_tick();
         ev.session_changed = std::mem::take(&mut self.multi.writing.landed);
+        let (saved, problem) = self.poll_takes();
+        ev.exported |= saved;
+        if !problem.is_empty() {
+            ev.message = problem;
+        }
         if let Some((changed, text)) = self.poll_export() {
-            ev.exported = changed;
+            ev.exported |= changed;
             if !text.is_empty() {
                 ev.message = if ev.message.is_empty() { text } else { format!("{}\n{text}", ev.message) };
             }
