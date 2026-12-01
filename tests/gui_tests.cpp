@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QMenu>
+#include <type_traits>
 #include <QTreeWidget>
 #include <QComboBox>
 #include <QDataStream>
@@ -89,6 +90,16 @@ bool writeWav(const QString &path, int rate, double secs, double hz = 440.0) {
 
 constexpr double kEps = 1e-3;
 } // namespace
+
+// A drag event at `p`: newer Qt takes a QPointF (and deprecates QPoint),
+// Qt 6.8 only a QPoint.
+template <typename E> E dragEvent(QPointF p, const QMimeData *mime) {
+    if constexpr (std::is_constructible_v<E, QPointF, Qt::DropActions, const QMimeData *, Qt::MouseButtons,
+                                          Qt::KeyboardModifiers>)
+        return E(p, Qt::CopyAction, mime, Qt::LeftButton, {});
+    else
+        return E(p.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, {});
+}
 
 class GuiTests : public QObject {
     Q_OBJECT
@@ -706,10 +717,10 @@ private Q_SLOTS:
         auto *mime = new QMimeData;
         mime->setData(kDocMime, QByteArray::number(0));
         const QPointF p = at(2.0, 2);
-        QDragEnterEvent enter(p, Qt::CopyAction, mime, Qt::LeftButton, {});
+        auto enter = dragEvent<QDragEnterEvent>(p, mime);
         QApplication::sendEvent(lanes(), &enter);
         QVERIFY(enter.isAccepted());
-        QDragMoveEvent move(p, Qt::CopyAction, mime, Qt::LeftButton, {});
+        auto move = dragEvent<QDragMoveEvent>(p, mime);
         QApplication::sendEvent(lanes(), &move);
         QDropEvent drop(p, Qt::CopyAction, mime, Qt::LeftButton, {});
         QApplication::sendEvent(lanes(), &drop);
