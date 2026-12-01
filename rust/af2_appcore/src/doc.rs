@@ -64,6 +64,9 @@ pub struct Doc {
     pub chans: ChannelSet,
     /// The spectral selection (time x frequency shapes).
     pub spec_sel: SpecSel,
+    /// A surround file's WAV speaker mask (set by Spatialize to Surround),
+    /// written with it when saved.
+    pub channel_mask: Option<u32>,
 }
 
 impl Doc {
@@ -89,6 +92,7 @@ impl Doc {
             cursor: 0.0,
             markers: Vec::new(),
             spec_sel: SpecSel::default(),
+            channel_mask: None,
         }
     }
 

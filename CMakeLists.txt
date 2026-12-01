@@ -59,6 +59,7 @@ qt_add_library(af2qt_ui STATIC
     src/dialogs/PluginControlsDialog.cpp src/dialogs/PluginControlsDialog.h
     src/dialogs/PluginManagerDialog.cpp src/dialogs/PluginManagerDialog.h
     src/dialogs/PreferencesDialog.cpp src/dialogs/PreferencesDialog.h
+    src/dialogs/SpatializeDialog.cpp src/dialogs/SpatializeDialog.h
     src/dialogs/SpokenWordDialog.cpp src/dialogs/SpokenWordDialog.h
     src/multitrack/MixerPanel.cpp src/multitrack/MixerPanel.h
     src/multitrack/MultitrackEditor.cpp src/multitrack/MultitrackEditor.h

@@ -98,7 +98,13 @@ impl Editor {
             return SpotInfo::default();
         };
         let (placed, stereo) = self.placement(track);
-        let s = t.pos.tidy();
+        // Automated spots (from an Audiform session) follow the playhead.
+        let s = if t.spatial.lanes.is_empty() {
+            t.pos.tidy()
+        } else {
+            let at = if self.is_playing() { self.position() } else { self.multi.project.as_ref().map_or(0.0, |p| p.cursor()) };
+            t.pos.at_time(&t.spatial.lanes, at).tidy()
+        };
         SpotInfo {
             placed,
             stereo,
@@ -241,6 +247,78 @@ impl Editor {
     }
 }
 
+/// Spatialize to Surround's spot and upmixing choices.
+fn upmix_of(u: &crate::ffi::UpmixParams) -> af2_space::render::Upmix {
+    use af2_space::render::{LfeMode, Upmix};
+    Upmix {
+        exact: u.exact,
+        divergence: u.divergence.clamp(0.0, 1.0),
+        dialogue: u.dialogue.clamp(0.0, 1.0),
+        lfe_mode: if u.lfe_split { LfeMode::Split } else { LfeMode::Copy },
+        lfe_hz: u.lfe_hz.clamp(40.0, 250.0),
+        ambient_height: u.ambient_height.clamp(0.0, 1.0),
+        diffusion: u.diffusion.clamp(0.0, 1.0),
+        ..Upmix::default()
+    }
+}
+
+fn pos_of(v: &SpotInfo) -> af2_core::space::SpacePos {
+    af2_core::space::SpacePos {
+        x: v.x,
+        y: v.y,
+        z: v.z,
+        size: v.size,
+        width: v.width,
+        rotation: v.rotation,
+        lfe: v.lfe,
+        spread: v.spread,
+        spatialize: v.spatialize,
+        spatialize_mode: *MODES.get(v.mode as usize).unwrap_or(&SpatializeMode::SideSpread),
+    }
+    .tidy()
+}
+
+impl Editor {
+    /// The open file (or its selection, at most 30 s, for Preview) put into
+    /// the room: one channel per speaker of `layout`.
+    fn spatialized(&self, layout: &str, spot: &SpotInfo, up: &crate::ffi::UpmixParams, preview: bool) -> Option<(SpaceLayout, af2_core::AudioBuffer)> {
+        let l = SpaceLayout::from_label(layout)?;
+        let d = self.doc()?;
+        if d.channels() > 2 {
+            return None;
+        }
+        let mut r = if preview { d.target() } else { af2_core::Range::new(0, d.frames()) };
+        if preview {
+            r.end = r.end.min(r.start + 30 * d.rate() as usize);
+        }
+        let seg = d.buf().slice(r);
+        let channels = af2_space::render::spatialize_with(l, &pos_of(spot), &upmix_of(up), seg.rate, &seg.channels);
+        Some((l, af2_core::AudioBuffer { rate: seg.rate, channels }))
+    }
+
+    /// Spatialize to Surround: the file gains a channel per speaker, as one
+    /// undo step (Undo takes them away). False for a file of more than two
+    /// channels.
+    pub(crate) fn spatialize_file(&mut self, layout: &str, spot: &SpotInfo, up: &crate::ffi::UpmixParams) -> bool {
+        let Some((l, out)) = self.spatialized(layout, spot, up, false) else { return false };
+        let Some(i) = self.current else { return false };
+        let d = &mut self.docs[i];
+        d.set_buffer(&format!("Spatialize to {}", l.label()), out);
+        d.channel_mask = Some(af2_space::pan::channel_mask(l));
+        d.chans = af2_appcore::ChannelSet::all(d.channels());
+        self.edited(true)
+    }
+
+    /// Plays the selection as the result folded back to stereo (what the
+    /// stereo listening mix of it sounds like).
+    pub(crate) fn spatialize_preview(&mut self, layout: &str, spot: &SpotInfo, up: &crate::ffi::UpmixParams) -> bool {
+        let Some((l, bed)) = self.spatialized(layout, spot, up, true) else { return false };
+        let (left, right) = af2_space::render::downmix(l, &bed.channels);
+        self.play_buffer(af2_core::AudioBuffer { rate: bed.rate, channels: vec![left, right] });
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,5 +363,23 @@ mod tests {
         assert!(bin.contains("2 channels"));
         assert!(space_speakers("7.1.4").iter().filter(|s| s.placed).count() == 11);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spatialize_gives_the_file_its_speakers_and_undo_takes_them_away() {
+        let mut e = crate::new_editor_for_tests();
+        let mut b = AudioBuffer::new(8000, 2, 8000);
+        b.channels[0].iter_mut().enumerate().for_each(|(i, v)| *v = ((i % 30) as f32 / 30.0 - 0.5) * 0.4);
+        e.docs.push(af2_appcore::Doc::new(None, b));
+        e.current = Some(0);
+        let up = crate::ffi::UpmixParams { lfe_hz: 120.0, ..Default::default() };
+        let spot = SpotInfo { y: 1.0, width: 1.0, ..Default::default() };
+        assert!(e.spatialize_file("7.1.4", &spot, &up));
+        assert_eq!(e.doc().unwrap().channels(), 12);
+        assert!(e.doc().unwrap().channel_mask.is_some());
+        assert_eq!(e.undo_label(), "Spatialize to 7.1.4");
+        e.undo();
+        assert_eq!(e.doc().unwrap().channels(), 2);
+        assert!(!e.spatialize_file("9.9", &spot, &up));
     }
 }

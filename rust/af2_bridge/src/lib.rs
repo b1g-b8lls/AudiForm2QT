@@ -618,6 +618,18 @@ mod ffi {
         mode: u8,
     }
 
+    /// Spatialize to Surround's upmixing choices (see af2_space::render::Upmix).
+    #[derive(Default, Clone, Copy)]
+    struct UpmixParams {
+        exact: bool,
+        divergence: f32,
+        dialogue: f32,
+        lfe_split: bool,
+        lfe_hz: f32,
+        ambient_height: f32,
+        diffusion: f32,
+    }
+
     /// Audiform 1's data on this system.
     #[derive(Default)]
     struct Af1Found {
@@ -1202,6 +1214,10 @@ mod ffi {
         fn mt_set_room_bus(&mut self, track: u64, on: bool) -> bool;
         /// target 0 the session's layout, 1 binaural, 2 + k layout k.
         fn mt_export_bed(&mut self, path: &str, target: u32, film_order: bool) -> Result<String>;
+        /// Spatialize to Surround on the open file (one undo step).
+        fn spatialize_file(&mut self, layout: &str, spot: &SpotInfo, up: &UpmixParams) -> bool;
+        /// Plays the selection as the result folded to stereo.
+        fn spatialize_preview(&mut self, layout: &str, spot: &SpotInfo, up: &UpmixParams) -> bool;
         fn speaker_outputs(&self) -> Vec<i32>;
         fn speakers_out(&self) -> bool;
         fn set_speaker_outputs(&mut self, on: bool, outputs: &[i32]) -> bool;

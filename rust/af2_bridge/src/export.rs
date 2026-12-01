@@ -323,7 +323,11 @@ impl Editor {
         if self.export_job.is_some() {
             return Err("An export is still running.".into());
         }
-        let opts = options(o);
+        let mut opts = options(o);
+        if purpose == SAVE_DOC || purpose == SAVE_SELECTION {
+            // A surround file keeps its speaker mask.
+            opts.channel_mask = self.doc().and_then(|d| d.channel_mask).or(opts.channel_mask);
+        }
         let paths = self.targets(purpose, folder, name, opts.container);
         let float = opts.effective_format() == SampleFormat::F32;
         match purpose {

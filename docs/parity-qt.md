@@ -76,8 +76,9 @@ Roughly by how much they'd matter to a user.
   / speakers monitoring, the room panel (spots, height, size, width, turn,
   LFE, spread, Spatialize), 3D buses, bed and binaural export, Channel
   Routing for speaker outputs
-- ⬜ Spatialize to Surround in the Waveform editor (`spatialize_ui.rs`) and
-  spot automation lanes
+- ✅ Spatialize to Surround in the Waveform editor (spot, upmixing choices,
+  Preview folded to stereo); automated spots from Audiform sessions follow
+  the playhead in the room (as upstream, they are not edited here)
 - 🟡 **Piano Roll**:
   - built: Draw / Select, move / stretch / box select / delete, Quantize,
     a velocity lane ✅

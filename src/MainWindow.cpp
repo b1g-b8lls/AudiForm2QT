@@ -60,6 +60,7 @@
 #include "widgets/AnalysisPanels.h"
 #include "widgets/DiagnosticsPanel.h"
 #include "dialogs/SpokenWordDialog.h"
+#include "dialogs/SpatializeDialog.h"
 #include "views/TimeView.h"
 #include "dialogs/PreferencesDialog.h"
 #include "Prefs.h"
@@ -569,6 +570,10 @@ void MainWindow::buildEffectsMenu() {
         }
     });
     m_waveOnly << menuAction(m, tr("Reduce Noise with Print…"), {}, this, [this] { reduceNoiseWithPrint(); });
+    m_waveOnly << menuAction(m, tr("Spatialize to S&urround…"), {}, this, [this] {
+        SpatializeDialog dlg(m_session, this);
+        dlg.exec();
+    });
     m_waveOnly << menuAction(m, tr("&Diagnostics…"), {}, this, [this] {
         if (auto *d = findChild<QDockWidget *>("DiagnosticsDock")) {
             d->show();

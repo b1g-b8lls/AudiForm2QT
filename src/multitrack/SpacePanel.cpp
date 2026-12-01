@@ -96,6 +96,8 @@ SpacePanel::SpacePanel(Project *project, QWidget *parent) : QWidget(parent), m_p
     v->addLayout(mid, 1);
     connect(project, &Project::changed, this, &SpacePanel::reload);
     connect(project, &Project::loaded, this, &SpacePanel::reload);
+    // Automated spots move with the playhead.
+    connect(project->session(), &Session::positionChanged, m_room, qOverload<>(&QWidget::update));
     reload();
 }
 

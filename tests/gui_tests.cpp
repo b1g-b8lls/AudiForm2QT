@@ -66,6 +66,7 @@
 #include "multitrack/SpacePanel.h"
 #include "dialogs/InstrumentDialog.h"
 #include "dialogs/PluginControlsDialog.h"
+#include "dialogs/SpatializeDialog.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
@@ -1770,6 +1771,16 @@ private Q_SLOTS:
         PreferencesDialog prefs(s(), m_win);
         prefs.showPage("Channel Routing");
         QVERIFY(prefs.findChild<QCheckBox *>("PrefSpeakersOut"));
+    }
+
+    void spatializeToSurround() {
+        SpatializeDialog dlg(s(), m_win);
+        dlg.setLayout("7.1.4");
+        QVERIFY(dlg.apply());
+        QCOMPARE(s()->channels(), 12);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Spatialize to 7.1.4"));
+        s()->undo();
+        QCOMPARE(s()->channels(), 2);
     }
 
     void autosaveOffersNothingFromThisRun() {
