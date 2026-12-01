@@ -53,6 +53,7 @@
 #include "TimeFormat.h"
 #include "multitrack/MixerPanel.h"
 #include "multitrack/PianoRoll.h"
+#include "multitrack/SpacePanel.h"
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
@@ -702,6 +703,13 @@ void MainWindow::buildMultitrackMenu() {
         connect(m, &QMenu::aboutToShow, metro, [this, metro] { metro->setChecked(m_session->editor().mt_tempo().metronome); });
         m_multiOnly << metro;
     }
+    m_multiOnly << menuAction(m, tr("3D &Space…"), {}, this, [this] {
+        if (auto *d = findChild<QDockWidget *>("SpaceDock")) {
+            d->show();
+            d->raise();
+        }
+    });
+    m_multiOnly << menuAction(m, tr("Export 3D Mix…"), {}, this, [this] { exportBed(); });
     m_multiOnly << menuAction(m, tr("Import MIDI File…"), {}, this, [this] {
         const QString path = QFileDialog::getOpenFileName(this, tr("Import MIDI File"), QString(),
                                                           tr("MIDI files (*.mid *.midi *.smf)"));
@@ -1113,6 +1121,8 @@ void MainWindow::buildDocks() {
         if (d != analysis[0])
             tabifyDockWidget(analysis[0], d);
     }
+    QDockWidget *space = addDock(tr("3D Space"), "SpaceDock", new SpacePanel(m_project), Qt::RightDockWidgetArea);
+    space->hide();
     QDockWidget *diag = addDock(tr("Diagnostics"), "DiagnosticsDock", new DiagnosticsPanel(m_session), Qt::RightDockWidgetArea);
     diag->hide();
     QDockWidget *stems = addDock(tr("AI Stems"), "StemsDock", new StemsPanel(m_session), Qt::RightDockWidgetArea);
@@ -1766,3 +1776,38 @@ void MainWindow::exportChapters() {
 }
 
 void MainWindow::offerAf1() { PreferencesDialog::offerAf1Once(this, m_session); }
+
+void MainWindow::exportBed() {
+    // The speaker bed in the session's layout or another, or headphones.
+    QStringList targets = {tr("The session's layout"), tr("Headphones (binaural, two channels)")};
+    for (const rust::String &l : af2::space_layouts())
+        targets << tr("%1 speaker bed").arg(QString::fromUtf8(l.data(), static_cast<qsizetype>(l.size())));
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Export 3D Mix"));
+    auto *what = new QComboBox(&dlg);
+    what->addItems(targets);
+    auto *film = new QCheckBox(tr("7.x beds in film order (sides before rears, no speaker mask)"), &dlg);
+    auto *form = new QFormLayout(&dlg);
+    form->addRow(tr("Write:"), what);
+    form->addRow(film);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    QString path = QFileDialog::getSaveFileName(this, tr("Export 3D Mix"), m_project->name() + ".wav",
+                                                tr("WAV (*.wav);;FLAC (*.flac)"));
+    if (path.isEmpty())
+        return;
+    if (!path.endsWith(".wav", Qt::CaseInsensitive) && !path.endsWith(".flac", Qt::CaseInsensitive))
+        path += ".wav";
+    const QByteArray b = path.toUtf8();
+    try {
+        const rust::String r = m_session->editor().mt_export_bed(rust::Str(b.constData(), static_cast<size_t>(b.size())),
+                                                                 static_cast<uint32_t>(what->currentIndex()), film->isChecked());
+        statusBar()->showMessage(tr("Exported %1.").arg(QString::fromUtf8(r.data(), static_cast<qsizetype>(r.size()))), 8000);
+    } catch (const rust::Error &e) {
+        QMessageBox::warning(this, tr("Export 3D Mix"), QString::fromUtf8(e.what()));
+    }
+}

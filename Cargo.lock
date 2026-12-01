@@ -157,6 +157,7 @@ dependencies = [
  "af2-interop",
  "af2-io",
  "af2-separation",
+ "af2-space",
  "af2-vst3",
  "af2_appcore",
  "cxx",

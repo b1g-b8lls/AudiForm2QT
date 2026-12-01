@@ -34,6 +34,7 @@ mod stems;
 mod prefs;
 mod af1;
 mod analysis;
+mod space;
 mod media;
 mod repair;
 mod spec;
@@ -52,6 +53,7 @@ use stems::sep_folders;
 use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use midi_in::midi_inputs;
 use af1::{af1_find, af1_find_in, af1_import_plugins, af1_settings};
+use space::{space_layouts, space_speakers, spatialize_modes};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response};
@@ -575,6 +577,45 @@ mod ffi {
         done: u32,
         total: u32,
         current: String,
+    }
+
+    /// A session's 3D Space: its layout ("" for stereo), monitoring (0
+    /// headphones, 1 stereo speakers, 2 speakers each on an output).
+    #[derive(Default)]
+    struct SpaceInfo {
+        layout: String,
+        monitor: u8,
+        /// Every speaker has an output of its own here.
+        speakers_fit: bool,
+    }
+
+    /// A speaker and where it stands (x left..right, y back..front, z up).
+    struct SpeakerPos {
+        name: String,
+        x: f32,
+        y: f32,
+        z: f32,
+        /// The LFE has no place in the room.
+        placed: bool,
+    }
+
+    /// Where a track sits in the room (see af2_core::space::SpacePos).
+    #[derive(Default, Clone, Copy)]
+    struct SpotInfo {
+        placed: bool,
+        stereo: bool,
+        /// A 3D bus.
+        room: bool,
+        x: f64,
+        y: f64,
+        z: f64,
+        size: f64,
+        width: f64,
+        rotation: f64,
+        lfe: f64,
+        spread: f64,
+        spatialize: f64,
+        mode: u8,
     }
 
     /// Audiform 1's data on this system.
@@ -1148,6 +1189,22 @@ mod ffi {
         fn rack_plugin_params(&self, kind: u8, target: u64, slot: u32) -> Vec<PluginParam>;
         fn rack_plugin_set_param(&mut self, kind: u8, target: u64, slot: u32, id: u32, value: f64) -> bool;
         fn mt_instrument_plugin(&self, track: u64) -> String;
+
+        // --- 3D Space ---
+        fn space_layouts() -> Vec<String>;
+        fn spatialize_modes() -> Vec<String>;
+        fn space_speakers(layout: &str) -> Vec<SpeakerPos>;
+        fn mt_space(&self) -> SpaceInfo;
+        fn mt_set_space(&mut self, layout: &str, monitor: u8) -> bool;
+        fn mt_spot(&self, track: u64) -> SpotInfo;
+        /// Inside `mt_begin_live` .. `mt_end_drag`.
+        fn mt_set_spot(&mut self, track: u64, spot: &SpotInfo);
+        fn mt_set_room_bus(&mut self, track: u64, on: bool) -> bool;
+        /// target 0 the session's layout, 1 binaural, 2 + k layout k.
+        fn mt_export_bed(&mut self, path: &str, target: u32, film_order: bool) -> Result<String>;
+        fn speaker_outputs(&self) -> Vec<i32>;
+        fn speakers_out(&self) -> bool;
+        fn set_speaker_outputs(&mut self, on: bool, outputs: &[i32]) -> bool;
 
         // --- Audiform 1 ---
         fn af1_find() -> Af1Found;

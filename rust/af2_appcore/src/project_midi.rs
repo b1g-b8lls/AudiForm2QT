@@ -327,7 +327,7 @@ impl Project {
         af2_interop::smf::write(&self.session)
     }
 
-    pub(crate) fn changed_live(&mut self) {
+    pub fn changed_live(&mut self) {
         self.changed();
     }
 }

@@ -342,6 +342,16 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
         opts->addAction(QObject::tr("Split Stereo to Center Mono") + note, parent, [p, id] { p->setStereo(id, false); })
             ->setEnabled(o.stereo_clips > 0);
     }
+    if (t.isBus()) {
+        const bool room = p->session()->editor().mt_spot(id).room;
+        QAction *a = menu.addAction(QObject::tr("3D Bus"), parent, [p, id, room] {
+            if (p->session()->editor().mt_set_room_bus(id, !room))
+                p->notifyEdited();
+        });
+        a->setCheckable(true);
+        a->setChecked(room);
+        a->setToolTip(QObject::tr("Its inputs are placed on its own speaker bed, its effects run on every speaker"));
+    }
     if (t.isMidi()) {
         // What plays its notes: a built-in synth or drum kit.
         QMenu *inst = menu.addMenu(QObject::tr("Instrument"));

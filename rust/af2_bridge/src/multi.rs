@@ -152,7 +152,7 @@ impl Editor {
     }
 
     /// Media durations follow their files (edited in the Waveform editor).
-    fn refresh_media(&mut self) {
+    pub(crate) fn refresh_media(&mut self) {
         let lens: Vec<(MediaId, f64, u32, u16)> = self
             .multi
             .media_docs

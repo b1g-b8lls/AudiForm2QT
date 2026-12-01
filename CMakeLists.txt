@@ -65,6 +65,7 @@ qt_add_library(af2qt_ui STATIC
     src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h
     src/multitrack/OverviewStrip.cpp src/multitrack/OverviewStrip.h
     src/multitrack/PianoRoll.cpp src/multitrack/PianoRoll.h
+    src/multitrack/SpacePanel.cpp src/multitrack/SpacePanel.h
     src/multitrack/TrackHeaders.cpp src/multitrack/TrackHeaders.h
     src/views/SpectralTools.h
     src/views/SpectralView.cpp src/views/SpectralView.h

@@ -105,6 +105,7 @@ PreferencesDialog::PreferencesDialog(Session *session, QWidget *parent) : QDialo
     add(tr("General"), generalPage());
     add(tr("Appearance"), appearancePage());
     add(tr("Audio Devices"), audioPage());
+    add(tr("Channel Routing"), routingPage());
     add(tr("Autosave"), autosavePage());
     add(tr("Session Media"), sessionMediaPage());
     add(tr("Multitrack"), multitrackPage());
@@ -252,6 +253,34 @@ QWidget *PreferencesDialog::appearancePage() {
         m_theme->addItem(t.group.isEmpty() ? t.name : QStringLiteral("%1 — %2").arg(t.group, t.name), t.name);
     g->layout()->addWidget(m_theme);
     g->layout()->addWidget(note(g, tr("Also in View > Theme, with Save Current Theme As and Import.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::routingPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("3D Space speakers"));
+    m_speakersOut = new QCheckBox(tr("Play each speaker of a 3D session on its own output (when listening on Speakers)"), g);
+    m_speakersOut->setObjectName("PrefSpeakersOut");
+    g->layout()->addWidget(m_speakersOut);
+    auto *grid = new QFormLayout;
+    const af2::SpaceInfo space = m_session->editor().mt_space();
+    const rust::Vec<int32_t> outs = m_session->editor().speaker_outputs();
+    int k = 0;
+    for (const af2::SpeakerPos &sp : af2::space_speakers(rust::Str(space.layout.data(), space.layout.size()))) {
+        auto *out = new QSpinBox(g);
+        out->setRange(1, 64);
+        out->setValue(k < static_cast<int>(outs.size()) ? outs[k] + 1 : k + 1);
+        grid->addRow(tr("%1 on output:").arg(qs(sp.name)), out);
+        m_speakerSpins << out;
+        ++k;
+    }
+    static_cast<QVBoxLayout *>(g->layout())->addLayout(grid);
+    g->layout()->addWidget(note(g, space.layout.empty()
+                                       ? tr("Open a 3D Space session to route its speakers.")
+                                       : tr("The session's %1 speakers. The stereo mix's outputs are on the Audio Devices page.")
+                                             .arg(qs(space.layout))));
     v->addStretch();
     return page;
 }
@@ -556,6 +585,7 @@ void PreferencesDialog::load() {
     m_stopGroup->button(Prefs::returnOnStop() ? 1 : 0)->setChecked(true);
     m_timeGroup->button(Prefs::timeFormat())->setChecked(true);
     m_storageGroup->button(s.value("prefs/onefile", false).toBool() ? 1 : 0)->setChecked(true);
+    m_speakersOut->setChecked(m_session->editor().speakers_out());
     m_mediaFolder->setText(s.value("prefs/mediaFolder", QStringLiteral("Audio")).toString());
     m_autosave->setChecked(s.value("prefs/autosave", kAutosave).toBool());
     m_minutes->setValue(s.value("prefs/autosaveMinutes", kMinutes).toInt());
@@ -600,6 +630,18 @@ bool PreferencesDialog::apply() {
     d.buffer = m_buffer->currentData().toUInt();
     d.left = static_cast<uint16_t>(std::max(0, m_left->currentIndex()));
     d.right = static_cast<uint16_t>(std::max(0, m_right->currentIndex()));
+    // Channel Routing: the 3D session's speakers to their outputs.
+    {
+        std::vector<int32_t> outs;
+        for (QSpinBox *sp : std::as_const(m_speakerSpins))
+            outs.push_back(sp->value() - 1);
+        const rust::Vec<int32_t> was = m_session->editor().speaker_outputs();
+        const bool changed = m_speakersOut->isChecked() != m_session->editor().speakers_out() ||
+                             !std::equal(outs.begin(), outs.end(), was.begin(), was.end());
+        if (changed)
+            m_session->editor().set_speaker_outputs(m_speakersOut->isChecked(),
+                                                    rust::Slice<const int32_t>(outs.data(), outs.size()));
+    }
     const af2::DeviceSetup was = m_session->editor().device_setup();
     const bool changed = qs(d.output) != qs(was.output) || qs(d.input) != qs(was.input) || d.rate != was.rate ||
                          d.buffer != was.buffer || d.left != was.left || d.right != was.right;

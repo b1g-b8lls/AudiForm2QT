@@ -42,6 +42,7 @@ private:
     QWidget *audioPage();
     QWidget *autosavePage();
     QWidget *sessionMediaPage();
+    QWidget *routingPage();
     QWidget *multitrackPage();
     QWidget *clipsPage();
     QWidget *playbackPage();
@@ -62,6 +63,8 @@ private:
     QComboBox *m_startup, *m_theme;
     QButtonGroup *m_stopGroup, *m_timeGroup, *m_storageGroup;
     class QLineEdit *m_mediaFolder;
+    QCheckBox *m_speakersOut;
+    QList<QSpinBox *> m_speakerSpins;
     // Audio Devices
     QLabel *m_driver, *m_deviceStatus;
     QComboBox *m_output, *m_input, *m_rate, *m_buffer, *m_left, *m_right;

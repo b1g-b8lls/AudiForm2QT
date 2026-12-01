@@ -89,6 +89,7 @@ private:
     Q_INVOKABLE void editTempo();
     void reduceNoiseWithPrint();
     void exportChapters();
+    void exportBed();
     // An Effects menu item: a window to apply it (Waveform editor), or into
     // the selected track's rack (Multitrack).
     void runEffect(const QString &id);

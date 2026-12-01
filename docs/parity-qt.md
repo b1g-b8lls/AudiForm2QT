@@ -72,8 +72,12 @@ Roughly by how much they'd matter to a user.
   (or when it can't open)
 
 ### Multitrack and MIDI
-- ⬜ **3D Space sessions** (speaker beds, binaural / fold monitoring, bed
-  export), upstream `space.rs`, `space_export.rs`, `spatialize_ui.rs`
+- ✅ **3D Space sessions**: layouts 2.0 to 7.1.4, headphones / stereo fold
+  / speakers monitoring, the room panel (spots, height, size, width, turn,
+  LFE, spread, Spatialize), 3D buses, bed and binaural export, Channel
+  Routing for speaker outputs
+- ⬜ Spatialize to Surround in the Waveform editor (`spatialize_ui.rs`) and
+  spot automation lanes
 - 🟡 **Piano Roll**:
   - built: Draw / Select, move / stretch / box select / delete, Quantize,
     a velocity lane ✅
@@ -94,7 +98,7 @@ Roughly by how much they'd matter to a user.
 ### Recording and setup
 - ✅ **Preferences**: audio devices, autosave with recovery, backups,
   playback, time display, solo, crossfades, clip tails, start-up editor
-- ✅ Session Media page; ⬜ Channel Routing page (comes with 3D Space)
+- ✅ Session Media and Channel Routing pages
 - ✅ Workspaces (upstream's five and your own), Favorite Effects (menu and
   bar), Keyboard Shortcuts for every menu command
 - ✅ The Multitrack's overview strip (`overview.rs`)

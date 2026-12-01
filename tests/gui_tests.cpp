@@ -63,6 +63,7 @@
 #include "widgets/DiagnosticsPanel.h"
 #include "widgets/EqGraph.h"
 #include "multitrack/OverviewStrip.h"
+#include "multitrack/SpacePanel.h"
 #include "dialogs/InstrumentDialog.h"
 #include "dialogs/PluginControlsDialog.h"
 #include "dialogs/SpokenWordDialog.h"
@@ -1407,7 +1408,7 @@ private Q_SLOTS:
     void preferencesPagesReachTheApp() {
         PreferencesDialog dlg(s(), m_win);
         QCOMPARE(dlg.pageNames(),
-                 QStringList({"General", "Appearance", "Audio Devices", "Autosave", "Session Media", "Multitrack", "Clips",
+                 QStringList({"General", "Appearance", "Audio Devices", "Channel Routing", "Autosave", "Session Media", "Multitrack", "Clips",
                               "Audio Separation", "Cache and Files", "Playback and Recording", "Time Display"}));
         // Time Display: the clock in samples (tone.wav is 8 kHz, cursor at 0).
         auto *clock = m_win->findChild<QLabel *>("Clock");
@@ -1737,6 +1738,38 @@ private Q_SLOTS:
         QVERIFY(Prefs::exclusiveSolo());
         QCOMPARE(Prefs::timeFormat(), Prefs::Samples);
         QSettings().remove("prefs");
+    }
+
+    void space3d() {
+        multitrackWithClip();
+        auto *panel = m_win->findChild<SpacePanel *>();
+        QVERIFY(panel);
+        // 5.1, heard on stereo speakers.
+        auto *layout = panel->findChild<QComboBox *>("SpaceLayout");
+        layout->setCurrentIndex(layout->findData(QStringLiteral("5.1")));
+        QCOMPARE(QString::fromUtf8(std::string(s()->editor().mt_space().layout).c_str()), QStringLiteral("5.1"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("3D Space"));
+        // Drag the track's dot to the back left of the room.
+        const quint64 t = pr()->tracks()[0].id;
+        panel->pick(t);
+        RoomView *room = panel->room();
+        room->resize(300, 300);
+        const af2::SpotInfo before = s()->editor().mt_spot(t);
+        QVERIFY(before.placed);
+        drag(room, room->toScreen(before.x, before.y).toPoint(), room->toScreen(-0.8, -0.8).toPoint());
+        const af2::SpotInfo now = s()->editor().mt_spot(t);
+        QVERIFY(std::abs(now.x + 0.8) < 0.05 && std::abs(now.y + 0.8) < 0.05);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Move in the room"));
+        // Height from its control.
+        panel->findChild<QDoubleSpinBox *>("SpaceHeight")->setValue(0.5);
+        QCOMPARE(s()->editor().mt_spot(t).z, 0.5);
+        m_win->findChild<QDockWidget *>("SpaceDock")->show();
+        QApplication::processEvents();
+        shot("space-3d");
+        // Channel Routing lists the session's six speakers.
+        PreferencesDialog prefs(s(), m_win);
+        prefs.showPage("Channel Routing");
+        QVERIFY(prefs.findChild<QCheckBox *>("PrefSpeakersOut"));
     }
 
     void autosaveOffersNothingFromThisRun() {
