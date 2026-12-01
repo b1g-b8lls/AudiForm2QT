@@ -52,8 +52,8 @@ Roughly by how much they'd matter to a user.
 
 ### Analysis and metering
 - ✅ Loudness, Level Statistics, Phase Wheel, Spectrum, Range and Levels
-  panels (View menu). While stopped in the Multitrack the live panels are
-  blank (upstream mixes the session in the background for them).
+  panels (View menu); while stopped in the Multitrack they show the mix
+  just before the cursor (made in the background, without plug-ins)
 
 ### Repair and spoken word
 - ✅ Diagnostics (pauses, clicks, clipped peaks, Mark Sound; fix picked or

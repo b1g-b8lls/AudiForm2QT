@@ -15,11 +15,19 @@ use af2_dsp::phase::{self, Signal};
 use crate::ffi::{LevelStats, LoudnessInfo, PhaseInfo};
 use crate::Editor;
 
+type ScopeKey = (u64, u64, i64);
+/// A background mix for the stopped Multitrack, and what it was asked for.
+type ScopeJob = (ScopeKey, std::sync::mpsc::Receiver<Vec<[f32; 2]>>);
+
 #[derive(Default)]
 pub struct Analysis {
     live: Option<LiveLoudness>,
     /// The scope ring's write position last read for the loudness meter.
     pos: usize,
+    /// Stopped in the Multitrack: the mix just before the cursor, made in
+    /// the background (without plug-ins), and the last one made.
+    scope_cache: std::cell::RefCell<Option<(ScopeKey, Vec<[f32; 2]>)>>,
+    scope_job: std::cell::RefCell<Option<ScopeJob>>,
 }
 
 fn signal(k: u8) -> Signal {
@@ -37,7 +45,7 @@ impl Editor {
             return (af2_engine::scope::latest(n), af2_engine::scope::rate());
         }
         if self.multitrack {
-            return (vec![[0.0; 2]; n], self.mt_rate().max(1));
+            return (self.mix_before_cursor(n), self.mt_rate().max(1));
         }
         match self.doc() {
             Some(d) => {
@@ -52,6 +60,58 @@ impl Editor {
             }
             None => (vec![[0.0; 2]; n], 48_000),
         }
+    }
+
+    /// Stopped in the Multitrack: the mix of the `n` frames before the
+    /// cursor, made in the background (plug-ins left out, as upstream does:
+    /// starting them for a picture froze large sessions). Until it is
+    /// ready, the last one shows.
+    fn mix_before_cursor(&self, n: usize) -> Vec<[f32; 2]> {
+        let Some(p) = self.multi.project.as_ref() else { return vec![[0.0; 2]; n] };
+        let t = p.cursor();
+        let key: ScopeKey = (p.version() + self.docs.iter().map(|d| d.version()).sum::<u64>(), n as u64, (t * 1000.0) as i64);
+        let a = &self.analysis;
+        if let Some((k, rx)) = a.scope_job.borrow().as_ref() {
+            if let Ok(frames) = rx.try_recv() {
+                *a.scope_cache.borrow_mut() = Some((*k, frames));
+            }
+        }
+        let cached = a.scope_cache.borrow().clone();
+        if cached.as_ref().is_some_and(|(k, _)| *k == key) {
+            return cached.unwrap().1;
+        }
+        let running = a.scope_job.borrow().as_ref().is_some_and(|(k, _)| *k == key);
+        if !running {
+            let mut session = p.session.clone();
+            let keep = |c: &mut Vec<af2_core::EffectSlot>| c.retain(|s| !af2_core::plugin::is_plugin(&s.effect));
+            for tr in &mut session.tracks {
+                keep(&mut tr.chain);
+                if tr.instrument_plugin.take().is_some() {
+                    tr.midi.clear();
+                }
+            }
+            keep(&mut session.master_chain);
+            let media: std::collections::HashMap<af2_core::MediaId, std::sync::Arc<af2_core::AudioBuffer>> =
+                session.media.iter().filter_map(|m| self.media_buffer(m.id).map(|b| (m.id, b))).collect();
+            let rate = session.rate.max(1);
+            let (tx, rx) = std::sync::mpsc::channel();
+            *a.scope_job.borrow_mut() = Some((key, rx));
+            std::thread::spawn(move || {
+                let span = n as f64 / rate as f64;
+                let from = (t - span).max(0.0);
+                let program = af2_engine::mix_program(&session, &|m| media.get(&m).cloned(), rate);
+                let b = af2_engine::render(program, rate, from, from + span);
+                let frames: Vec<[f32; 2]> = (0..n)
+                    .map(|i| {
+                        let l = b.channels.first().and_then(|c| c.get(i)).copied().unwrap_or(0.0);
+                        let r = b.channels.get(1).and_then(|c| c.get(i)).copied().unwrap_or(l);
+                        [l, r]
+                    })
+                    .collect();
+                let _ = tx.send(frames);
+            });
+        }
+        cached.map_or_else(|| vec![[0.0; 2]; n], |(_, f)| f)
     }
 
     /// The spectrum now: `size` / 2 bins in dB (0 Hz up to half the rate),
@@ -174,5 +234,31 @@ mod tests {
         assert_eq!(p.bins.len() % 4, 0);
         let l = e.loudness_now();
         assert_eq!(l.seconds, 0.0, "nothing played");
+    }
+
+    #[test]
+    fn stopped_in_the_multitrack_the_mix_before_the_cursor_shows() {
+        let mut e = crate::new_editor_for_tests();
+        let mut b = AudioBuffer::new(48_000, 1, 96_000);
+        for (i, v) in b.channels[0].iter_mut().enumerate() {
+            *v = (i as f32 * std::f32::consts::TAU * 1000.0 / 48_000.0).sin() * 0.5;
+        }
+        e.docs.push(af2_appcore::Doc::new(None, b));
+        e.current = Some(0);
+        e.set_multitrack(true);
+        assert!(e.mt_add_doc_clip(0, 0, 0.0));
+        e.mt_set_cursor(1.0);
+        // The first look starts the mix; a moment later it is there.
+        let _ = e.spectrum_now(4096);
+        let mut peak = 0.0f32;
+        for _ in 0..200 {
+            let sp = e.spectrum_now(4096);
+            peak = sp[..sp.len() - 1].iter().copied().fold(f32::MIN, f32::max);
+            if peak > -40.0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(peak > -40.0, "the tone shows: {peak}");
     }
 }
