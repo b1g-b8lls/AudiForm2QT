@@ -80,8 +80,8 @@ Roughly by how much they'd matter to a user.
     roll, playing notes as they're drawn, MIDI keyboard input (`midi_in.rs`)
 - ⬜ **Synth and drum editors** (`synth_ui.rs`, `drums_ui.rs`): the built-in
   synth models and kits can be picked but not edited
-- 🟡 **Tempo**: one tempo and time signature ✅; tempo changes and ramps ⬜
-  (`tempo.rs`); bars-and-beats ruler ⬜
+- ✅ **Tempo**: the tempo map (changes at bars, glides), a bars-and-beats
+  ruler and clock
 - ⬜ Clip automation lanes (track lanes are done) (`clip_lanes.rs`)
 
 ### Recording and setup
@@ -91,7 +91,7 @@ Roughly by how much they'd matter to a user.
   and 3D Space)
 - ⬜ Named workspaces (`workspace.rs`), favourites, key customization
   (`keymap.rs`)
-- ⬜ Overview navigator over the waveform (`overview.rs`)
+- ✅ The Multitrack's overview strip (`overview.rs`)
 - ⬜ Collect files / session pack (`session_pack.rs`)
 - ⬜ Audiform 1 import (`af1_import.rs`)
 

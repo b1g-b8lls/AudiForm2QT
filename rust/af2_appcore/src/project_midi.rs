@@ -224,6 +224,14 @@ impl Project {
         })
     }
 
+    /// Changes the tempo map as one undo step (kept tidy).
+    pub fn edit_tempo(&mut self, label: &str, f: impl FnOnce(&mut af2_core::midi::Tempo)) -> bool {
+        self.edit(label, |s| {
+            f(&mut s.tempo);
+            s.tempo.normalize();
+        })
+    }
+
     pub fn set_metronome(&mut self, on: bool) -> bool {
         self.edit(if on { "Metronome on" } else { "Metronome off" }, |s| s.tempo.metronome = on)
     }

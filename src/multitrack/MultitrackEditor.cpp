@@ -11,6 +11,7 @@
 
 #include "Project.h"
 #include "multitrack/MultitrackView.h"
+#include "multitrack/OverviewStrip.h"
 #include "multitrack/TrackHeaders.h"
 #include "views/TimeRuler.h"
 #include "views/TimeView.h"
@@ -36,14 +37,16 @@ MultitrackEditor::MultitrackEditor(Project *project, QWidget *parent)
     g->setSpacing(0);
     auto *corner = new QWidget(this);
     corner->setFixedWidth(TrackHeaders::kWidth);
-    g->addWidget(corner, 0, 0);
-    g->addWidget(m_ruler, 0, 1);
-    g->addWidget(m_headers, 1, 0);
-    g->addWidget(m_lanes, 1, 1);
-    g->addWidget(m_vscroll, 1, 2);
-    g->addWidget(m_hscroll, 2, 1);
+    m_overview = new OverviewStrip(project, m_view, this);
+    g->addWidget(corner, 0, 0, 2, 1);
+    g->addWidget(m_overview, 0, 1);
+    g->addWidget(m_ruler, 1, 1);
+    g->addWidget(m_headers, 2, 0);
+    g->addWidget(m_lanes, 2, 1);
+    g->addWidget(m_vscroll, 2, 2);
+    g->addWidget(m_hscroll, 3, 1);
     g->setColumnStretch(1, 1);
-    g->setRowStretch(1, 1);
+    g->setRowStretch(2, 1);
 
     connect(project, &Project::loaded, this, [this] { syncDuration(true); });
     connect(project, &Project::changed, this, [this] {

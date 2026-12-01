@@ -2,6 +2,10 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/TimeRuler.h"
 
+#include "Prefs.h"
+#include "rust/cxx.h"
+#include "af2_bridge_cxx/lib.h"
+
 #include <QContextMenuEvent>
 #include <QMenu>
 #include <QMouseEvent>
@@ -108,8 +112,39 @@ void TimeRuler::paintEvent(QPaintEvent *) {
     const double step = labelStep(m_view->length(), width() - m_left);
     const int decimals = step >= 1 ? 0 : step >= 0.1 ? 1 : step >= 0.01 ? 2 : step >= 0.001 ? 3 : 4;
     p.setPen(pal.color(QPalette::WindowText));
-    const double first = std::floor(m_view->start() / step) * step;
-    for (double t = first; t <= m_view->end() + step; t += step) {
+    if (m_project && Prefs::timeFormat() == Prefs::BarsBeats) {
+        // Bars and beats on the session's tempo map: a bar line each,
+        // numbered as often as there is room.
+        af2::Editor &ed = m_session->editor();
+        uint32_t bar = 0;
+        while (ed.mt_bar_secs(bar + 1) < m_view->start() && bar < 100000)
+            ++bar;
+        double lastLabel = -1e9;
+        for (; bar < 100000; ++bar) {
+            const double t = ed.mt_bar_secs(bar);
+            if (t > m_view->end())
+                break;
+            const double x = timeToX(t);
+            const double next = timeToX(ed.mt_bar_secs(bar + 1));
+            if (x >= m_left - 1) {
+                p.drawLine(QPointF(x, height() - 8), QPointF(x, height() - 1));
+                if (x - lastLabel >= 36) {
+                    p.drawText(QPointF(x + 3, height() - 8), QString::number(bar + 1));
+                    lastLabel = x;
+                }
+            }
+            // Beats, when they have room.
+            const af2::TempoInfo ti = ed.mt_tempo();
+            const int beats = std::max(1u, ti.beats_per_bar);
+            if ((next - x) / beats >= 6)
+                for (int k = 1; k < beats; ++k) {
+                    const double bx = x + (next - x) * k / beats;
+                    if (bx >= m_left)
+                        p.drawLine(QPointF(bx, height() - 4), QPointF(bx, height() - 1));
+                }
+        }
+    } else
+    for (double t = std::floor(m_view->start() / step) * step; t <= m_view->end() + step; t += step) {
         const double x = timeToX(t);
         if (x < m_left - 1)
             continue;

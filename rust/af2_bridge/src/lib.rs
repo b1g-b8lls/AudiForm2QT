@@ -596,6 +596,16 @@ mod ffi {
         font_scale: f32,
     }
 
+    /// A tempo change: the bar (from 1) it takes over at, its tempo and
+    /// meter, and the bar a glide into it starts at (-1: immediate).
+    struct TempoChangeInfo {
+        bar: u32,
+        bpm: f64,
+        beats_per_bar: u32,
+        beat_unit: u32,
+        ramp_from: i64,
+    }
+
     #[derive(Default)]
     struct TempoInfo {
         bpm: f64,
@@ -1123,6 +1133,16 @@ mod ffi {
         fn mt_tempo(&self) -> TempoInfo;
         fn mt_set_tempo(&mut self, bpm: f64, top: u32, unit: u32) -> bool;
         fn mt_set_metronome(&mut self, on: bool) -> bool;
+        fn mt_tempo_changes(&self) -> Vec<TempoChangeInfo>;
+        fn mt_tempo_add_change(&mut self, bar: u32) -> i32;
+        /// Change `i` (-1: the start).
+        fn mt_tempo_set_change(&mut self, i: i32, bpm: f64, top: u32, unit: u32) -> bool;
+        fn mt_tempo_move_change(&mut self, i: u32, bar: u32) -> bool;
+        /// Glides in from bar `from` (-1: immediate).
+        fn mt_tempo_set_ramp(&mut self, i: u32, from: i64) -> bool;
+        fn mt_tempo_remove_change(&mut self, i: u32) -> bool;
+        /// Where bar `bar` (from 0) starts, in seconds.
+        fn mt_bar_secs(&self, bar: u32) -> f64;
         fn mt_beat_secs(&self, beats: f64) -> f64;
         fn mt_secs_beat(&self, secs: f64) -> f64;
         fn mt_import_midi(&mut self, path: &str) -> Result<u32>;

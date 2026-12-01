@@ -21,6 +21,7 @@ public:
     explicit MultitrackEditor(Project *project, QWidget *parent = nullptr);
 
     TimeView *timeView() const { return m_view; }
+    class OverviewStrip *overview() const { return m_overview; }
     MultitrackView *lanes() const { return m_lanes; }
     TrackHeaders *headers() const { return m_headers; }
     TimeRuler *ruler() const { return m_ruler; }
@@ -37,6 +38,7 @@ private:
 
     Project *m_project;
     TimeView *m_view;
+    class OverviewStrip *m_overview = nullptr;
     TimeRuler *m_ruler;
     TrackHeaders *m_headers;
     MultitrackView *m_lanes;

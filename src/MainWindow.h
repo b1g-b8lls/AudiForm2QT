@@ -10,6 +10,7 @@
 #include "Session.h"
 
 class QAction;
+class QDialog;
 class QActionGroup;
 class QLabel;
 class QProgressBar;
@@ -32,6 +33,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     void openPreferences(const QString &page = QString());
+    QDialog *tempoDialog() const { return m_tempoDialog; }
     // Recovery copies a run that ended left: offered one by one.
     void offerRecovery();
     explicit MainWindow(QWidget *parent = nullptr);
@@ -69,7 +71,7 @@ private:
     bool saveSession(bool askPath);
     void exportMixdown();
     void exportStems();
-    void editTempo();
+    Q_INVOKABLE void editTempo();
     void reduceNoiseWithPrint();
     void exportChapters();
     // An Effects menu item: a window to apply it (Waveform editor), or into
@@ -145,6 +147,7 @@ private:
     QAction *m_loopAction = nullptr;
     QAction *m_recordAction = nullptr;
     class PianoRoll *m_pianoRoll = nullptr;
+    QDialog *m_tempoDialog = nullptr; // open (tests reach it)
     QAction *m_spectralViewAction = nullptr;
     QList<QAction *> m_specActions; // need a spectral selection
     QList<QAction *> m_waveOnly;    // Waveform editor only

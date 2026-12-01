@@ -60,6 +60,7 @@
 #include "widgets/AnalysisPanels.h"
 #include "widgets/DiagnosticsPanel.h"
 #include "widgets/EqGraph.h"
+#include "multitrack/OverviewStrip.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
@@ -1530,6 +1531,44 @@ private Q_SLOTS:
         EffectDialog amp(s(), "af.amp_model", m_win);
         QVERIFY(!amp.loadFilePath(0, m_wav, &error));
         QVERIFY(!error.isEmpty());
+    }
+
+    void tempoMapAndOverview() {
+        multitrackWithClip();
+        // The tempo map dialog: add a change, give it a tempo, close.
+        QTimer::singleShot(0, this, [this] {
+            QDialog *dlg = m_win->tempoDialog();
+            QVERIFY(dlg);
+            dlg->findChild<QPushButton *>("TempoAdd")->click();
+            QApplication::processEvents();
+            auto *table = dlg->findChild<QTableWidget *>("TempoTable");
+            QCOMPARE(table->rowCount(), 2);
+            auto *bpm = qobject_cast<QDoubleSpinBox *>(table->cellWidget(1, 1));
+            bpm->setValue(90);
+            QApplication::processEvents();
+            dlg->accept();
+        });
+        QMetaObject::invokeMethod(m_win, "editTempo");
+        const rust::Vec<af2::TempoChangeInfo> c = s()->editor().mt_tempo_changes();
+        QCOMPARE(c.size(), size_t(1));
+        QCOMPARE(c[0].bar, 8u);
+        QCOMPARE(c[0].bpm, 90.0);
+        // Bars on the ruler with Bars and Beats.
+        Prefs::setTimeFormat(Prefs::BarsBeats);
+        m_win->multitrack()->update();
+        QApplication::processEvents();
+        shot("bars-ruler");
+        Prefs::setTimeFormat(Prefs::MinSec);
+        // The overview: dragging its window scrolls the view.
+        auto *ov = m_win->multitrack()->overview();
+        QVERIFY(ov);
+        TimeView *view = m_win->multitrack()->timeView();
+        view->setRange(0, 5);
+        const double before = view->start();
+        const int y = ov->height() / 2;
+        drag(ov, QPoint(static_cast<int>(ov->xOf(2.5)), y), QPoint(static_cast<int>(ov->xOf(6.5)), y));
+        QVERIFY(view->start() > before + 2);
+        QCOMPARE(view->length(), 5.0);
     }
 
     void autosaveOffersNothingFromThisRun() {

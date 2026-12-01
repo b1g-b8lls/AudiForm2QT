@@ -4,6 +4,10 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QTimer>
+#include <QCheckBox>
+#include <QHeaderView>
+#include <QTableWidget>
 #include <QFile>
 #include <QPushButton>
 #include <QLocale>
@@ -1502,38 +1506,126 @@ void MainWindow::closeEvent(QCloseEvent *e) {
 }
 
 void MainWindow::editTempo() {
-    const af2::TempoInfo t = m_session->editor().mt_tempo();
+    // The tempo map: the start's tempo and meter, then changes at later
+    // bars (each immediate, or gliding in from an earlier bar). Every edit
+    // is its own undo step.
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Tempo and Time Signature"));
-    auto *bpm = new QDoubleSpinBox(&dlg);
-    bpm->setObjectName("TempoBpm");
-    bpm->setRange(20, 400);
-    bpm->setDecimals(2);
-    bpm->setValue(t.bpm);
-    bpm->setSuffix(tr(" BPM"));
-    auto *top = new QSpinBox(&dlg);
-    top->setRange(1, 32);
-    top->setValue(static_cast<int>(t.beats_per_bar));
-    auto *unit = new QComboBox(&dlg);
-    for (int u : {2, 4, 8, 16})
-        unit->addItem(QString::number(u), u);
-    unit->setCurrentIndex(std::max(0, unit->findData(static_cast<int>(t.beat_unit))));
-    auto *meter = new QHBoxLayout;
-    meter->addWidget(top);
-    meter->addWidget(new QLabel(QStringLiteral("/"), &dlg));
-    meter->addWidget(unit);
-    auto *form = new QFormLayout(&dlg);
-    form->addRow(tr("Tempo:"), bpm);
-    form->addRow(tr("Time signature:"), meter);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    form->addRow(buttons);
-    if (dlg.exec() != QDialog::Accepted)
-        return;
-    if (m_session->editor().mt_set_tempo(bpm->value(), static_cast<uint32_t>(top->value()),
-                                         static_cast<uint32_t>(unit->currentData().toInt())))
+    dlg.setObjectName("TempoDialog");
+    auto *table = new QTableWidget(0, 5, &dlg);
+    table->setObjectName("TempoTable");
+    table->setHorizontalHeaderLabels({tr("Bar"), tr("Tempo (BPM)"), tr("Beats"), tr("Note"), tr("Glide from bar")});
+    table->verticalHeader()->hide();
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    af2::Editor &ed = m_session->editor();
+    std::function<void()> fill;
+    auto edited = [this, &fill] {
         m_project->notifyEdited();
+        QTimer::singleShot(0, fill ? fill : [] {});
+    };
+    fill = [&] {
+        table->setRowCount(0);
+        const af2::TempoInfo start = ed.mt_tempo();
+        const rust::Vec<af2::TempoChangeInfo> changes = ed.mt_tempo_changes();
+        const int rows = 1 + static_cast<int>(changes.size());
+        table->setRowCount(rows);
+        for (int r = 0; r < rows; ++r) {
+            const bool first = r == 0;
+            const int ci = r - 1;
+            const double bpm = first ? start.bpm : changes[ci].bpm;
+            const uint32_t top = first ? start.beats_per_bar : changes[ci].beats_per_bar;
+            const uint32_t unit = first ? start.beat_unit : changes[ci].beat_unit;
+            if (first) {
+                auto *it = new QTableWidgetItem(tr("Start"));
+                it->setFlags(Qt::ItemIsEnabled);
+                table->setItem(r, 0, it);
+            } else {
+                auto *bar = new QSpinBox(table);
+                bar->setRange(1, 9999);
+                bar->setValue(static_cast<int>(changes[ci].bar) + 1);
+                bar->setKeyboardTracking(false);
+                connect(bar, &QSpinBox::valueChanged, &dlg, [&, ci, edited](int b) {
+                    if (ed.mt_tempo_move_change(static_cast<uint32_t>(ci), static_cast<uint32_t>(b - 1)))
+                        edited();
+                });
+                table->setCellWidget(r, 0, bar);
+            }
+            auto *tempo = new QDoubleSpinBox(table);
+            tempo->setRange(20, 400);
+            tempo->setDecimals(2);
+            tempo->setValue(bpm);
+            tempo->setKeyboardTracking(false);
+            auto *beats = new QSpinBox(table);
+            beats->setRange(1, 32);
+            beats->setValue(static_cast<int>(top));
+            beats->setKeyboardTracking(false);
+            auto *note = new QComboBox(table);
+            for (int u : {2, 4, 8, 16})
+                note->addItem(QString::number(u), u);
+            note->setCurrentIndex(std::max(0, note->findData(static_cast<int>(unit))));
+            auto set = [&, ci, first, tempo, beats, note, edited] {
+                if (ed.mt_tempo_set_change(first ? -1 : ci, tempo->value(), static_cast<uint32_t>(beats->value()),
+                                           static_cast<uint32_t>(note->currentData().toInt())))
+                    edited();
+            };
+            connect(tempo, &QDoubleSpinBox::valueChanged, &dlg, set);
+            connect(beats, &QSpinBox::valueChanged, &dlg, set);
+            connect(note, &QComboBox::currentIndexChanged, &dlg, set);
+            table->setCellWidget(r, 1, tempo);
+            table->setCellWidget(r, 2, beats);
+            table->setCellWidget(r, 3, note);
+            if (!first) {
+                auto *glide = new QSpinBox(table);
+                glide->setRange(0, 9999);
+                glide->setSpecialValueText(tr("Immediate"));
+                glide->setValue(changes[ci].ramp_from < 0 ? 0 : static_cast<int>(changes[ci].ramp_from) + 1);
+                glide->setKeyboardTracking(false);
+                connect(glide, &QSpinBox::valueChanged, &dlg, [&, ci, edited](int b) {
+                    if (ed.mt_tempo_set_ramp(static_cast<uint32_t>(ci), b == 0 ? -1 : b - 1))
+                        edited();
+                });
+                table->setCellWidget(r, 4, glide);
+            }
+        }
+    };
+    fill();
+    auto *add = new QPushButton(tr("Add Change"), &dlg);
+    add->setObjectName("TempoAdd");
+    auto *remove = new QPushButton(tr("Remove Change"), &dlg);
+    connect(add, &QPushButton::clicked, &dlg, [&, edited] {
+        const rust::Vec<af2::TempoChangeInfo> c = ed.mt_tempo_changes();
+        const uint32_t bar = c.empty() ? 8 : c[c.size() - 1].bar + 8;
+        if (ed.mt_tempo_add_change(bar) >= 0)
+            edited();
+    });
+    connect(remove, &QPushButton::clicked, &dlg, [&, edited] {
+        const int r = table->currentRow();
+        if (r >= 1 && ed.mt_tempo_remove_change(static_cast<uint32_t>(r - 1)))
+            edited();
+    });
+    auto *metro = new QCheckBox(tr("Metronome"), &dlg);
+    metro->setChecked(ed.mt_tempo().metronome);
+    connect(metro, &QCheckBox::toggled, &dlg, [&, edited](bool on) {
+        if (ed.mt_set_metronome(on))
+            edited();
+    });
+    auto *row = new QHBoxLayout;
+    row->addWidget(add);
+    row->addWidget(remove);
+    row->addStretch();
+    row->addWidget(metro);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::accept);
+    auto *v = new QVBoxLayout(&dlg);
+    v->addWidget(new QLabel(tr("Changes take over at the start of their bar; a glide eases in from an earlier bar."), &dlg));
+    v->addWidget(table);
+    v->addLayout(row);
+    v->addWidget(buttons);
+    dlg.resize(560, 300);
+    m_tempoDialog = &dlg;
+    dlg.exec();
+    m_tempoDialog = nullptr;
+    fill = nullptr;
 }
 
 void MainWindow::openPreferences(const QString &page) {

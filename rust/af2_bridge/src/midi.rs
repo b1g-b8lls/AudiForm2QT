@@ -8,7 +8,7 @@
 use af2_core::midi::{note_name, MidiNote};
 use af2_core::TrackKind;
 
-use crate::ffi::{NoteInfo, TempoInfo};
+use crate::ffi::{NoteInfo, TempoChangeInfo, TempoInfo};
 use crate::Editor;
 
 pub fn synth_models() -> Vec<String> {
@@ -171,6 +171,80 @@ impl Editor {
         self.mt_edited(ok)
     }
 
+    /// The tempo changes after the start, in bar order.
+    pub(crate) fn mt_tempo_changes(&self) -> Vec<TempoChangeInfo> {
+        let Some(p) = self.multi.project.as_ref() else { return Vec::new() };
+        p.session
+            .tempo
+            .changes
+            .iter()
+            .map(|c| TempoChangeInfo {
+                bar: c.bar,
+                bpm: c.bpm,
+                beats_per_bar: c.beats_per_bar,
+                beat_unit: c.beat_unit,
+                ramp_from: c.kind.ramp_from().map_or(-1, |b| b as i64),
+            })
+            .collect()
+    }
+
+    /// A change at bar `bar` (from 1) with the values in effect there; its index.
+    pub(crate) fn mt_tempo_add_change(&mut self, bar: u32) -> i32 {
+        let mut at = -1;
+        let ok = self.multi.project.as_mut().is_some_and(|p| {
+            p.edit_tempo("Add tempo change", |t| at = t.add_change(bar.max(1)) as i32)
+        });
+        self.mt_edited(ok);
+        at
+    }
+
+    /// The tempo and meter of change `i` (-1: the start).
+    pub(crate) fn mt_tempo_set_change(&mut self, i: i32, bpm: f64, top: u32, unit: u32) -> bool {
+        let ok = self.multi.project.as_mut().is_some_and(|p| {
+            p.edit_tempo("Tempo change", |t| t.set_values((i >= 0).then_some(i as usize), bpm, top, unit))
+        });
+        self.mt_edited(ok)
+    }
+
+    pub(crate) fn mt_tempo_move_change(&mut self, i: u32, bar: u32) -> bool {
+        let ok = self.multi.project.as_mut().is_some_and(|p| {
+            p.edit_tempo("Move tempo change", |t| {
+                if (i as usize) < t.changes.len() {
+                    t.move_change(i as usize, bar.max(1));
+                }
+            })
+        });
+        self.mt_edited(ok)
+    }
+
+    /// Change `i` glides in from bar `from` (-1: immediate).
+    pub(crate) fn mt_tempo_set_ramp(&mut self, i: u32, from: i64) -> bool {
+        let ok = self.multi.project.as_mut().is_some_and(|p| {
+            p.edit_tempo(if from < 0 { "Immediate tempo change" } else { "Tempo glide" }, |t| {
+                if (i as usize) < t.changes.len() {
+                    t.set_ramp(i as usize, (from >= 0).then_some(from as u32));
+                }
+            })
+        });
+        self.mt_edited(ok)
+    }
+
+    pub(crate) fn mt_tempo_remove_change(&mut self, i: u32) -> bool {
+        let ok = self.multi.project.as_mut().is_some_and(|p| {
+            p.edit_tempo("Remove tempo change", |t| {
+                if (i as usize) < t.changes.len() {
+                    t.remove_change(i as usize);
+                }
+            })
+        });
+        self.mt_edited(ok)
+    }
+
+    /// Seconds where bar `bar` (from 0) starts on the session's tempo map.
+    pub(crate) fn mt_bar_secs(&self, bar: u32) -> f64 {
+        self.multi.project.as_ref().map_or(bar as f64 * 2.0, |p| p.session.tempo.secs(p.session.tempo.bar_start(bar)))
+    }
+
     pub(crate) fn mt_set_metronome(&mut self, on: bool) -> bool {
         let ok = self.multi.project.as_mut().is_some_and(|p| p.set_metronome(on));
         self.mt_edited(ok)
@@ -254,5 +328,25 @@ mod tests {
         let d = e.doc().unwrap();
         let peak = d.buf().channels.iter().flatten().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.01, "the synth plays the note: peak {peak}");
+    }
+
+    #[test]
+    fn tempo_changes_glides_and_bars() {
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        assert!(e.mt_tempo_changes().is_empty());
+        let i = e.mt_tempo_add_change(4);
+        assert_eq!(i, 0);
+        assert!(e.mt_tempo_set_change(0, 90.0, 3, 4));
+        let c = &e.mt_tempo_changes()[0];
+        assert_eq!((c.bar, c.bpm, c.beats_per_bar, c.ramp_from), (4, 90.0, 3, -1));
+        assert!((e.mt_bar_secs(4) - 8.0).abs() < 1e-9, "4 bars of 4/4 at 120");
+        assert!(e.mt_tempo_set_ramp(0, 2));
+        assert_eq!(e.mt_tempo_changes()[0].ramp_from, 2);
+        assert!(e.mt_tempo_move_change(0, 6));
+        assert_eq!(e.mt_tempo_changes()[0].bar, 6);
+        assert!(e.mt_tempo_remove_change(0));
+        assert!(e.mt_tempo_changes().is_empty());
+        assert_eq!(e.mt_undo_label(), "Remove tempo change");
     }
 }
