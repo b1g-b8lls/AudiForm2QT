@@ -48,7 +48,7 @@ use prefs::audio_devices;
 use stems::sep_folders;
 use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
-use midi::{drum_kits, midi_note_name, synth_models};
+use midi::{drum_kits, gm_drum_name, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
@@ -379,6 +379,10 @@ mod ffi {
         length: f64,
         velocity: u8,
         channel: u8,
+        /// -1 (left) .. 1 (right).
+        pan: f32,
+        /// Tuning in cents.
+        cents: f32,
     }
 
     /// Diagnostics' settings (upstream's units: dB, milliseconds; pause
@@ -1124,6 +1128,19 @@ mod ffi {
         fn mt_begin_notes(&mut self, clip: u64) -> bool;
         fn mt_drag_notes(&mut self, idx: &[u32], what: u8, beats: f64, semitones: i32);
         fn mt_set_note_velocity(&mut self, clip: u64, idx: &[u32], velocity: u8);
+        fn mt_set_note_pan(&mut self, clip: u64, idx: &[u32], pan: f32);
+        fn mt_set_note_cents(&mut self, clip: u64, idx: &[u32], cents: f32);
+        /// [beat, value 0..1, ...] of a controller's moves.
+        fn mt_midi_controls(&self, clip: u64, controller: u8) -> Vec<f64>;
+        fn mt_paint_control(&mut self, clip: u64, controller: u8, from: f64, at: f64, value: f32);
+        fn mt_clear_controls(&mut self, clip: u64, controller: u8, a: f64, b: f64) -> bool;
+        fn mt_is_drum_track(&self, track: u64) -> bool;
+        fn gm_drum_name(key: u8) -> String;
+        /// "number\tname" of the controllers offered as lanes.
+        fn midi_controllers() -> Vec<String>;
+        fn mt_audition_on(&mut self, track: u64, pitch: u8, velocity: u8, pan: f32);
+        /// 255: every note.
+        fn mt_audition_off(&mut self, pitch: u8);
         fn mt_quantize_notes(&mut self, clip: u64, idx: &[u32], grid: f64, strength: f64, swing: f64) -> bool;
         fn mt_notes_in_box(&self, clip: u64, a: f64, b: f64, lo: i32, hi: i32) -> Vec<u32>;
         /// [synth model, drum kit or -1].
@@ -1249,6 +1266,8 @@ pub struct Editor {
     device_choice: af2_engine::DeviceChoice,
     autosave: prefs::Autosave,
     analysis: analysis::Analysis,
+    /// The track and instrument the engine's audition plays (built once).
+    audition_key: Option<String>,
     noise_prints: repair::NoisePrints,
 }
 
@@ -1276,6 +1295,7 @@ fn new_editor() -> Box<Editor> {
         device_choice: af2_engine::DeviceChoice::default(),
         autosave: prefs::Autosave::default(),
         analysis: analysis::Analysis::default(),
+        audition_key: None,
         noise_prints: repair::NoisePrints::default(),
     })
 }
@@ -1813,6 +1833,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         device_choice: af2_engine::DeviceChoice::default(),
         autosave: prefs::Autosave::default(),
         analysis: analysis::Analysis::default(),
+        audition_key: None,
         noise_prints: repair::NoisePrints::default(),
     }
 }

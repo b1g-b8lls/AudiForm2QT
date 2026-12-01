@@ -76,8 +76,10 @@ Roughly by how much they'd matter to a user.
 - 🟡 **Piano Roll**:
   - built: Draw / Select, move / stretch / box select / delete, Quantize,
     a velocity lane ✅
-  - not yet ⬜: pan, pitch and controller lanes, note tuning, the drum
-    roll, playing notes as they're drawn, MIDI keyboard input (`midi_in.rs`)
+  - also built: pan, tuning and controller lanes (mod wheel, sustain, pitch
+    bend and more), drum names on drum-kit tracks, notes heard as they are
+    drawn and moved and the keys when clicked ✅
+  - not yet ⬜: MIDI keyboard input (`midi_in.rs`)
 - ⬜ **Synth and drum editors** (`synth_ui.rs`, `drums_ui.rs`): the built-in
   synth models and kits can be picked but not edited
 - ✅ **Tempo**: the tempo map (changes at bars, glides), a bars-and-beats

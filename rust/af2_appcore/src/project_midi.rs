@@ -184,6 +184,69 @@ impl Project {
         self.changed_live();
     }
 
+    /// Pan of the notes `idx` (a drag on the pan lane: live).
+    pub fn set_note_pan(&mut self, clip: ClipId, idx: &[usize], pan: f32) {
+        if let Some(c) = self.midi_clip_mut(clip) {
+            ops::set_pan(&mut c.notes, idx, pan);
+        }
+        self.changed_live();
+    }
+
+    /// Tuning in cents of the notes `idx` (live).
+    pub fn set_note_cents(&mut self, clip: ClipId, idx: &[usize], cents: f32) {
+        if let Some(c) = self.midi_clip_mut(clip) {
+            ops::set_cents(&mut c.notes, idx, cents);
+        }
+        self.changed_live();
+    }
+
+    /// Draws controller `controller`'s value `frac` (0..1) at beat `b`, the
+    /// moves dragged over since `from` giving way (upstream's paint_control);
+    /// live, inside a gesture.
+    pub fn paint_control(&mut self, clip: ClipId, controller: u8, from: f64, b: f64, frac: f32) {
+        use af2_core::midi::{ControlEvent, PITCH_BEND};
+        let f = frac.clamp(0.0, 1.0);
+        let value = if ControlEvent::is_switch(controller) {
+            if f >= 0.5 { 1.0 } else { 0.0 }
+        } else if controller == PITCH_BEND {
+            (f * 16383.0).round() / 16383.0
+        } else {
+            (f * 127.0).round() / 127.0
+        };
+        let Some(c) = self.midi_clip_mut(clip) else { return };
+        let controls = &mut c.controls;
+        let channel = 0;
+        let inside = |at: f64| {
+            if b > from {
+                at > from && at <= b
+            } else if b < from {
+                at >= b && at < from
+            } else {
+                at == b
+            }
+        };
+        controls.retain(|e| !(e.controller == controller && e.channel == channel && inside(e.at)));
+        let before = controls
+            .iter()
+            .filter(|e| e.controller == controller && e.channel == channel && e.at < b)
+            .max_by(|x, y| x.at.total_cmp(&y.at))
+            .map(|e| e.value);
+        if !(ControlEvent::is_switch(controller) && before == Some(value)) {
+            controls.push(ControlEvent { at: b.max(0.0), controller, value, channel });
+            controls.sort_by(|x, y| x.at.total_cmp(&y.at));
+        }
+        self.changed_live();
+    }
+
+    /// Removes controller `controller`'s moves between beats `a` and `b`.
+    pub fn clear_controls(&mut self, clip: ClipId, controller: u8, a: f64, b: f64) -> bool {
+        self.edit("Clear controller", |s| {
+            if let Some((ti, ci)) = s.find_midi(clip) {
+                s.tracks[ti].midi[ci].controls.retain(|e| !(e.controller == controller && e.at >= a && e.at <= b));
+            }
+        })
+    }
+
     /// Quantizes the notes `idx` (all when empty) to `grid` quarter notes.
     pub fn quantize_notes(&mut self, clip: ClipId, idx: &[usize], grid: f64, strength: f64, swing: f64) -> bool {
         let Some(start) = self.midi_clip(clip).map(|c| c.start) else { return false };

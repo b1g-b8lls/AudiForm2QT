@@ -1571,6 +1571,38 @@ private Q_SLOTS:
         QCOMPARE(view->length(), 5.0);
     }
 
+    void pianoRollLanesAndDrums() {
+        multitrackWithClip();
+        const quint64 midi = pr()->addMidiTrack();
+        const int row = static_cast<int>(pr()->tracks().size()) - 1;
+        QApplication::processEvents();
+        QTest::mouseDClick(lanes(), Qt::LeftButton, {}, at(0.5, row));
+        auto *roll = m_win->findChild<PianoRoll *>();
+        PianoGrid *g = roll->grid();
+        g->resize(700, 400);
+        g->showPitch(60);
+        QTest::mouseClick(g, Qt::LeftButton, {}, QPointF(g->beatToX(1.0), g->pitchToY(60) + 4).toPoint());
+        QCOMPARE(g->notes().size(), 1);
+        // The pan lane: drag near the note's start, high up: to the right.
+        roll->setLane(-2);
+        const int x = static_cast<int>(g->beatToX(1.0));
+        drag(g, QPoint(x, g->height() - PianoGrid::kLaneH + 6), QPoint(x, g->height() - PianoGrid::kLaneH + 6));
+        QVERIFY(g->notes()[0].pan > 0.5f);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Note pan"));
+        // A controller lane: the mod wheel drawn across.
+        roll->setLane(1);
+        const int y = g->height() - 20;
+        drag(g, QPoint(x, y), QPoint(static_cast<int>(g->beatToX(2.0)), y));
+        QVERIFY(!s()->editor().mt_midi_controls(roll->clip(), 1).empty());
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Controller"));
+        // A drum kit: the keys are named by the drums (and wider).
+        QVERIFY(!g->drums());
+        QVERIFY(s()->editor().mt_set_drum_kit(midi, 0));
+        pr()->notifyEdited();
+        QVERIFY(g->drums());
+        QCOMPARE(g->keysW(), PianoGrid::kDrumKeysW);
+    }
+
     void autosaveOffersNothingFromThisRun() {
         multitrackWithClip();
         QVERIFY(s()->editor().autosave_now() >= 1);

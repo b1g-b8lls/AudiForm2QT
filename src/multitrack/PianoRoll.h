@@ -14,6 +14,7 @@ struct PianoNote {
     int pitch = 60;
     double start = 0, length = 1; // the clip's own beats
     int velocity = 100;
+    float pan = 0, cents = 0;
 };
 
 // The Piano Roll for one MIDI clip (after AudiForm 2's): the keys down
@@ -41,6 +42,10 @@ public:
     double gridStep() const;
     bool drawTool() const;
     void quantize();
+    // The lane under the notes: -1 velocity, -2 pan, -3 tuning, else a
+    // controller (0..127, 128 aftertouch, 129 pitch bend).
+    int lane() const;
+    void setLane(int lane);
 
 private:
     void refresh();
@@ -48,7 +53,7 @@ private:
     Project *m_project;
     quint64 m_clip = 0;
     QLabel *m_title;
-    QComboBox *m_gridBox, *m_toolBox;
+    QComboBox *m_gridBox, *m_toolBox, *m_laneBox;
     PianoGrid *m_grid;
 };
 
@@ -65,10 +70,13 @@ public:
     void setPicked(const QList<int> &p);
 
     // Geometry, for tests and drawing.
-    static constexpr int kKeysW = 52;
+    static constexpr int kKeysW = 52, kDrumKeysW = 104;
+    int keysW() const { return m_drums ? kDrumKeysW : kKeysW; }
     static constexpr int kLaneH = 72;
-    double beatToX(double b) const { return kKeysW + (b - m_beat0) * m_pxPerBeat; }
-    double xToBeat(double x) const { return (x - kKeysW) / m_pxPerBeat + m_beat0; }
+    double beatToX(double b) const { return keysW() + (b - m_beat0) * m_pxPerBeat; }
+    double xToBeat(double x) const { return (x - keysW()) / m_pxPerBeat + m_beat0; }
+    double laneValueAt(double y) const; // 0..1 up the lane
+    bool drums() const { return m_drums; }
     double pitchToY(int pitch) const { return (m_topPitch - pitch) * m_keyH; }
     int yToPitch(double y) const;
     QRectF noteRect(const PianoNote &n) const;
@@ -89,6 +97,9 @@ private:
     int noteAt(QPointF pos, Drag *part) const;
     double snapped(double beat, bool free) const;
     void setVelocityAt(double x, double y);
+    void setLaneAt(double x, double y);
+    void audition(int pitch, int velocity = 100);
+    void auditionOff();
     std::vector<uint32_t> pickedIdx() const;
 
     Project *m_project;
@@ -106,4 +117,8 @@ private:
     double m_pressBeat = 0;    // the grabbed note's start or end
     int m_pressPitch = 0;
     bool m_free = false;       // Alt at press: off the grid
+    quint64 m_track = 0;       // the clip's track (its instrument sounds notes)
+    bool m_drums = false;      // a drum kit: keys named by the drums
+    int m_sounding = -1;       // the note auditioned now
+    double m_laneFrom = 0;     // a controller drag: the beat it was last at
 };

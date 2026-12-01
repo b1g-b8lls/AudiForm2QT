@@ -23,6 +23,20 @@ pub fn midi_note_name(pitch: u8) -> String {
     note_name(pitch)
 }
 
+/// A key's General MIDI drum name ("" for none).
+pub fn gm_drum_name(key: u8) -> String {
+    af2_core::drums::gm_drum_name(key).to_string()
+}
+
+/// The controllers offered as lanes: "number\tname".
+pub fn midi_controllers() -> Vec<String> {
+    use af2_core::midi::{ControlEvent, AFTERTOUCH, PITCH_BEND};
+    [1u8, 2, 7, 10, 11, 64, 66, 67, AFTERTOUCH, PITCH_BEND]
+        .iter()
+        .map(|&c| format!("{c}\t{}", ControlEvent::name(c)))
+        .collect()
+}
+
 impl Editor {
     pub(crate) fn mt_add_midi_track(&mut self) -> u64 {
         let id = self.multi.project.as_mut().map_or(0, |p| p.add_track(TrackKind::Midi));
@@ -55,7 +69,15 @@ impl Editor {
         let Some(c) = self.multi.project.as_ref().and_then(|p| p.midi_clip(clip)) else { return Vec::new() };
         c.notes
             .iter()
-            .map(|n| NoteInfo { pitch: n.pitch, start: n.start, length: n.length, velocity: n.velocity, channel: n.channel })
+            .map(|n| NoteInfo {
+                pitch: n.pitch,
+                start: n.start,
+                length: n.length,
+                velocity: n.velocity,
+                channel: n.channel,
+                pan: n.pan,
+                cents: n.tuning(),
+            })
             .collect()
     }
 
@@ -117,6 +139,76 @@ impl Editor {
             p.set_note_velocity(clip, &idx, velocity);
         }
         self.mt_edited(true);
+    }
+
+    pub(crate) fn mt_set_note_pan(&mut self, clip: u64, idx: &[u32], pan: f32) {
+        let idx: Vec<usize> = idx.iter().map(|&i| i as usize).collect();
+        if let Some(p) = self.multi.project.as_mut() {
+            p.set_note_pan(clip, &idx, pan);
+        }
+        self.mt_edited(true);
+    }
+
+    pub(crate) fn mt_set_note_cents(&mut self, clip: u64, idx: &[u32], cents: f32) {
+        let idx: Vec<usize> = idx.iter().map(|&i| i as usize).collect();
+        if let Some(p) = self.multi.project.as_mut() {
+            p.set_note_cents(clip, &idx, cents);
+        }
+        self.mt_edited(true);
+    }
+
+    /// Controller `controller`'s moves in clip `clip`: [beat, value 0..1, ...].
+    pub(crate) fn mt_midi_controls(&self, clip: u64, controller: u8) -> Vec<f64> {
+        let Some(c) = self.multi.project.as_ref().and_then(|p| p.midi_clip(clip)) else { return Vec::new() };
+        c.controls.iter().filter(|e| e.controller == controller).flat_map(|e| [e.at, e.value as f64]).collect()
+    }
+
+    /// Draws a controller value (inside a `mt_begin_live` gesture).
+    pub(crate) fn mt_paint_control(&mut self, clip: u64, controller: u8, from: f64, at: f64, value: f32) {
+        if let Some(p) = self.multi.project.as_mut() {
+            p.paint_control(clip, controller, from, at, value);
+        }
+        self.mt_edited(true);
+    }
+
+    pub(crate) fn mt_clear_controls(&mut self, clip: u64, controller: u8, a: f64, b: f64) -> bool {
+        let ok = self.multi.project.as_mut().is_some_and(|p| p.clear_controls(clip, controller, a, b));
+        self.mt_edited(ok)
+    }
+
+    /// A MIDI track plays a drum kit (its notes are drums by name).
+    pub(crate) fn mt_is_drum_track(&self, track: u64) -> bool {
+        self.multi
+            .project
+            .as_ref()
+            .and_then(|p| p.session.tracks.iter().find(|t| t.id == track))
+            .is_some_and(|t| t.instrument.kit.is_some())
+    }
+
+    /// Starts a note on track `track`'s built-in instrument (the Piano Roll
+    /// sounding what is drawn and the keys clicked).
+    pub(crate) fn mt_audition_on(&mut self, track: u64, pitch: u8, velocity: u8, pan: f32) {
+        let Some(t) = self.multi.project.as_ref().and_then(|p| p.session.tracks.iter().find(|t| t.id == track)) else {
+            return;
+        };
+        let inst = t.instrument;
+        let key = format!("{track}:{}", serde_json::to_string(&inst).unwrap_or_default());
+        let Some(e) = self.engine.as_mut() else { return };
+        if self.audition_key.as_deref() != Some(key.as_str()) {
+            e.set_audition(af2_engine::soundfont::Audition::synth(inst, e.rate));
+            self.audition_key = Some(key);
+        }
+        e.note_on(pitch, velocity, pan);
+    }
+
+    pub(crate) fn mt_audition_off(&mut self, pitch: u8) {
+        if let Some(e) = self.engine.as_mut() {
+            if pitch == 255 {
+                e.all_notes_off();
+            } else {
+                e.note_off(pitch);
+            }
+        }
     }
 
     pub(crate) fn mt_quantize_notes(&mut self, clip: u64, idx: &[u32], grid: f64, strength: f64, swing: f64) -> bool {
@@ -348,5 +440,36 @@ mod tests {
         assert!(e.mt_tempo_remove_change(0));
         assert!(e.mt_tempo_changes().is_empty());
         assert_eq!(e.mt_undo_label(), "Remove tempo change");
+    }
+
+    #[test]
+    fn pan_tuning_controllers_and_drums() {
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        let t = e.mt_add_midi_track();
+        let c = e.mt_add_midi_clip(t, 0.0, 1) as u64;
+        e.mt_add_note(c, 36, 0.0, 1.0, 100);
+        e.mt_begin_live();
+        e.mt_set_note_pan(c, &[0], -0.5);
+        e.mt_set_note_cents(c, &[0], 25.0);
+        e.mt_end_drag("Note pan");
+        let n = &e.mt_midi_notes(c)[0];
+        assert_eq!((n.pan, n.cents), (-0.5, 25.0));
+        e.mt_begin_live();
+        e.mt_paint_control(c, 1, 0.0, 0.0, 0.5);
+        e.mt_paint_control(c, 1, 0.0, 1.0, 1.0);
+        e.mt_end_drag("Mod Wheel");
+        let ctl = e.mt_midi_controls(c, 1);
+        assert_eq!(ctl.len(), 4);
+        assert!((ctl[1] - 64.0 / 127.0).abs() < 0.01);
+        assert!(e.mt_clear_controls(c, 1, 0.0, 4.0));
+        assert!(e.mt_midi_controls(c, 1).is_empty());
+        assert!(!e.mt_is_drum_track(t));
+        e.mt_set_drum_kit(t, 0);
+        assert!(e.mt_is_drum_track(t));
+        assert!(!super::gm_drum_name(36).is_empty());
+        assert!(super::midi_controllers().len() >= 8);
+        e.mt_audition_on(t, 60, 100, 0.0); // no device here: nothing, no panic
+        e.mt_audition_off(255);
     }
 }
