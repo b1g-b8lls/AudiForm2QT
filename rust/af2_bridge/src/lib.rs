@@ -32,6 +32,7 @@ mod plugins;
 mod stems;
 mod prefs;
 mod analysis;
+mod repair;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
@@ -45,6 +46,7 @@ use plugins::{
 };
 use prefs::audio_devices;
 use stems::sep_folders;
+use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
@@ -377,6 +379,48 @@ mod ffi {
         length: f64,
         velocity: u8,
         channel: u8,
+    }
+
+    /// Diagnostics' settings (upstream's units: dB, milliseconds; pause
+    /// fix 0 delete, 1 turn down, 2 mark).
+    struct DiagSettings {
+        quiet_db: f32,
+        quiet_ms: f32,
+        sound_db: f32,
+        sound_ms: f32,
+        keep_ms: f32,
+        turn_down_db: f32,
+        pause_fix: u8,
+        sensitivity: f32,
+        click_ms: f32,
+        clip_db: f32,
+        clip_ms: f32,
+    }
+
+    /// Auto Duck: talking above `threshold_db`, the bed down by
+    /// `reduce_db`, fades and bridged gaps in seconds.
+    struct DuckParams {
+        threshold_db: f32,
+        reduce_db: f32,
+        fade_down: f64,
+        fade_up: f64,
+        bridge: f64,
+    }
+
+    /// Strip Silence (seconds).
+    struct StripParams {
+        quiet_db: f32,
+        min_quiet: f64,
+        sound_db: f32,
+        min_sound: f64,
+        keep: f64,
+        remove: bool,
+    }
+
+    struct ChapterExport {
+        text: String,
+        count: u32,
+        warnings: Vec<String>,
     }
 
     /// Level Statistics of a file, selection or mix (dB; -inf for none).
@@ -926,6 +970,31 @@ mod ffi {
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
 
+        // --- Repair and spoken word ---
+        fn diag_defaults() -> DiagSettings;
+        /// "name\tquiet dB\tquiet ms\tsound dB\tsound ms\tkeep ms\tfix".
+        fn diag_pause_presets() -> Vec<String>;
+        /// [start, length, ...] of what a scan (0 pauses, 1 clicks, 2 clipped
+        /// peaks, 3 sound) finds in the selection or file.
+        fn diag_scan(&self, kind: u8, settings: &DiagSettings) -> Vec<f64>;
+        /// Fixes them as one undo step; the audio taken out [at, length, ...].
+        fn diag_fix(&mut self, kind: u8, settings: &DiagSettings, items: &[f64]) -> Vec<f64>;
+        fn diag_suggest(&self) -> Vec<f32>;
+        fn noise_capture(&mut self) -> Result<String>;
+        fn noise_print_info(&self) -> String;
+        fn noise_reduce(&mut self, reduction_db: f32, sensitivity: f32) -> Result<()>;
+        fn duck_defaults() -> DuckParams;
+        fn strip_defaults() -> StripParams;
+        /// Voices, then -1, then music tracks.
+        fn mt_guess_voices(&self) -> Vec<i64>;
+        fn mt_auto_duck(&mut self, voices: &[u64], ducked: &[u64], params: &DuckParams) -> u32;
+        fn mt_speaker_balance(&mut self, tracks: &[u64], target: f64) -> u32;
+        fn mt_strip_silence(&mut self, tracks: &[u64], params: &StripParams) -> u32;
+        fn mt_add_podcast_tracks(&mut self);
+        /// Chapters (or ad slots) of the markers in front: 0 timestamps,
+        /// 1 CSV, 2 podcast JSON.
+        fn chapters_export(&self, ads: bool, format: u8) -> ChapterExport;
+
         // --- Analysis panels ---
         /// `size` / 2 bins in dB, then the rate.
         fn spectrum_now(&self, size: u32) -> Vec<f32>;
@@ -1134,6 +1203,7 @@ pub struct Editor {
     device_choice: af2_engine::DeviceChoice,
     autosave: prefs::Autosave,
     analysis: analysis::Analysis,
+    noise_prints: repair::NoisePrints,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -1160,6 +1230,7 @@ fn new_editor() -> Box<Editor> {
         device_choice: af2_engine::DeviceChoice::default(),
         autosave: prefs::Autosave::default(),
         analysis: analysis::Analysis::default(),
+        noise_prints: repair::NoisePrints::default(),
     })
 }
 
@@ -1696,6 +1767,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         device_choice: af2_engine::DeviceChoice::default(),
         autosave: prefs::Autosave::default(),
         analysis: analysis::Analysis::default(),
+        noise_prints: repair::NoisePrints::default(),
     }
 }
 

@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QFile>
 #include <QPushButton>
 #include <QLocale>
 #include <QLineEdit>
@@ -52,6 +53,8 @@
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
 #include "widgets/AnalysisPanels.h"
+#include "widgets/DiagnosticsPanel.h"
+#include "dialogs/SpokenWordDialog.h"
 #include "views/TimeView.h"
 #include "dialogs/PreferencesDialog.h"
 #include "Prefs.h"
@@ -308,6 +311,7 @@ void MainWindow::buildFileMenu() {
     m_multiOnly << menuAction(m, tr("Save Session"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S), this,
                               [this] { saveSession(false); });
     m_multiOnly << menuAction(m, tr("Save Session As…"), {}, this, [this] { saveSession(true); });
+    menuAction(m, tr("Export C&hapters…"), {}, this, [this] { exportChapters(); })->setObjectName("ExportChapters");
     m_multiOnly << menuAction(m, tr("Export &Mixdown…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,
                               [this] { exportMixdown(); });
     m->addSeparator();
@@ -547,6 +551,23 @@ void MainWindow::buildEffectsMenu() {
                                [this] { m_editor->tools()->setTool(SpectralTools::SpotRepair); });
     spot->setToolTip(tr("Paint over a sound in the spectrum; it is repaired when you let go"));
     m->addSeparator();
+    // Noise reduction from a print of background noise.
+    m_waveOnly << menuAction(m, tr("Capture &Noise Print"), QKeySequence(Qt::SHIFT | Qt::Key_P), this, [this] {
+        try {
+            const rust::String msg = m_session->editor().noise_capture();
+            statusBar()->showMessage(QString::fromUtf8(msg.data(), static_cast<qsizetype>(msg.size())), 6000);
+        } catch (const rust::Error &e) {
+            QMessageBox::information(this, tr("Capture Noise Print"), QString::fromUtf8(e.what()));
+        }
+    });
+    m_waveOnly << menuAction(m, tr("Reduce Noise with Print…"), {}, this, [this] { reduceNoiseWithPrint(); });
+    m_waveOnly << menuAction(m, tr("&Diagnostics…"), {}, this, [this] {
+        if (auto *d = findChild<QDockWidget *>("DiagnosticsDock")) {
+            d->show();
+            d->raise();
+        }
+    });
+    m->addSeparator();
     QAction *pm = m->addAction(tr("Audio &Plug-in Manager…"), this, [this] {
         PluginManagerDialog dlg(this);
         dlg.exec();
@@ -645,6 +666,23 @@ void MainWindow::buildMultitrackMenu() {
     m_multiOnly << menuAction(m, tr("Add M&IDI Track"), {}, p, [p] { p->addMidiTrack(); });
     m_multiOnly << menuAction(m, tr("Add &Bus"), {}, p, [p] { p->addTrack(true); });
     m_multiOnly << menuAction(m, tr("T&empo and Time Signature…"), {}, this, [this] { editTempo(); });
+    {
+        QMenu *spoken = m->addMenu(tr("Spoken &Word"));
+        spoken->setObjectName("SpokenWordMenu");
+        auto open = [this](SpokenWordDialog::Tool t) {
+            SpokenWordDialog dlg(m_project, t, this);
+            dlg.exec();
+        };
+        spoken->addAction(tr("Auto Duck…"), this, [open] { open(SpokenWordDialog::AutoDuck); });
+        spoken->addAction(tr("Speaker Balance…"), this, [open] { open(SpokenWordDialog::SpeakerBalance); });
+        spoken->addAction(tr("Strip Silence…"), this, [open] { open(SpokenWordDialog::StripSilence); });
+        spoken->addSeparator();
+        spoken->addAction(tr("Add Podcast Tracks"), this, [this] {
+            m_session->editor().mt_add_podcast_tracks();
+            m_project->notifyEdited();
+        });
+        m_multiOnly << spoken->menuAction();
+    }
     {
         QAction *metro = m->addAction(tr("&Metronome"));
         connect(metro, &QAction::triggered, this, [this](bool on) {
@@ -1045,6 +1083,8 @@ void MainWindow::buildDocks() {
         if (d != analysis[0])
             tabifyDockWidget(analysis[0], d);
     }
+    QDockWidget *diag = addDock(tr("Diagnostics"), "DiagnosticsDock", new DiagnosticsPanel(m_session), Qt::RightDockWidgetArea);
+    diag->hide();
     QDockWidget *stems = addDock(tr("AI Stems"), "StemsDock", new StemsPanel(m_session), Qt::RightDockWidgetArea);
     stems->hide();
     tabifyDockWidget(rack, stems);
@@ -1530,4 +1570,79 @@ void MainWindow::offerRecovery() {
             m_session->editor().autosave_discard(fs);
         }
     }
+}
+
+void MainWindow::reduceNoiseWithPrint() {
+    const rust::String info = m_session->editor().noise_print_info();
+    const QString print = QString::fromUtf8(info.data(), static_cast<qsizetype>(info.size()));
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Reduce Noise with Print"));
+    auto *form = new QFormLayout(&dlg);
+    form->addRow(new QLabel(print.isEmpty() ? tr("No print yet: select only background noise and use Effects > Capture Noise Print.")
+                                            : tr("Print: %1").arg(print),
+                            &dlg));
+    auto *red = new QDoubleSpinBox(&dlg);
+    red->setRange(0, 40);
+    red->setValue(18);
+    red->setSuffix(tr(" dB"));
+    auto *sens = new QDoubleSpinBox(&dlg);
+    sens->setRange(1, 4);
+    sens->setSingleStep(0.1);
+    sens->setValue(1.5);
+    sens->setToolTip(tr("Higher treats more of the sound as noise"));
+    form->addRow(tr("Reduce by:"), red);
+    form->addRow(tr("Sensitivity:"), sens);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    buttons->button(QDialogButtonBox::Ok)->setText(tr("Apply"));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(!print.isEmpty());
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    try {
+        m_session->editor().noise_reduce(static_cast<float>(red->value()), static_cast<float>(sens->value()));
+        m_session->refreshAll();
+    } catch (const rust::Error &e) {
+        QMessageBox::warning(this, tr("Reduce Noise with Print"), QString::fromUtf8(e.what()));
+    }
+}
+
+void MainWindow::exportChapters() {
+    // Chapters (or ad slots) from the markers in front, in a format players read.
+    QStringList kinds = {tr("Chapters"), tr("Ad slots")};
+    bool ok = false;
+    const QString kind = QInputDialog::getItem(this, tr("Export Chapters"), tr("Export:"), kinds, 0, false, &ok);
+    if (!ok)
+        return;
+    const bool ads = kind == kinds[1];
+    const QStringList filters = {tr("Timestamp list (*.txt)"), tr("Spreadsheet (*.csv)"), tr("Podcast chapters (*.json)")};
+    QString filter;
+    const QString base = m_session->isMultitrack() ? m_project->name() : QFileInfo(m_session->path()).completeBaseName();
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Chapters"), base + (ads ? tr(" ads") : tr(" chapters")) + ".txt",
+                                                filters.join(";;"), &filter);
+    if (path.isEmpty())
+        return;
+    const int format = std::max(0, static_cast<int>(filters.indexOf(filter)));
+    const char *ext[] = {".txt", ".csv", ".json"};
+    if (!path.endsWith(QLatin1String(ext[format]), Qt::CaseInsensitive))
+        path += QLatin1String(ext[format]);
+    const af2::ChapterExport out = m_session->editor().chapters_export(ads, static_cast<uint8_t>(format));
+    QStringList warn;
+    for (const rust::String &w : out.warnings)
+        warn << QString::fromUtf8(w.data(), static_cast<qsizetype>(w.size()));
+    if (out.count == 0) {
+        QMessageBox::information(this, tr("Export Chapters"),
+                                 ads ? tr("There are no ad slot markers.") : warn.value(0, tr("There are no chapter markers.")));
+        return;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QMessageBox::warning(this, tr("Export Chapters"), tr("Could not write %1.").arg(path));
+        return;
+    }
+    f.write(QString::fromUtf8(out.text.data(), static_cast<qsizetype>(out.text.size())).toUtf8());
+    statusBar()->showMessage(tr("%n marker(s) exported.", nullptr, static_cast<int>(out.count)), 6000);
+    if (!warn.isEmpty())
+        QMessageBox::information(this, tr("Export Chapters"), tr("Exported, but players may object:\n• %1").arg(warn.join("\n• ")));
 }

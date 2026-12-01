@@ -56,9 +56,9 @@ pub struct Doc {
     /// Bumps on every change of the audio or the markers, for caches.
     version: u64,
     /// Time selection in seconds, start < end.
-    sel: Option<(f64, f64)>,
+    pub(crate) sel: Option<(f64, f64)>,
     cursor: f64,
-    markers: Vec<Marker>,
+    pub(crate) markers: Vec<Marker>,
     /// Which channels are switched on (heard and edited). A view
     /// setting, never saved into the file.
     pub chans: ChannelSet,

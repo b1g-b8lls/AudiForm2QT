@@ -9,7 +9,9 @@
 
 pub mod autosave;
 pub mod channels;
+pub mod chapters;
 pub mod fx;
+pub mod diagnostics;
 mod doc;
 pub mod overlap;
 pub mod project;
@@ -19,6 +21,7 @@ pub mod rack_presets;
 pub mod record;
 pub mod separate;
 pub mod spec_sel;
+pub mod spoken;
 pub mod spectral;
 pub mod classic_themes;
 pub mod theme;

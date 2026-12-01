@@ -174,6 +174,12 @@ range, true peak against a delivery target, the last minute as a line),
 Level Statistics (scan the selection, file or mix), Phase Wheel with
 correlation, Spectrum, Range (selection and view, editable) and Levels.
 
+**Repair and spoken word**: Diagnostics dock (pauses and dead air, clicks,
+clipped peaks, Mark Sound; review, then fix picked or all as one step);
+Effects > Capture Noise Print and Reduce Noise with Print; Multitrack >
+Spoken Word: Auto Duck, Speaker Balance, Strip Silence, Add Podcast Tracks;
+File > Export Chapters (timestamps, CSV or podcast chapters JSON).
+
 **Preferences** (Edit > Preferences, upstream's pages with settings that do
 something here): start-up editor; theme; audio devices (output, input,
 sample rate, buffer size, the stereo mix's outputs); autosave of sessions

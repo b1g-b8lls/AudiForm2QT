@@ -70,6 +70,8 @@ private:
     void exportMixdown();
     void exportStems();
     void editTempo();
+    void reduceNoiseWithPrint();
+    void exportChapters();
     // An Effects menu item: a window to apply it (Waveform editor), or into
     // the selected track's rack (Multitrack).
     void runEffect(const QString &id);

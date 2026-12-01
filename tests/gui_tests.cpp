@@ -58,6 +58,8 @@
 #include "dialogs/PreferencesDialog.h"
 #include "Prefs.h"
 #include "widgets/AnalysisPanels.h"
+#include "widgets/DiagnosticsPanel.h"
+#include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -1459,6 +1461,45 @@ private Q_SLOTS:
         QApplication::processEvents();
         QVERIFY(!m_win->findChild<QLabel *>("LoudnessValues")->text().isEmpty());
         shot("analysis-panels");
+    }
+
+    void diagnosticsNoisePrintAndChapters() {
+        // Diagnostics on tone.wav: Mark Sound finds the tone on L.
+        auto *diag = m_win->findChild<DiagnosticsPanel *>();
+        QVERIFY(diag);
+        diag->kindBox()->setCurrentIndex(3);
+        diag->scan();
+        QVERIFY(diag->list()->topLevelItemCount() >= 1);
+        diag->fix(true);
+        QVERIFY(s()->markers().size() >= 1);
+        QVERIFY(s()->undoLabel().startsWith("Mark sound"));
+        // Noise print: needs a selection first, then reduces as one step.
+        QVERIFY(s()->editor().noise_print_info().empty());
+        s()->setSelection(0.0, 0.5);
+        s()->editor().noise_capture();
+        QVERIFY(!s()->editor().noise_print_info().empty());
+        s()->setSelection(0.5, 1.0);
+        s()->editor().noise_reduce(10, 1.5);
+        QVERIFY(s()->undoLabel().startsWith("Noise Reduction (print)"));
+        // Chapters: none of that kind yet.
+        const af2::ChapterExport ch = s()->editor().chapters_export(false, 2);
+        QCOMPARE(ch.count, 0u);
+        QVERIFY(m_win->findChild<QAction *>("ExportChapters"));
+    }
+
+    void spokenWordInTheMultitrack() {
+        multitrackWithClip();
+        QVERIFY(m_win->findChild<QMenu *>("SpokenWordMenu"));
+        s()->editor().mt_add_podcast_tracks();
+        pr()->notifyEdited();
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Add Podcast Tracks"));
+        // Speaker Balance with one voice: nothing to even out.
+        SpokenWordDialog dlg(pr(), SpokenWordDialog::SpeakerBalance, m_win);
+        QVERIFY(dlg.firstList()->count() >= 4);
+        QCOMPARE(dlg.run(), 0);
+        // Strip Silence on the tone's track (no silences in a steady tone).
+        SpokenWordDialog strip(pr(), SpokenWordDialog::StripSilence, m_win);
+        QVERIFY(strip.run() >= 0);
     }
 
     void autosaveOffersNothingFromThisRun() {

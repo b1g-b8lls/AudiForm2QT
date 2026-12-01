@@ -56,12 +56,10 @@ Roughly by how much they'd matter to a user.
   blank (upstream mixes the session in the background for them).
 
 ### Repair and spoken word
-- ⬜ **Diagnostics** (repair scanner: pauses, clicks, clipping, sound;
-  Strip Silence; Mark Sound), upstream `diagnostics.rs`
-- ⬜ **Noise print**: Capture Noise Print, then Reduce Noise with Print
-  (`noise_print.rs`)
-- ⬜ **Spoken-word tools**: Auto Duck, Speaker Balance (`podcast_tools.rs`),
-  chapter export (`chapters.rs`)
+- ✅ Diagnostics (pauses, clicks, clipped peaks, Mark Sound; fix picked or
+  all, presets, suggested levels), noise print (Capture, Reduce with Print),
+  Auto Duck, Speaker Balance, Strip Silence, Add Podcast Tracks, chapter
+  and ad lists (timestamps, CSV, podcast JSON)
 
 ### Effects
 - 🟡 **Effect windows**: every effect gets a generic window built from its

@@ -57,6 +57,7 @@ qt_add_library(af2qt_ui STATIC
     src/dialogs/GenerateDialog.cpp src/dialogs/GenerateDialog.h
     src/dialogs/PluginManagerDialog.cpp src/dialogs/PluginManagerDialog.h
     src/dialogs/PreferencesDialog.cpp src/dialogs/PreferencesDialog.h
+    src/dialogs/SpokenWordDialog.cpp src/dialogs/SpokenWordDialog.h
     src/multitrack/MixerPanel.cpp src/multitrack/MixerPanel.h
     src/multitrack/MultitrackEditor.cpp src/multitrack/MultitrackEditor.h
     src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h
@@ -72,6 +73,7 @@ qt_add_library(af2qt_ui STATIC
     src/views/WheelInput.h
     src/widgets/LevelMeter.cpp src/widgets/LevelMeter.h
     src/widgets/AnalysisPanels.cpp src/widgets/AnalysisPanels.h
+    src/widgets/DiagnosticsPanel.cpp src/widgets/DiagnosticsPanel.h
     src/widgets/FileInfoPanel.cpp src/widgets/FileInfoPanel.h
     src/widgets/HistoryPanel.cpp src/widgets/HistoryPanel.h
     src/widgets/FilesPanel.cpp src/widgets/FilesPanel.h
