@@ -44,7 +44,10 @@ int main(int argc, char *argv[]) {
     window.show();
     // Unsaved sessions from a run that didn't quit cleanly.
     if (!parser.isSet(screenshot))
-        QTimer::singleShot(0, &window, &MainWindow::offerRecovery);
+        QTimer::singleShot(0, &window, [&window] {
+            window.offerRecovery();
+            window.offerAf1();
+        });
     for (const QString &file : parser.positionalArguments())
         window.openFile(file);
     if (parser.isSet(screenshot)) {

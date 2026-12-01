@@ -100,7 +100,8 @@ Roughly by how much they'd matter to a user.
 - ✅ The Multitrack's overview strip (`overview.rs`)
 - ✅ One-file sessions (`.audpack`), audio with no file written into the
   session's media folder on save, new audio copied in, Collect Session Media
-- ⬜ Audiform 1 import (`af1_import.rs`)
+- ✅ Audiform 1 import: the settings this app has a place for and the
+  plug-in scan (Preferences > General, and offered once at a first start)
 
 ### Deliberately not carried over
 - Upstream's animated theme chrome (glass, backdrops, pictures, scan lines,

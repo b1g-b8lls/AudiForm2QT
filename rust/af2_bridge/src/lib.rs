@@ -32,6 +32,7 @@ mod themes;
 mod plugins;
 mod stems;
 mod prefs;
+mod af1;
 mod analysis;
 mod media;
 mod repair;
@@ -50,6 +51,7 @@ use prefs::audio_devices;
 use stems::sep_folders;
 use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use midi_in::midi_inputs;
+use af1::{af1_find, af1_find_in, af1_import_plugins, af1_settings};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response};
@@ -573,6 +575,16 @@ mod ffi {
         done: u32,
         total: u32,
         current: String,
+    }
+
+    /// Audiform 1's data on this system.
+    #[derive(Default)]
+    struct Af1Found {
+        found: bool,
+        dir: String,
+        settings: bool,
+        plugins: u32,
+        folders: u32,
     }
 
     /// A theme in the list: its group ("" for the first, unheaded one).
@@ -1136,6 +1148,14 @@ mod ffi {
         fn rack_plugin_params(&self, kind: u8, target: u64, slot: u32) -> Vec<PluginParam>;
         fn rack_plugin_set_param(&mut self, kind: u8, target: u64, slot: u32, id: u32, value: f64) -> bool;
         fn mt_instrument_plugin(&self, track: u64) -> String;
+
+        // --- Audiform 1 ---
+        fn af1_find() -> Af1Found;
+        fn af1_find_in(dir: &str) -> Af1Found;
+        /// "prefs key\tvalue\tgroup" lines of this app's settings.
+        fn af1_settings(dir: &str) -> Vec<String>;
+        /// [plug-ins added, folders added].
+        fn af1_import_plugins(dir: &str) -> Result<Vec<u32>>;
 
         // --- Themes (`data` is the app's data folder) ---
         fn theme_list(data: &str) -> Vec<ThemeEntry>;

@@ -9,6 +9,7 @@
 #include "af2_bridge_cxx/lib.h"
 
 #include <QCheckBox>
+#include <QMessageBox>
 #include <QLineEdit>
 #include <QUrl>
 #include <QDir>
@@ -132,6 +133,52 @@ PreferencesDialog::PreferencesDialog(Session *session, QWidget *parent) : QDialo
     load();
 }
 
+QStringList PreferencesDialog::importAf1(QWidget *parent, Session *session, const QString &dir, bool settings, bool plugins) {
+    QStringList report;
+    if (settings) {
+        QSettings s;
+        QStringList groups;
+        for (const rust::String &line : af2::af1_settings(Utf8(dir))) {
+            const QStringList f = qs(line).split('\t');
+            if (f.size() < 3)
+                continue;
+            s.setValue(f[0], f[1] == QLatin1String("true") ? QVariant(true) : f[1] == QLatin1String("false") ? QVariant(false) : QVariant(f[1]));
+            if (!groups.contains(f[2]))
+                groups << f[2];
+        }
+        if (!groups.isEmpty()) {
+            report << tr("Settings: %1").arg(groups.join(QStringLiteral(", ")));
+            applySaved(session);
+            Prefs::instance()->notify();
+        }
+    }
+    if (plugins) {
+        try {
+            const rust::Vec<uint32_t> r = af2::af1_import_plugins(Utf8(dir));
+            report << tr("Plug-ins: %n added", nullptr, static_cast<int>(r[0])) + tr(", %n folder(s)", nullptr, static_cast<int>(r[1]));
+        } catch (const rust::Error &e) {
+            report << QString::fromUtf8(e.what());
+        }
+    }
+    QMessageBox::information(parent, tr("Import from Audiform 1"),
+                             report.isEmpty() ? tr("Nothing to bring over.") : report.join(QStringLiteral("\n")));
+    return report;
+}
+
+void PreferencesDialog::offerAf1Once(QWidget *parent, Session *session) {
+    QSettings s;
+    if (s.value("af1/asked").toBool())
+        return;
+    const af2::Af1Found found = af2::af1_find();
+    if (!found.found)
+        return;
+    s.setValue("af1/asked", true);
+    if (QMessageBox::question(parent, tr("Audiform 1"),
+                              tr("Bring your settings and plug-in scan over from Audiform 1? (Preferences > General can do "
+                                 "this later.)")) == QMessageBox::Yes)
+        importAf1(parent, session, qs(found.dir), found.settings, found.plugins + found.folders > 0);
+}
+
 void PreferencesDialog::showPage(const QString &name) {
     const auto found = m_pages->findItems(name, Qt::MatchExactly);
     if (!found.isEmpty())
@@ -175,6 +222,22 @@ QWidget *PreferencesDialog::generalPage() {
     row->addStretch();
     static_cast<QVBoxLayout *>(g->layout())->addLayout(row);
     g->layout()->addWidget(note(g, tr("The editor in front when the app starts. Opening a session still brings up the Multitrack.")));
+    QGroupBox *af1 = group(page, v, tr("Audiform 1"));
+    const af2::Af1Found found = af2::af1_find();
+    if (found.found) {
+        af1->layout()->addWidget(note(af1, tr("Found in %1.").arg(qs(found.dir).toHtmlEscaped())));
+        auto *b = new QPushButton(tr("Import from Audiform 1…"), af1);
+        b->setObjectName("Af1Import");
+        const QString dir = qs(found.dir);
+        connect(b, &QPushButton::clicked, this, [this, dir] {
+            const QStringList report = importAf1(this, m_session, dir, true, true);
+            if (!report.isEmpty())
+                load(); // show what came over
+        });
+        af1->layout()->addWidget(b);
+    } else {
+        af1->layout()->addWidget(note(af1, tr("Audiform 1 isn't installed here (its settings and plug-in scan can be brought over when it is).")));
+    }
     v->addStretch();
     return page;
 }

@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QMenu>
+#include <QMessageBox>
 #include <QKeySequenceEdit>
 #include <QRadioButton>
 #include <QSpinBox>
@@ -1714,6 +1715,28 @@ private Q_SLOTS:
         // Not installed here: the window says so and lists nothing.
         PluginControlsDialog dlg(s(), pr(), 0, t, slot, "Missing", m_win);
         QCOMPARE(dlg.controlCount(), 0);
+    }
+
+    void audiform1Import() {
+        QTemporaryDir dir;
+        QFile prefs(dir.filePath("preferences.alprefs"));
+        QVERIFY(prefs.open(QIODevice::WriteOnly));
+        prefs.write(R"({"values":{"app.settings":{"backupCount":4,"soloExclusive":true},"editor.settings":{"timeFormat":"samples"}}})");
+        prefs.close();
+        const QByteArray d = dir.path().toUtf8();
+        QVERIFY(af2::af1_find_in(rust::Str(d.constData(), d.size())).found);
+        // The report box closes itself here.
+        QTimer::singleShot(0, this, [] {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (auto *box = qobject_cast<QMessageBox *>(w); box && box->isVisible())
+                    box->accept();
+        });
+        const QStringList report = PreferencesDialog::importAf1(m_win, s(), dir.path(), true, false);
+        QVERIFY(!report.isEmpty());
+        QCOMPARE(QSettings().value("prefs/backupsKeep").toInt(), 4);
+        QVERIFY(Prefs::exclusiveSolo());
+        QCOMPARE(Prefs::timeFormat(), Prefs::Samples);
+        QSettings().remove("prefs");
     }
 
     void autosaveOffersNothingFromThisRun() {

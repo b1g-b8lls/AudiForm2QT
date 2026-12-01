@@ -49,6 +49,8 @@ public:
     QList<QPair<QString, QAction *>> commandActions() const;
     // Recovery copies a run that ended left: offered one by one.
     void offerRecovery();
+    // Audiform 1 found at a first start: offered once.
+    void offerAf1();
     explicit MainWindow(QWidget *parent = nullptr);
 
     bool openFile(const QString &path);

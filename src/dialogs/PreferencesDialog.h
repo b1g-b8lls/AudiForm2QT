@@ -27,6 +27,10 @@ public:
     // defaults, autosave and backups, clip tails and crossfades.
     static void applySaved(Session *session);
     static QString autosaveDir();
+    // Audiform 1's settings and plug-in scan brought over; the report.
+    static QStringList importAf1(QWidget *parent, Session *session, const QString &dir, bool settings, bool plugins);
+    // At the first start where Audiform 1 is found: asked once.
+    static void offerAf1Once(QWidget *parent, Session *session);
 
     void showPage(const QString &name);
     QStringList pageNames() const;

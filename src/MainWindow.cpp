@@ -1764,3 +1764,5 @@ void MainWindow::exportChapters() {
     if (!warn.isEmpty())
         QMessageBox::information(this, tr("Export Chapters"), tr("Exported, but players may object:\n• %1").arg(warn.join("\n• ")));
 }
+
+void MainWindow::offerAf1() { PreferencesDialog::offerAf1Once(this, m_session); }
