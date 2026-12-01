@@ -1276,6 +1276,12 @@ mod ffi {
         fn mt_audition_on(&mut self, track: u64, pitch: u8, velocity: u8, pan: f32);
         /// 255: every note.
         fn mt_audition_off(&mut self, pitch: u8);
+        /// Copies the notes (all when none given) for Paste; how many.
+        fn mt_copy_notes(&mut self, clip: u64, idx: &[u32]) -> u32;
+        fn mt_paste_notes(&mut self, clip: u64, at: f64) -> Vec<u32>;
+        /// 0 set velocity, 1 scale %, 2 randomize ±, 3 set pan, 4 randomize
+        /// pan, 5 set cents, 6 randomize cents, 7 channel, 8 humanize beats.
+        fn mt_note_tool(&mut self, clip: u64, idx: &[u32], tool: u8, amount: f64) -> bool;
         fn mt_quantize_notes(&mut self, clip: u64, idx: &[u32], grid: f64, strength: f64, swing: f64) -> bool;
         fn mt_notes_in_box(&self, clip: u64, a: f64, b: f64, lo: i32, hi: i32) -> Vec<u32>;
         /// [synth model, drum kit or -1].
@@ -1413,6 +1419,8 @@ pub struct Editor {
     audition_key: Option<String>,
     noise_prints: repair::NoisePrints,
     media_prefs: media::MediaPrefs,
+    /// Notes copied in the Piano Roll.
+    note_clipboard: Vec<af2_core::midi::MidiNote>,
     midi_in: midi_in::MidiIn,
 }
 
@@ -1443,6 +1451,7 @@ fn new_editor() -> Box<Editor> {
         audition_key: None,
         noise_prints: repair::NoisePrints::default(),
         media_prefs: media::MediaPrefs::default(),
+        note_clipboard: Vec::new(),
         midi_in: midi_in::MidiIn::default(),
     })
 }
@@ -1983,6 +1992,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         audition_key: None,
         noise_prints: repair::NoisePrints::default(),
         media_prefs: media::MediaPrefs::default(),
+        note_clipboard: Vec::new(),
         midi_in: midi_in::MidiIn::default(),
     }
 }

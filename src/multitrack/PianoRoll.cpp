@@ -8,6 +8,8 @@
 #include "af2_bridge_cxx/lib.h"
 
 #include <QComboBox>
+#include <QMenu>
+#include <QInputDialog>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -80,6 +82,50 @@ PianoRoll::PianoRoll(Project *project, QWidget *parent) : QWidget(parent), m_pro
     bar->addWidget(new QLabel(tr("Grid:"), this));
     bar->addWidget(m_gridBox);
     bar->addWidget(quant);
+    // Tools: velocity, pan, tuning, channel, humanize; quantize settings.
+    auto *tools = new QToolButton(this);
+    tools->setText(tr("Tools"));
+    tools->setObjectName("PianoTools");
+    tools->setPopupMode(QToolButton::InstantPopup);
+    auto *tm = new QMenu(tools);
+    struct T { int tool; const char *name, *label; double def, lo, hi; int dec; };
+    const T kTools[] = {
+        {0, QT_TR_NOOP("Set Velocity…"), QT_TR_NOOP("Velocity (1–127):"), 100, 1, 127, 0},
+        {1, QT_TR_NOOP("Scale Velocity…"), QT_TR_NOOP("Percent:"), 100, 1, 400, 0},
+        {2, QT_TR_NOOP("Randomize Velocity…"), QT_TR_NOOP("Up to ± (velocity):"), 10, 0, 64, 0},
+        {3, QT_TR_NOOP("Set Pan…"), QT_TR_NOOP("Pan (-1 left … 1 right):"), 0, -1, 1, 2},
+        {4, QT_TR_NOOP("Randomize Pan…"), QT_TR_NOOP("Up to ±:"), 0.2, 0, 1, 2},
+        {5, QT_TR_NOOP("Set Tuning…"), QT_TR_NOOP("Cents:"), 0, -1200, 1200, 1},
+        {6, QT_TR_NOOP("Randomize Tuning…"), QT_TR_NOOP("Up to ± cents:"), 10, 0, 1200, 1},
+        {7, QT_TR_NOOP("Set Channel…"), QT_TR_NOOP("MIDI channel (1–16):"), 1, 1, 16, 0},
+        {8, QT_TR_NOOP("Humanize Timing…"), QT_TR_NOOP("Up to ± beats:"), 0.02, 0, 1, 3},
+    };
+    for (const T &t : kTools) {
+        tm->addAction(tr(t.name), this, [this, t] {
+            bool ok = false;
+            double v = QInputDialog::getDouble(this, tr(t.name).remove(QStringLiteral("…")), tr(t.label), t.def, t.lo, t.hi, t.dec, &ok);
+            if (!ok)
+                return;
+            if (t.tool == 7)
+                v -= 1; // channels count from 0 inside
+            noteTool(t.tool, v);
+        });
+        if (t.tool == 2 || t.tool == 4 || t.tool == 6 || t.tool == 7)
+            tm->addSeparator();
+    }
+    tm->addAction(tr("Quantize Settings…"), this, [this] {
+        bool ok = false;
+        const double st = QInputDialog::getDouble(this, tr("Quantize"), tr("Strength (%):"), quantStrength * 100, 0, 100, 0, &ok);
+        if (!ok)
+            return;
+        const double sw = QInputDialog::getDouble(this, tr("Quantize"), tr("Swing (%):"), quantSwing * 100, 0, 100, 0, &ok);
+        if (!ok)
+            return;
+        quantStrength = st / 100;
+        quantSwing = sw / 100;
+    });
+    tools->setMenu(tm);
+    bar->addWidget(tools);
     bar->addWidget(new QLabel(tr("Lane:"), this));
     bar->addWidget(m_laneBox);
     bar->addWidget(clearLane);
@@ -128,7 +174,71 @@ void PianoRoll::quantize() {
         return;
     const std::vector<uint32_t> idx(m_grid->picked().begin(), m_grid->picked().end());
     if (m_project->session()->editor().mt_quantize_notes(m_clip, rust::Slice<const uint32_t>(idx.data(), idx.size()),
-                                                          gridStep(), 1.0, 0.0))
+                                                          gridStep(), quantStrength, quantSwing))
+        m_project->notifyEdited();
+}
+
+void PianoRoll::copyNotes() {
+    if (!m_clip)
+        return;
+    const std::vector<uint32_t> idx(m_grid->picked().begin(), m_grid->picked().end());
+    m_project->session()->editor().mt_copy_notes(m_clip, rust::Slice<const uint32_t>(idx.data(), idx.size()));
+}
+
+void PianoRoll::cutNotes() {
+    if (!m_clip || m_grid->picked().isEmpty())
+        return;
+    copyNotes();
+    const std::vector<uint32_t> idx(m_grid->picked().begin(), m_grid->picked().end());
+    if (m_project->session()->editor().mt_delete_notes(m_clip, rust::Slice<const uint32_t>(idx.data(), idx.size()))) {
+        m_grid->setPicked({});
+        m_project->notifyEdited();
+    }
+}
+
+void PianoRoll::pasteNotes() {
+    if (!m_clip)
+        return;
+    af2::Editor &ed = m_project->session()->editor();
+    const rust::Vec<double> span = ed.mt_midi_span(m_clip);
+    // The playhead: where playback is, or the cursor while stopped.
+    const double t = m_project->session()->isPlaying() ? m_project->session()->position() : m_project->cursor();
+    const double ph = ed.mt_midi_beats(m_clip, t);
+    const double at = span.size() >= 3 && ph >= 0 && ph < span[2] ? ph : lastBeat;
+    const rust::Vec<uint32_t> in = ed.mt_paste_notes(m_clip, at);
+    if (in.empty())
+        return;
+    m_project->notifyEdited();
+    QList<int> picked;
+    for (uint32_t i : in)
+        picked << static_cast<int>(i);
+    m_grid->setPicked(picked);
+}
+
+void PianoRoll::duplicateNotes() {
+    // A copy of the picked notes right after the last of them ends.
+    if (!m_clip || m_grid->picked().isEmpty())
+        return;
+    double end = 0;
+    for (int i : m_grid->picked())
+        end = std::max(end, m_grid->notes()[i].start + m_grid->notes()[i].length);
+    copyNotes();
+    const rust::Vec<uint32_t> in = m_project->session()->editor().mt_paste_notes(m_clip, end);
+    if (in.empty())
+        return;
+    m_project->notifyEdited();
+    QList<int> picked;
+    for (uint32_t i : in)
+        picked << static_cast<int>(i);
+    m_grid->setPicked(picked);
+}
+
+void PianoRoll::noteTool(int tool, double amount) {
+    if (!m_clip)
+        return;
+    const std::vector<uint32_t> idx(m_grid->picked().begin(), m_grid->picked().end());
+    if (m_project->session()->editor().mt_note_tool(m_clip, rust::Slice<const uint32_t>(idx.data(), idx.size()),
+                                                    static_cast<uint8_t>(tool), amount))
         m_project->notifyEdited();
 }
 
@@ -293,7 +403,9 @@ void PianoGrid::paintEvent(QPaintEvent *) {
     // Playhead (when it's inside the clip).
     if (m_clip) {
         af2::Editor &ed = m_project->session()->editor();
-        const double ph = ed.mt_midi_beats(m_clip, m_project->session()->position());
+        // The playhead: where playback is, or the cursor while stopped.
+    const double t = m_project->session()->isPlaying() ? m_project->session()->position() : m_project->cursor();
+    const double ph = ed.mt_midi_beats(m_clip, t);
         if (ph >= 0 && ph <= m_length) {
             p.setPen(QPen(pal.color(QPalette::Accent), 2));
             p.drawLine(QPointF(beatToX(ph), 0), QPointF(beatToX(ph), height()));
@@ -408,6 +520,7 @@ void PianoGrid::mousePressEvent(QMouseEvent *e) {
         return;
     af2::Editor &ed = m_project->session()->editor();
     m_press = m_now = e->position();
+    m_roll->lastBeat = std::max(0.0, xToBeat(m_press.x()));
     m_free = e->modifiers() & Qt::AltModifier;
     const bool shift = e->modifiers() & Qt::ShiftModifier;
     if (m_press.x() < keysW()) {
@@ -575,8 +688,39 @@ void PianoGrid::wheelEvent(QWheelEvent *e) {
     e->accept();
 }
 
+bool PianoGrid::event(QEvent *e) {
+    // While the roll has the keys, its edit keys act on notes, whatever
+    // they do elsewhere (Ctrl+D duplicates notes, not clips).
+    if (e->type() == QEvent::ShortcutOverride) {
+        auto *k = static_cast<QKeyEvent *>(e);
+        if (k->matches(QKeySequence::Copy) || k->matches(QKeySequence::Cut) || k->matches(QKeySequence::Paste) ||
+            k->matches(QKeySequence::SelectAll) || k->key() == Qt::Key_Delete || k->key() == Qt::Key_Backspace ||
+            (k->key() == Qt::Key_D && k->modifiers() == Qt::ControlModifier)) {
+            e->accept();
+            return true;
+        }
+    }
+    return QWidget::event(e);
+}
+
 void PianoGrid::keyPressEvent(QKeyEvent *e) {
     af2::Editor &ed = m_project->session()->editor();
+    if (e->matches(QKeySequence::Copy)) {
+        m_roll->copyNotes();
+        return;
+    }
+    if (e->matches(QKeySequence::Cut)) {
+        m_roll->cutNotes();
+        return;
+    }
+    if (e->matches(QKeySequence::Paste)) {
+        m_roll->pasteNotes();
+        return;
+    }
+    if (e->key() == Qt::Key_D && e->modifiers() == Qt::ControlModifier) {
+        m_roll->duplicateNotes();
+        return;
+    }
     if ((e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) && !m_picked.isEmpty()) {
         const std::vector<uint32_t> idx = pickedIdx();
         if (ed.mt_delete_notes(m_clip, rust::Slice<const uint32_t>(idx.data(), idx.size()))) {

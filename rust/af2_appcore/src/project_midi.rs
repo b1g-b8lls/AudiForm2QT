@@ -247,6 +247,48 @@ impl Project {
         })
     }
 
+    /// The notes `idx` (all when empty) as copied.
+    pub fn copy_notes(&self, clip: ClipId, idx: &[usize]) -> Vec<MidiNote> {
+        let Some(c) = self.midi_clip(clip) else { return Vec::new() };
+        let idx = if idx.is_empty() { (0..c.notes.len()).collect() } else { idx.to_vec() };
+        ops::copy(&c.notes, &idx)
+    }
+
+    /// Copied notes in at beat `at` (one undo step); their indexes.
+    pub fn paste_notes(&mut self, clip: ClipId, copied: &[MidiNote], at: f64) -> Vec<usize> {
+        let mut out = Vec::new();
+        self.edit_notes(clip, "Paste notes", |notes| out = ops::paste(notes, copied, at.max(0.0)));
+        out
+    }
+
+    /// A note tool on the notes `idx` (all when empty), one undo step:
+    /// 0 set velocity, 1 scale velocity (%), 2 randomize velocity (±), 3
+    /// set pan, 4 randomize pan (±), 5 set tuning (cents), 6 randomize
+    /// tuning (±), 7 set channel, 8 humanize timing (± beats).
+    pub fn note_tool(&mut self, clip: ClipId, idx: &[usize], tool: u8, amount: f64) -> bool {
+        let n = self.midi_clip(clip).map_or(0, |c| c.notes.len());
+        let idx: Vec<usize> = if idx.is_empty() { (0..n).collect() } else { idx.to_vec() };
+        let mut rng = ops::Rng::from_time();
+        let label = match tool {
+            0..=2 => "Velocity",
+            3 | 4 => "Note pan",
+            5 | 6 => "Note tuning",
+            7 => "Note channel",
+            _ => "Humanize",
+        };
+        self.edit_notes(clip, label, |notes| match tool {
+            0 => ops::set_velocity(notes, &idx, amount.clamp(1.0, 127.0) as u8),
+            1 => ops::scale_velocity(notes, &idx, amount),
+            2 => ops::randomize_velocity(notes, &idx, amount, &mut rng),
+            3 => ops::set_pan(notes, &idx, amount as f32),
+            4 => ops::randomize_pan(notes, &idx, amount as f32, &mut rng),
+            5 => ops::set_cents(notes, &idx, amount as f32),
+            6 => ops::randomize_cents(notes, &idx, amount as f32, &mut rng),
+            7 => ops::set_channel(notes, &idx, amount.clamp(0.0, 15.0) as u8),
+            _ => ops::humanize(notes, &idx, amount, &mut rng),
+        })
+    }
+
     /// Quantizes the notes `idx` (all when empty) to `grid` quarter notes.
     pub fn quantize_notes(&mut self, clip: ClipId, idx: &[usize], grid: f64, strength: f64, swing: f64) -> bool {
         let Some(start) = self.midi_clip(clip).map(|c| c.start) else { return false };

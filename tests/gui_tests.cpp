@@ -1783,6 +1783,45 @@ private Q_SLOTS:
         QCOMPARE(s()->channels(), 2);
     }
 
+    void pianoRollCopyPasteAndTools() {
+        multitrackWithClip();
+        pr()->addMidiTrack();
+        const int row = static_cast<int>(pr()->tracks().size()) - 1;
+        QApplication::processEvents();
+        QTest::mouseDClick(lanes(), Qt::LeftButton, {}, at(0.5, row));
+        auto *roll = m_win->findChild<PianoRoll *>();
+        PianoGrid *g = roll->grid();
+        g->resize(700, 400);
+        g->showPitch(60);
+        QTest::mouseClick(g, Qt::LeftButton, {}, QPointF(g->beatToX(0.0), g->pitchToY(60) + 4).toPoint());
+        QCOMPARE(g->notes().size(), 1);
+        g->setPicked({0});
+        g->setFocus();
+        // Duplicate: right after it.
+        QTest::keyClick(g, Qt::Key_D, Qt::ControlModifier);
+        QCOMPARE(g->notes().size(), 2);
+        QCOMPARE(g->notes()[1].start, 0.25);
+        QCOMPARE(g->picked(), QList<int>({1}));
+        // Copy, then paste where the roll was clicked last.
+        QTest::keyClick(g, Qt::Key_C, Qt::ControlModifier);
+        pr()->setCursor(30.0); // the playhead outside the clip: where it was clicked last
+        roll->lastBeat = 2.0;
+        QTest::keyClick(g, Qt::Key_V, Qt::ControlModifier);
+        QCOMPARE(g->notes().size(), 3);
+        QCOMPARE(g->notes()[2].start, 2.0);
+        // Tools: velocity on every note (none picked).
+        g->setPicked({});
+        roll->noteTool(0, 33);
+        for (const PianoNote &n : g->notes())
+            QCOMPARE(n.velocity, 33);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Velocity"));
+        // Cut takes the picked away and keeps them for Paste.
+        g->setPicked({0});
+        QTest::keyClick(g, Qt::Key_X, Qt::ControlModifier);
+        QCOMPARE(g->notes().size(), 2);
+        QVERIFY(roll->findChild<QToolButton *>("PianoTools"));
+    }
+
     void autosaveOffersNothingFromThisRun() {
         multitrackWithClip();
         QVERIFY(s()->editor().autosave_now() >= 1);

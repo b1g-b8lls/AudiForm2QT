@@ -242,6 +242,30 @@ impl Editor {
         }
     }
 
+    /// Copies the notes `idx` (all when empty) for Paste.
+    pub(crate) fn mt_copy_notes(&mut self, clip: u64, idx: &[u32]) -> u32 {
+        let idx: Vec<usize> = idx.iter().map(|&i| i as usize).collect();
+        self.note_clipboard = self.multi.project.as_ref().map(|p| p.copy_notes(clip, &idx)).unwrap_or_default();
+        self.note_clipboard.len() as u32
+    }
+
+    /// The copied notes in at beat `at`; their indexes.
+    pub(crate) fn mt_paste_notes(&mut self, clip: u64, at: f64) -> Vec<u32> {
+        let copied = self.note_clipboard.clone();
+        if copied.is_empty() {
+            return Vec::new();
+        }
+        let out = self.multi.project.as_mut().map(|p| p.paste_notes(clip, &copied, at)).unwrap_or_default();
+        self.mt_edited(!out.is_empty());
+        out.into_iter().map(|i| i as u32).collect()
+    }
+
+    pub(crate) fn mt_note_tool(&mut self, clip: u64, idx: &[u32], tool: u8, amount: f64) -> bool {
+        let idx: Vec<usize> = idx.iter().map(|&i| i as usize).collect();
+        let ok = self.multi.project.as_mut().is_some_and(|p| p.note_tool(clip, &idx, tool, amount));
+        self.mt_edited(ok)
+    }
+
     pub(crate) fn mt_quantize_notes(&mut self, clip: u64, idx: &[u32], grid: f64, strength: f64, swing: f64) -> bool {
         let idx: Vec<usize> = idx.iter().map(|&i| i as usize).collect();
         let ok = self.multi.project.as_mut().is_some_and(|p| p.quantize_notes(clip, &idx, grid, strength, swing));
@@ -538,5 +562,27 @@ mod tests {
         assert!(super::midi_controllers().len() >= 8);
         e.mt_audition_on(t, 60, 100, 0.0); // no device here: nothing, no panic
         e.mt_audition_off(255);
+    }
+
+    #[test]
+    fn copy_paste_and_note_tools() {
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        let t = e.mt_add_midi_track();
+        let c = e.mt_add_midi_clip(t, 0.0, 2) as u64;
+        e.mt_add_note(c, 60, 0.0, 1.0, 100);
+        e.mt_add_note(c, 64, 1.0, 1.0, 100);
+        assert_eq!(e.mt_copy_notes(c, &[]), 2);
+        let pasted = e.mt_paste_notes(c, 4.0);
+        assert_eq!(pasted.len(), 2);
+        assert_eq!(e.mt_midi_notes(c).len(), 4);
+        assert!(e.mt_midi_notes(c).iter().any(|n| n.start == 5.0 && n.pitch == 64));
+        assert!(e.mt_note_tool(c, &[0], 0, 40.0));
+        assert_eq!(e.mt_midi_notes(c)[0].velocity, 40);
+        assert!(e.mt_note_tool(c, &[], 1, 50.0));
+        assert_eq!(e.mt_midi_notes(c)[1].velocity, 50);
+        assert!(e.mt_note_tool(c, &[1], 7, 9.0));
+        assert_eq!(e.mt_midi_notes(c)[1].channel, 9);
+        assert_eq!(e.mt_undo_label(), "Note channel");
     }
 }

@@ -42,6 +42,16 @@ public:
     double gridStep() const;
     bool drawTool() const;
     void quantize();
+    // Copy, Cut, Paste (at the playhead when it is inside the clip, else
+    // where the roll was last clicked) and Duplicate (right after them).
+    void copyNotes();
+    void cutNotes();
+    void pasteNotes();
+    void duplicateNotes();
+    // A note tool on the picked notes (all when none): see mt_note_tool.
+    void noteTool(int tool, double amount);
+    double lastBeat = 0;  // where the roll was last clicked
+    double quantStrength = 1, quantSwing = 0;
     // The lane under the notes: -1 velocity, -2 pan, -3 tuning, else a
     // controller (0..127, 128 aftertouch, 129 pitch bend).
     int lane() const;
@@ -90,6 +100,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent *e) override;
     void wheelEvent(QWheelEvent *e) override;
     void keyPressEvent(QKeyEvent *e) override;
+    bool event(QEvent *e) override;
     QSize sizeHint() const override { return {700, 360}; }
 
 private:
