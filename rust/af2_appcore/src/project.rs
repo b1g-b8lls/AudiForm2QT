@@ -65,11 +65,23 @@ pub struct Snap {
     pub ruler_step: Option<f64>,
 }
 
+/// A number no other session open in any run is likely to have.
+fn new_key() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    t ^ (std::process::id() as u64) << 40 ^ N.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct Project {
     pub session: Session,
     /// The `.audfrm` document as read, for lossless saving back.
     pub base: Option<serde_json::Value>,
     pub path: Option<PathBuf>,
+    /// This session's own number while open (its recovery copy's name).
+    pub key: u64,
     history: History<Session>,
     redo_labels: Vec<String>,
     pub dirty: bool,
@@ -92,6 +104,7 @@ impl Project {
             session,
             base: None,
             path: None,
+            key: new_key(),
             history: History::new(200),
             redo_labels: Vec::new(),
             dirty: false,

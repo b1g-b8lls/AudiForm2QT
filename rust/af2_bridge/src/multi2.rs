@@ -735,6 +735,9 @@ impl Editor {
         let front = self.multi.project.is_some();
         if front && i == 0 {
             self.stop();
+            if let Some(p) = &self.multi.project {
+                self.forget_autosave(p.key);
+            }
             self.multi.project = None;
             self.multi.media_docs.clear();
             if !self.multi.parked.is_empty() {
@@ -748,7 +751,8 @@ impl Editor {
         }
         let k = if front { i as usize - 1 } else { i as usize };
         if k < self.multi.parked.len() {
-            self.multi.parked.remove(k);
+            let gone = self.multi.parked.remove(k);
+            self.forget_autosave(gone.project.key);
             return true;
         }
         false

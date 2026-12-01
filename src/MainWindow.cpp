@@ -4,6 +4,8 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QPushButton>
+#include <QLocale>
 #include <QLineEdit>
 #include <QUrl>
 #include <QDesktopServices>
@@ -49,6 +51,7 @@
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
+#include "dialogs/PreferencesDialog.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
@@ -127,6 +130,7 @@ MainWindow::MainWindow(QWidget *parent)
       m_stack(new QStackedWidget(this)), m_editor(new WaveformEditor(m_session, m_stack)),
       m_multi(new MultitrackEditor(m_project, m_stack)) {
     Theme::instance()->applySaved();
+    PreferencesDialog::applySaved(m_session);
     m_stack->addWidget(m_editor);
     m_stack->addWidget(m_multi);
     setCentralWidget(m_stack);
@@ -360,6 +364,11 @@ void MainWindow::buildEditMenu() {
     m_toolBar->addAction(m_copyAction);
     m_toolBar->addAction(m_pasteAction);
     m_toolBar->addSeparator();
+    m->addSeparator();
+    QAction *prefs = menuAction(m, tr("Pre&ferences…"), QKeySequence(QKeySequence::Preferences), this,
+                                [this] { openPreferences(); });
+    prefs->setObjectName("Preferences");
+    prefs->setMenuRole(QAction::PreferencesRole);
 }
 
 void MainWindow::buildViewMenu() {
@@ -1387,6 +1396,7 @@ void MainWindow::closeEvent(QCloseEvent *e) {
         }
     }
     m_session->stop();
+    m_session->editor().autosave_clean_exit(); // quitting cleanly: no recovery copies
     QSettings settings;
     settings.setValue("window/geometry", saveGeometry());
     settings.setValue("window/state", saveState());
@@ -1426,4 +1436,40 @@ void MainWindow::editTempo() {
     if (m_session->editor().mt_set_tempo(bpm->value(), static_cast<uint32_t>(top->value()),
                                          static_cast<uint32_t>(unit->currentData().toInt())))
         m_project->notifyEdited();
+}
+
+void MainWindow::openPreferences(const QString &page) {
+    PreferencesDialog dlg(m_session, this);
+    if (!page.isEmpty())
+        dlg.showPage(page);
+    dlg.exec();
+}
+
+void MainWindow::offerRecovery() {
+    const rust::Vec<af2::RecoverInfo> found = m_session->editor().autosave_recoverable();
+    for (const af2::RecoverInfo &r : found) {
+        const QString name = QString::fromUtf8(r.name.data(), static_cast<qsizetype>(r.name.size()));
+        const QString file = QString::fromUtf8(r.file.data(), static_cast<qsizetype>(r.file.size()));
+        const QDateTime when = QDateTime::fromSecsSinceEpoch(r.saved);
+        QMessageBox box(QMessageBox::Question, tr("Recover Session"),
+                        tr("AudiForm2QT didn't quit cleanly last time. A recovery copy of \"%1\" from %2 has unsaved "
+                           "changes.").arg(name, QLocale().toString(when, QLocale::ShortFormat)),
+                        QMessageBox::NoButton, this);
+        QPushButton *recover = box.addButton(tr("Recover"), QMessageBox::AcceptRole);
+        QPushButton *discard = box.addButton(tr("Discard"), QMessageBox::DestructiveRole);
+        box.addButton(tr("Later"), QMessageBox::RejectRole);
+        box.exec();
+        const QByteArray f = file.toUtf8();
+        const rust::Str fs(f.constData(), static_cast<size_t>(f.size()));
+        if (box.clickedButton() == recover) {
+            try {
+                m_session->editor().autosave_recover(fs);
+                m_session->multitrackOpened();
+            } catch (const rust::Error &e) {
+                QMessageBox::warning(this, tr("Recover Session"), QString::fromUtf8(e.what()));
+            }
+        } else if (box.clickedButton() == discard) {
+            m_session->editor().autosave_discard(fs);
+        }
+    }
 }

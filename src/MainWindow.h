@@ -31,6 +31,9 @@ class WaveformEditor;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
+    void openPreferences(const QString &page = QString());
+    // Recovery copies a run that ended left: offered one by one.
+    void offerRecovery();
     explicit MainWindow(QWidget *parent = nullptr);
 
     bool openFile(const QString &path);

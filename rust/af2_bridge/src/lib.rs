@@ -30,6 +30,7 @@ mod midi;
 mod themes;
 mod plugins;
 mod stems;
+mod prefs;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
@@ -41,6 +42,7 @@ use plugins::{
     plugin_failed, plugin_folders, plugin_list, plugin_main, plugin_scan_start, plugin_scan_state, plugin_scan_stop,
     plugin_set_enabled, plugin_set_user_folders, plugin_user_folders, plugins_init, plugins_supported,
 };
+use prefs::audio_devices;
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
@@ -373,6 +375,44 @@ mod ffi {
         length: f64,
         velocity: u8,
         channel: u8,
+    }
+
+    /// The system driver's devices, for Preferences.
+    struct DeviceListing {
+        driver: String,
+        outputs: Vec<String>,
+        output_channels: Vec<u16>,
+        inputs: Vec<String>,
+        default_out: String,
+        default_in: String,
+        /// Rates the output can run at, and its own rate now (0: unknown).
+        rates: Vec<u32>,
+        rate: u32,
+        /// Buffer sizes it accepts (0, 0: it doesn't say).
+        buffer_min: u32,
+        buffer_max: u32,
+        error: String,
+    }
+
+    /// The devices asked for: names "" for the system default, 0 for the
+    /// device's own rate or the driver's buffer; the stereo mix's outputs.
+    struct DeviceSetup {
+        output: String,
+        input: String,
+        buffer: u32,
+        rate: u32,
+        left: u16,
+        right: u16,
+    }
+
+    /// A recovery copy left by a run that ended.
+    struct RecoverInfo {
+        file: String,
+        name: String,
+        /// The session's own file ("" for a session never saved).
+        path: String,
+        /// When it was written (seconds since 1970).
+        saved: i64,
     }
 
     /// A separation model.
@@ -853,6 +893,20 @@ mod ffi {
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
 
+        // --- Preferences: devices, autosave and backups ---
+        fn audio_devices(output: &str) -> DeviceListing;
+        fn device_setup(&self) -> DeviceSetup;
+        /// Opens the devices asked for; false (with `engine_error`) when not.
+        fn set_devices(&mut self, setup: &DeviceSetup) -> bool;
+        fn device_note(&self) -> String;
+        fn device_channels(&self) -> u32;
+        fn autosave_configure(&mut self, dir: &str, on: bool, minutes: u32, backups: bool, keep: u32);
+        fn autosave_now(&mut self) -> u32;
+        fn autosave_recoverable(&self) -> Vec<RecoverInfo>;
+        fn autosave_recover(&mut self, file: &str) -> Result<SessionSummary>;
+        fn autosave_discard(&mut self, file: &str);
+        fn autosave_clean_exit(&mut self);
+
         // --- AI stem separation (the engine and models download only when asked) ---
         fn sep_set_fallback_dir(&mut self, dir: &str);
         fn sep_models(&mut self) -> Vec<SepModel>;
@@ -1029,6 +1083,9 @@ pub struct Editor {
     export_job: Option<export::ExportJob>,
     recording: record::Recording,
     separation: stems::Separation,
+    /// The devices Preferences asked for (defaults: the system's).
+    device_choice: af2_engine::DeviceChoice,
+    autosave: prefs::Autosave,
 }
 
 fn new_editor() -> Box<Editor> {
@@ -1052,6 +1109,8 @@ fn new_editor() -> Box<Editor> {
         export_job: None,
         recording: record::Recording::default(),
         separation: stems::Separation::default(),
+        device_choice: af2_engine::DeviceChoice::default(),
+        autosave: prefs::Autosave::default(),
     })
 }
 
@@ -1085,7 +1144,7 @@ impl Editor {
     fn reopen(&mut self) -> bool {
         // Drop the old stream before opening the device again.
         self.engine = None;
-        match Engine::new() {
+        match self.open_engine() {
             Ok(e) => {
                 self.engine = Some(e);
                 self.engine_error.clear();
@@ -1585,6 +1644,8 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         export_job: None,
         recording: record::Recording::default(),
         separation: stems::Separation::default(),
+        device_choice: af2_engine::DeviceChoice::default(),
+        autosave: prefs::Autosave::default(),
     }
 }
 

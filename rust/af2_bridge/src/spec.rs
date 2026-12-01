@@ -303,6 +303,7 @@ impl Editor {
         self.poll_edit(&mut ev);
         self.poll_audition(&mut ev);
         self.auto_tick();
+        self.autosave_tick();
         ev.session_changed = std::mem::take(&mut self.multi.writing.landed);
         let (saved, problem) = self.poll_takes();
         ev.exported |= saved;

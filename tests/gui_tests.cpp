@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QMenu>
+#include <QSpinBox>
 #include <type_traits>
 #include <QTreeWidget>
 #include <QComboBox>
@@ -53,6 +54,7 @@
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
+#include "dialogs/PreferencesDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -199,6 +201,7 @@ private Q_SLOTS:
         QSettings().remove("saveAs"); // the export dialog starts from its defaults
         QSettings().remove("export");
         QSettings().remove("theme"); // the desktop's own look
+        QSettings().remove("prefs");
         m_win = new MainWindow;
         m_win->resize(1000, 600);
         m_win->show();
@@ -1350,6 +1353,48 @@ private Q_SLOTS:
         QCOMPARE(panel->findChild<QPushButton *>("StemsSeparate")->isEnabled(), st.available);
         // Nothing offered, nothing added.
         QVERIFY(!s()->editor().sep_add_tracks(true));
+    }
+
+    void preferencesApplyOnlyOnOkOrApply() {
+        QVERIFY(m_win->findChild<QAction *>("Preferences"));
+        PreferencesDialog dlg(s(), m_win);
+        auto *autosave = dlg.findChild<QCheckBox *>("PrefAutosave");
+        auto *minutes = dlg.findChild<QSpinBox *>("PrefAutosaveMinutes");
+        auto *keep = dlg.findChild<QSpinBox *>("PrefBackupsKeep");
+        QVERIFY(autosave && minutes && keep);
+        QVERIFY(autosave->isChecked()); // upstream's defaults
+        QCOMPARE(minutes->value(), 2);
+        QCOMPARE(keep->value(), 10);
+        autosave->setChecked(false);
+        QVERIFY(!minutes->isEnabled());
+        keep->setValue(4);
+        QVERIFY2(!QSettings().contains("prefs/backupsKeep"), "nothing changes before Apply");
+        QVERIFY(dlg.apply());
+        QCOMPARE(QSettings().value("prefs/autosave").toBool(), false);
+        QCOMPARE(QSettings().value("prefs/backupsKeep").toInt(), 4);
+        // Audio Devices: the system default first, the stereo pair on 1 and 2.
+        dlg.showPage("Audio Devices");
+        auto *out = dlg.findChild<QComboBox *>("PrefOutput");
+        QVERIFY(out->count() >= 1);
+        QVERIFY(out->itemData(0).toString().isEmpty());
+        QCOMPARE(dlg.findChild<QComboBox *>("PrefLeft")->currentIndex(), 0);
+        QCOMPARE(dlg.findChild<QComboBox *>("PrefRight")->currentIndex(), 1);
+        // A buffer size: the devices open again with it (or say why not).
+        auto *buf = dlg.findChild<QComboBox *>("PrefBuffer");
+        QVERIFY(buf->count() > 1);
+        buf->setCurrentIndex(buf->count() - 1);
+        QSignalSpy changed(s(), &Session::deviceChanged);
+        dlg.apply();
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(s()->editor().device_setup().buffer, buf->currentData().toUInt());
+        QVERIFY(!dlg.findChild<QLabel *>("PrefDeviceStatus")->text().isEmpty());
+    }
+
+    void autosaveOffersNothingFromThisRun() {
+        multitrackWithClip();
+        QVERIFY(s()->editor().autosave_now() >= 1);
+        QVERIFY2(s()->editor().autosave_recoverable().empty(), "our own copies, while running");
+        s()->editor().autosave_clean_exit();
     }
 
     void armingAndRecordingWithoutADevice() {

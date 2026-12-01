@@ -7,6 +7,7 @@
 //! egui app crate, separated so the Qt frontend (through the bridge) and
 //! the tests share one implementation.
 
+pub mod autosave;
 pub mod channels;
 pub mod fx;
 mod doc;

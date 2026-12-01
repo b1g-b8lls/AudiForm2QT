@@ -128,6 +128,8 @@ public:
     // --- Device and transport ---
     bool hasDevice() const;
     QString deviceDescription() const;
+    // Opens the devices Preferences asks for; false when they won't open.
+    bool setDevices(const af2::DeviceSetup &setup);
     bool isPlaying() const;
     double position() const;
     bool isLooping() const { return m_loop; }

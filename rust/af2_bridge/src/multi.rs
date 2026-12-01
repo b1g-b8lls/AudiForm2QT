@@ -346,10 +346,15 @@ impl Editor {
             pr.session.name = stem.to_string_lossy().into_owned();
         }
         let mut s = pr.session.clone();
-        let base = af2_interop::audfrm::save(&mut s, pr.base.as_ref(), &p)?;
+        let base_in = pr.base.clone();
+        let key = pr.key;
+        self.backup_before_save(&p);
+        let base = af2_interop::audfrm::save(&mut s, base_in.as_ref(), &p)?;
+        let pr = self.project_mut().unwrap();
         pr.session = s;
         pr.base = Some(base);
         pr.mark_saved(p);
+        self.forget_autosave(key);
         Ok(())
     }
 

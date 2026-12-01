@@ -776,3 +776,13 @@ void Session::tick() {
     const af2::Peaks p = m_editor->take_peaks();
     Q_EMIT levels(p.left, p.right);
 }
+
+bool Session::setDevices(const af2::DeviceSetup &setup) {
+    const bool was = m_editor->is_playing();
+    if (was)
+        stop();
+    const bool ok = m_editor->set_devices(setup);
+    m_retryTicks = ok ? -1 : kRetryTicks;
+    Q_EMIT deviceChanged();
+    return ok;
+}
