@@ -64,11 +64,43 @@ void WaveformView::drawContent(QPainter &p, qreal dpr) {
         p.setPen(pal.color(QPalette::WindowText));
         p.drawText(QRectF(0, lane.top(), kLabelWidth, laneH), Qt::AlignCenter, channelName(ch));
         drawChannel(p, ch, lane, columns, dpr);
+        drawDbScale(p, ch, lane);
     }
     if (m_amp != 1.0f) {
         p.setPen(pal.color(QPalette::PlaceholderText));
         p.drawText(rect().adjusted(0, 2, -6, 0), Qt::AlignTop | Qt::AlignRight, tr("×%1").arg(m_amp, 0, 'g', 3));
     }
+}
+
+void WaveformView::drawDbScale(QPainter &p, int ch, const QRectF &lane) {
+    // As upstream's: dB marks down the right edge of each channel, on the
+    // upper half (the lower mirrors it), following the amplitude zoom.
+    if (lane.height() < 60)
+        return;
+    const QPalette &pal = palette();
+    QFont f = font();
+    f.setPointSizeF(std::max(6.5, f.pointSizeF() * 0.72));
+    p.save();
+    p.setFont(f);
+    const double mid = lane.center().y(), half = lane.height() / 2.0 - 2.0;
+    const double right = lane.right() - 2;
+    QColor c = pal.color(QPalette::PlaceholderText);
+    p.setPen(c);
+    double lastY = -100;
+    for (int db : {0, -3, -6, -12, -24}) {
+        const double a = std::pow(10.0, db / 20.0) * m_amp;
+        if (a > 1.0)
+            continue;
+        const double y = mid - a * half;
+        p.drawLine(QPointF(right - 4, y), QPointF(right, y));
+        p.drawLine(QPointF(right - 4, 2 * mid - y), QPointF(right, 2 * mid - y));
+        if (y - lastY >= p.fontMetrics().height() * 0.9 && mid - y >= p.fontMetrics().height() * 0.6) {
+            p.drawText(QRectF(right - 40, y - 7, 34, 14), Qt::AlignRight | Qt::AlignVCenter, QString::number(db));
+            lastY = y;
+        }
+    }
+    p.drawText(QRectF(right - 64, lane.top() + 2, 30, 14), Qt::AlignRight | Qt::AlignTop, channelName(ch));
+    p.restore();
 }
 
 void WaveformView::drawChannel(QPainter &p, int ch, const QRectF &lane, int columns, qreal dpr) {

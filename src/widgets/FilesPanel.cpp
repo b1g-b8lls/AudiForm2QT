@@ -50,10 +50,14 @@ FilesPanel::FilesPanel(Session *session, Project *project, QWidget *parent)
     connect(m_filter, &QLineEdit::textChanged, this, &FilesPanel::applyFilter);
     layout->addWidget(m_filter);
     auto *head = new QHBoxLayout;
-    head->setContentsMargins(6, 2, 26, 0);
+    head->setContentsMargins(6, 2, 24, 0);
     auto *nameHead = new QLabel(tr("Name"), this);
     auto *statusHead = new QLabel(tr("Status"), this);
-    for (QLabel *l : {nameHead, statusHead}) {
+    auto *lengthHead = new QLabel(tr("Duration"), this);
+    statusHead->setFixedWidth(44);
+    lengthHead->setFixedWidth(52);
+    lengthHead->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    for (QLabel *l : {nameHead, statusHead, lengthHead}) {
         l->setObjectName("Hint");
         QFont f = l->font();
         f.setPointSizeF(f.pointSizeF() * 0.85);
@@ -61,6 +65,7 @@ FilesPanel::FilesPanel(Session *session, Project *project, QWidget *parent)
     }
     head->addWidget(nameHead, 1);
     head->addWidget(statusHead);
+    head->addWidget(lengthHead);
     layout->addLayout(head);
     m_sessionsLabel->setContentsMargins(6, 4, 0, 0);
     layout->addWidget(m_sessionsLabel);
@@ -196,10 +201,20 @@ void FilesPanel::refresh() {
         close->setAutoRaise(true);
         close->setToolTip(tr("Close %1").arg(name));
         connect(close, &QToolButton::clicked, this, [this, i] { Q_EMIT closeRequested(i); });
-        auto *status = new QLabel(dirty ? tr("Edited") : m_session->documentPath(i).isEmpty() ? tr("New") : QString(), row);
-        status->setObjectName("Hint");
+        auto *status = new QLabel(dirty ? tr("Edited") : m_session->documentPath(i).isEmpty() ? tr("New") : tr("Ready"), row);
+        auto *length = new QLabel(formatTime(m_session->documentDuration(i)), row);
+        for (QLabel *l : {status, length}) {
+            l->setObjectName("Hint");
+            QFont f = l->font();
+            f.setPointSizeF(f.pointSizeF() * 0.85);
+            l->setFont(f);
+        }
+        status->setFixedWidth(44);
+        length->setFixedWidth(52);
+        length->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         h->addWidget(label, 1);
         h->addWidget(status);
+        h->addWidget(length);
         h->addWidget(close);
         m_list->setItemWidget(item, row);
     }

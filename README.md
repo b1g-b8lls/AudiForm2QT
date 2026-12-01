@@ -153,6 +153,12 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   and Properties, History down the left; Phase, Loudness, Spectrum,
   Statistics and 3D Space, AI Stems down the right; Levels and Range along
   the bottom. Every panel is headed by its own closable tab.
+- Upstream's track headers: rows come as a track grows (H+ / H- in the
+  transport): level and pan dials, instrument, input and polarity, output,
+  mono, automation mode and Lanes, sends; the strip over them switches Mix,
+  Routing and Effects views and has Metronome and Snapping; a Master header
+  with its dials under them. The Waveform editor has the file's overview
+  strip over the ruler and dB marks down the waveform's right edge.
 - View > Theme: upstream's built-in themes (Zero Point, Studio Lite, the Neon,
   Legacy and Aesthetics groups) and your own `.af2theme` files, applied as the
   app's palette with the theme's waveform, playhead, marker, meter and

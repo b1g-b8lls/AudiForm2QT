@@ -4,7 +4,9 @@
 
 #include <QWidget>
 
+#include <QPixmap>
 class Project;
+class Session;
 class TimeView;
 
 // The Multitrack's overview strip above the ruler (after AudiForm 2's):
@@ -17,6 +19,8 @@ class OverviewStrip : public QWidget {
     Q_OBJECT
 public:
     OverviewStrip(Project *project, TimeView *view, QWidget *parent = nullptr);
+    // The Waveform editor's: the whole file in miniature.
+    OverviewStrip(Session *session, TimeView *view, QWidget *parent = nullptr);
     double span() const;           // the time across the strip
     double xOf(double t) const;
     double timeAt(double x) const;
@@ -32,8 +36,14 @@ protected:
 
 private:
     enum class Drag { None, Move, Left, Right };
-    Project *m_project;
+    void setUp();
+    double whole() const; // the length a double-click shows
+    void paintFile(QPainter &p);
+    Project *m_project = nullptr;
+    Session *m_session = nullptr; // file mode
     TimeView *m_view;
+    QPixmap m_cache;              // the file's miniature
+    bool m_stale = true;
     Drag m_drag = Drag::None;
     double m_grab = 0; // where in the window it was grabbed (seconds)
 };

@@ -111,6 +111,10 @@ QString Session::documentName(int index) const {
     return index < 0 ? QString() : toQString(m_editor->doc_name(static_cast<uint32_t>(index)));
 }
 
+double Session::documentDuration(int index) const {
+    return index < 0 ? 0.0 : m_editor->doc_duration(static_cast<uint32_t>(index));
+}
+
 QString Session::documentPath(int index) const {
     return index < 0 ? QString() : toQString(m_editor->doc_path(static_cast<uint32_t>(index)));
 }

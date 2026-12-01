@@ -6,6 +6,7 @@
 #include <QStackedLayout>
 #include <cmath>
 #include "Theme.h"
+#include "multitrack/OverviewStrip.h"
 
 #include "Prefs.h"
 
@@ -101,6 +102,8 @@ WaveformEditor::WaveformEditor(Session *session, QWidget *parent)
     m_ruler->setParent(page);
     m_split->setParent(page);
     m_scroll->setParent(page);
+    m_overview = new OverviewStrip(session, m_view, page);
+    layout->addWidget(m_overview);
     layout->addWidget(m_ruler);
     layout->addWidget(m_split, 1);
     layout->addWidget(m_scroll);

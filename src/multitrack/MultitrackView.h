@@ -31,6 +31,8 @@ class TimeView;
 class MultitrackView : public QWidget {
     Q_OBJECT
 public:
+    // How far (seconds) a dragged edge is pulled to a snap mark; 0 with Snapping off.
+    double snapTol() const;
     enum Tool { Move, Razor, TimeSelect };
     Q_ENUM(Tool)
 
@@ -104,7 +106,6 @@ private:
     void reload();
     HitResult hitTest(const QPointF &p) const;
     Qt::CursorShape cursorFor(const HitResult &h) const;
-    double snapTol() const;
     double rulerStep() const;
     void drawClip(QPainter &p, const MtClip &c, const QRectF &r);
 

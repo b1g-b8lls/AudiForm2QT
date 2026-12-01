@@ -50,6 +50,7 @@ public:
     void closeDocument(int index);
     QString documentName(int index) const;
     QString documentPath(int index) const;
+    double documentDuration(int index) const;
     bool isDocumentDirty(int index) const;
     qint64 documentId(int index) const;
     qint64 currentId() const { return documentId(currentIndex()); }

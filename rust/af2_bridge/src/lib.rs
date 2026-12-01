@@ -757,6 +757,8 @@ mod ffi {
         fn doc_name(&self, index: u32) -> String;
         fn doc_path(&self, index: u32) -> String;
         fn doc_dirty(&self, index: u32) -> bool;
+        /// File `index`'s length in seconds (0 when there is none).
+        fn doc_duration(&self, index: u32) -> f64;
         /// Unique for the run; -1 past the end.
         fn doc_id(&self, index: u32) -> i64;
 
@@ -1692,6 +1694,12 @@ impl Editor {
 
     fn doc_dirty(&self, index: u32) -> bool {
         self.docs.get(index as usize).is_some_and(|d| d.dirty)
+    }
+
+    fn doc_duration(&self, index: u32) -> f64 {
+        self.docs
+            .get(index as usize)
+            .map_or(0.0, |d| d.frames() as f64 / f64::from(d.rate().max(1)))
     }
 
     fn doc_id(&self, index: u32) -> i64 {

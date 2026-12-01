@@ -29,6 +29,7 @@ public:
     WaveformView *waveform() const { return m_wave; }
     SpectralView *spectral() const { return m_spectral; }
     SpectralTools *tools() const { return m_tools; }
+    class OverviewStrip *overview() const { return m_overview; }
     bool isSpectralVisible() const;
 
 public Q_SLOTS:
@@ -59,6 +60,7 @@ private:
     QSplitter *m_split;
     QScrollBar *m_scroll;
     QStackedLayout *m_pages;
+    class OverviewStrip *m_overview;
     double m_lastDuration = 0.0;
     qint64 m_frontId = -1;
     QHash<qint64, QPair<double, double>> m_views; // id -> (start, length)

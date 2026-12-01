@@ -27,6 +27,7 @@ protected:
     void resizeEvent(QResizeEvent *) override;
 
 private:
+    void drawDbScale(QPainter &p, int ch, const QRectF &lane);
     void drawChannel(QPainter &p, int ch, const QRectF &lane, int columns, qreal dpr);
     void updateMinLength();
 

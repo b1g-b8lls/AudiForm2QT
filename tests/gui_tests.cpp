@@ -70,6 +70,7 @@
 #include "dialogs/SpatializeDialog.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
+#include "widgets/Knob.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
 #include "views/SpectralView.h"
@@ -1643,6 +1644,52 @@ private Q_SLOTS:
         snare->setValue(-6);
         QCOMPARE(s()->editor().mt_drum_part(midi, 1)[0], -6.0f);
         QCOMPARE(s()->undoLabel(), QStringLiteral("Drum kit settings"));
+    }
+
+    void upstreamLayoutPieces() {
+        // The Waveform editor: the file's overview over the ruler, its
+        // length in the Files panel, its format in the status bar.
+        QVERIFY(m_win->editor()->overview()->isVisible());
+        QCOMPARE(m_win->editor()->overview()->span(), s()->duration());
+        auto *files = m_win->findChild<FilesPanel *>()->list();
+        QVERIFY(files->itemWidget(files->item(0))->findChildren<QLabel *>().size() >= 3);
+        QCOMPARE(s()->documentDuration(0), 3.0);
+        QVERIFY(m_win->findChild<QLabel *>("SessionInfo")->text().contains("8000 Hz"));
+        // The Multitrack's headers: rows come with height, the strip picks the view.
+        multitrackWithClip();
+        TrackHeaders *heads = m_win->multitrack()->headers();
+        TrackHeader *h = heads->header(0);
+        QVERIFY(h->volume()->isVisible());     // 84 px: the dials and the input fit
+        QVERIFY(!h->outputBox()->isVisible()); // the output doesn't
+        const double before = pr()->tracks()[0].height;
+        m_win->multitrack()->scaleTrackHeights(2.0); // H+ twice over
+        QApplication::processEvents();
+        QCOMPARE(pr()->tracks()[0].height, before * 2.0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Track height"));
+        h = heads->header(0);
+        QVERIFY(h->outputBox()->isVisible());
+        m_win->findChild<QToolButton *>("HeaderView1")->click(); // Routing: no dials
+        QApplication::processEvents();
+        QVERIFY(!heads->header(0)->volume()->isVisible());
+        m_win->findChild<QToolButton *>("HeaderView0")->click();
+        QApplication::processEvents();
+        QVERIFY(heads->header(0)->volume()->isVisible());
+        // The header's dial sets the volume, one undo step.
+        heads->header(0)->volume()->setValue(-60);
+        QCOMPARE(pr()->tracks()[0].volumeDb, -6.0f);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Volume"));
+        // The Master's.
+        auto *master = m_win->multitrack()->masterHeader()->findChild<Knob *>();
+        master->setValue(-30);
+        QCOMPARE(pr()->masterDb(), -3.0f);
+        // Snapping off: no pull.
+        auto *snap = m_win->findChild<QToolButton *>("StripSnap");
+        QVERIFY(snap->isChecked());
+        snap->click();
+        QCOMPARE(lanes()->snapTol(), 0.0);
+        snap->click();
+        QVERIFY(lanes()->snapTol() > 0.0);
+        shot("multitrack-headers");
     }
 
     void workspacesFavoritesAndShortcuts() {
