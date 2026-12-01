@@ -45,6 +45,8 @@ protected:
     virtual int laneCount() const;
     // Draws over the cached content, under the cursor and playhead.
     virtual void paintOverlay(QPainter &) {}
+    // More to show beside the mouse (the spectrum: the frequency), or "".
+    virtual QString pointerExtra(QPointF) const { return {}; }
 
     void invalidate();
     double xToTime(double x) const;
@@ -71,6 +73,7 @@ private:
     QPixmap m_cache;
     bool m_dirty = true;
     double m_playhead = -1.0; // seconds; < 0 when stopped
+    QPointF m_pointer{-1, -1}; // the mouse, for the readout beside it
 
     bool m_dragging = false;
     bool m_moved = false;

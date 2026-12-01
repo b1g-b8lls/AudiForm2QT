@@ -43,6 +43,7 @@ use plugins::{
     plugin_set_enabled, plugin_set_user_folders, plugin_user_folders, plugins_init, plugins_supported,
 };
 use prefs::audio_devices;
+use stems::sep_folders;
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
@@ -900,6 +901,10 @@ mod ffi {
         fn set_devices(&mut self, setup: &DeviceSetup) -> bool;
         fn device_note(&self) -> String;
         fn device_channels(&self) -> u32;
+        /// `secs` as bar.beat.tick on the session's tempo.
+        fn format_bars(&self, secs: f64) -> String;
+        fn set_clip_tails(&mut self, on: bool);
+        fn set_crossfade_prefs(&mut self, overlaps: bool, link: bool);
         fn autosave_configure(&mut self, dir: &str, on: bool, minutes: u32, backups: bool, keep: u32);
         fn autosave_now(&mut self) -> u32;
         fn autosave_recoverable(&self) -> Vec<RecoverInfo>;
@@ -908,6 +913,8 @@ mod ffi {
         fn autosave_clean_exit(&mut self);
 
         // --- AI stem separation (the engine and models download only when asked) ---
+        /// Where models are looked for (AudiForm 2's folder, Audiform's).
+        fn sep_folders() -> Vec<String>;
         fn sep_set_fallback_dir(&mut self, dir: &str);
         fn sep_models(&mut self) -> Vec<SepModel>;
         fn sep_status(&mut self) -> SepStatus;

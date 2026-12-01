@@ -76,6 +76,13 @@ impl Separation {
     }
 }
 
+/// Where models are looked for: AudiForm 2's own folder, and Audiform's
+/// when it is installed.
+pub fn sep_folders() -> Vec<String> {
+    let d = Dirs::detect();
+    std::iter::once(d.own).chain(d.legacy).map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
 fn base_name(name: &str) -> String {
     name.rsplit_once('.').map_or(name, |(a, _)| a).to_string()
 }

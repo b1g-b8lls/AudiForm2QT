@@ -46,6 +46,7 @@ endif()
 # Everything but main() is a library, so the GUI tests drive the same code.
 qt_add_library(af2qt_ui STATIC
     src/MainWindow.cpp src/MainWindow.h
+    src/Prefs.cpp src/Prefs.h
     src/Project.cpp src/Project.h
     src/Session.cpp src/Session.h
     src/Theme.cpp src/Theme.h

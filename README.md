@@ -169,6 +169,15 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   the channels switched on) or the selected clip, the stems open in the Files
   panel, and for a clip new tracks playing them can be added under its track
 
+**Preferences** (Edit > Preferences, upstream's pages with settings that do
+something here): start-up editor; theme; audio devices (output, input,
+sample rate, buffer size, the stereo mix's outputs); autosave of sessions
+with recovery at the next start, asking before Save overwrites the original
+file, and session backups; exclusive solo and clip-effect tails; automatic
+and linked crossfades; model and data folders; what Stop does, following
+the playhead, stopping at the selection's end, the time and frequency
+beside the mouse; the clock's time format (also on the clock's right-click).
+
 **Phase 5 (parity check):** done: [docs/parity-qt.md](docs/parity-qt.md) lists
 what matches upstream and what upstream has that this port doesn't yet.
 

@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/WaveformEditor.h"
 
+#include "Prefs.h"
+
 #include <QScrollBar>
 #include <QSettings>
 #include <QSplitter>
@@ -116,7 +118,7 @@ void WaveformEditor::syncScrollBar() {
 void WaveformEditor::followPlayhead(double t) {
     // Page along with playback: when it runs off the right edge (or is
     // off to the left), the view jumps to put it near the left.
-    if (!m_view->contains(t))
+    if (Prefs::followPlayhead() && !m_view->contains(t))
         m_view->setRange(t - m_view->length() * 0.05, m_view->length());
 }
 

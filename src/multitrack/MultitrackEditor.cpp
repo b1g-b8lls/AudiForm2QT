@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "multitrack/MultitrackEditor.h"
 
+#include "Prefs.h"
+
 #include <QGridLayout>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -59,7 +61,7 @@ MultitrackEditor::MultitrackEditor(Project *project, QWidget *parent)
     connect(m_vscroll, &QScrollBar::valueChanged, m_lanes, &MultitrackView::setScroll);
     // Page along with playback.
     connect(project->session(), &Session::positionChanged, this, [this](double t) {
-        if (m_project->session()->isMultitrack() && !m_view->contains(t))
+        if (Prefs::followPlayhead() && m_project->session()->isMultitrack() && !m_view->contains(t))
             m_view->setRange(t - m_view->length() * 0.05, m_view->length());
     });
     syncDuration(true);

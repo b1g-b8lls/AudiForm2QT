@@ -93,9 +93,10 @@ Roughly by how much they'd matter to a user.
 - ⬜ Clip automation lanes (track lanes are done) (`clip_lanes.rs`)
 
 ### Recording and setup
-- ⬜ **Preferences**: audio device and driver picker, buffer size, output
-  channel map (`settings.rs`). The app opens the system's default device.
-- ⬜ **Session autosave** every 2 minutes, and the crash-recovery side of it
+- ✅ **Preferences**: audio devices, autosave with recovery, backups,
+  playback, time display, solo, crossfades, clip tails, start-up editor
+- ⬜ Session Media and Channel Routing pages (they come with collect files
+  and 3D Space)
 - ⬜ Named workspaces (`workspace.rs`), favourites, key customization
   (`keymap.rs`)
 - ⬜ Overview navigator over the waveform (`overview.rs`)

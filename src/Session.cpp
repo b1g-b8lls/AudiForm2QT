@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "Session.h"
 
+#include "Prefs.h"
+
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QtGlobal>
@@ -595,7 +597,9 @@ void Session::play() {
             return;
         }
         const double len = m_editor->mt_duration();
-        if (m_editor->mt_has_selection()) {
+        if (m_editor->mt_has_selection() && !m_loop && !Prefs::stopAtSelectionEnd()) {
+            m_editor->play_range(m_editor->mt_selection_start(), 0.0, false);
+        } else if (m_editor->mt_has_selection()) {
             m_editor->play_range(m_editor->mt_selection_start(), m_editor->mt_selection_end(), m_loop);
         } else {
             const double c = m_editor->mt_cursor();
@@ -618,9 +622,12 @@ void Session::play() {
         const double b = std::clamp(spec.t1, 0.0, duration());
         const double from = (cursor() > a && cursor() < b) ? cursor() : a;
         m_editor->play_range(from, b, m_loop);
-    } else if (hasSelection()) {
+    } else if (hasSelection() && (m_loop || Prefs::stopAtSelectionEnd())) {
         // A selection plays (or loops) just itself.
         m_editor->play_range(selectionStart(), selectionEnd(), m_loop);
+    } else if (hasSelection()) {
+        // Stop at End of Selection off: from its start on to the end.
+        m_editor->play_range(selectionStart(), 0.0, false);
     } else {
         // From the very end, start over.
         const double from = cursor() >= duration() ? 0.0 : cursor();
@@ -635,7 +642,19 @@ void Session::stop() {
         stopRecording();
         return;
     }
+    // Where Stop leaves the playhead: where playback reached, or (Return
+    // to Start on Stop) where it started.
+    const bool was = m_editor->is_playing();
+    const double reached = m_editor->position();
     m_editor->stop();
+    if (was && !Prefs::returnOnStop()) {
+        if (m_multitrack) {
+            m_editor->mt_set_cursor(reached);
+            Q_EMIT cursorChanged(reached);
+        } else if (isLoaded()) {
+            setCursor(std::clamp(reached, 0.0, duration()));
+        }
+    }
     playingStopped();
 }
 

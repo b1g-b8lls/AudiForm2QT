@@ -2,6 +2,10 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/TimeLaneView.h"
 
+#include "Prefs.h"
+#include <QFontMetrics>
+#include <QMouseEvent>
+
 #include <QEvent>
 #include <QHelpEvent>
 #include <QToolTip>
@@ -24,6 +28,8 @@ TimeLaneView::TimeLaneView(Session *session, TimeView *view, QWidget *parent)
     : QWidget(parent), m_session(session), m_view(view) {
     setAttribute(Qt::WA_OpaquePaintEvent);
     setFocusPolicy(Qt::ClickFocus);
+    setMouseTracking(true); // the readout beside the mouse
+    connect(Prefs::instance(), &Prefs::changed, this, qOverload<>(&QWidget::update));
 
     connect(view, &TimeView::changed, this, &TimeLaneView::invalidate);
     connect(session, &Session::audioChanged, this, &TimeLaneView::invalidate);
@@ -57,6 +63,14 @@ void TimeLaneView::changeEvent(QEvent *e) {
 }
 
 bool TimeLaneView::event(QEvent *e) {
+    if (e->type() == QEvent::MouseMove) {
+        m_pointer = static_cast<QMouseEvent *>(e)->position();
+        if (Prefs::hoverTime() || Prefs::hoverFreq())
+            update();
+    } else if (e->type() == QEvent::Leave) {
+        m_pointer = {-1, -1};
+        update();
+    }
     if (e->type() == QEvent::ToolTip && hasChannelSwitches() && m_session->isLoaded()) {
         auto *help = static_cast<QHelpEvent *>(e);
         if (help->pos().x() < kLabelWidth) {
@@ -187,6 +201,34 @@ void TimeLaneView::paintEvent(QPaintEvent *) {
         const double px = timeToX(m_playhead);
         p.setPen(QPen(pal.color(QPalette::Accent), 2));
         p.drawLine(QPointF(px, 0), QPointF(px, height()));
+    }
+
+    // Beside the mouse: the time under it (as the clock shows time), and
+    // what the view adds (the frequency over the spectrum).
+    if (m_pointer.x() > kLabelWidth && m_pointer.x() < width()) {
+        QStringList parts;
+        if (Prefs::hoverTime())
+            parts << Prefs::clock(m_session, std::max(0.0, xToTime(m_pointer.x())));
+        if (Prefs::hoverFreq()) {
+            const QString extra = pointerExtra(m_pointer);
+            if (!extra.isEmpty())
+                parts << extra;
+        }
+        if (!parts.isEmpty()) {
+            const QString text = parts.join(QStringLiteral("  "));
+            const QFontMetrics fm(font());
+            QRectF box(m_pointer + QPointF(12, 14), QSizeF(fm.horizontalAdvance(text) + 8, fm.height() + 4));
+            if (box.right() > width())
+                box.moveRight(m_pointer.x() - 8);
+            if (box.bottom() > height())
+                box.moveBottom(m_pointer.y() - 8);
+            p.setClipping(false);
+            QColor bg = pal.color(QPalette::ToolTipBase);
+            bg.setAlpha(220);
+            p.fillRect(box, bg);
+            p.setPen(pal.color(QPalette::ToolTipText));
+            p.drawText(box, Qt::AlignCenter, text);
+        }
     }
 }
 

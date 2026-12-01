@@ -23,7 +23,6 @@ use crate::ffi::{ClipInfo, MarkerInfo, SaveReport, SendInfo, SessionSummary, Tra
 use crate::{Editor, ProgramKey};
 
 /// The Multitrack's state in the editor.
-#[derive(Default)]
 pub struct Multi {
     pub project: Option<Project>,
     /// Which open file each media item plays (by document id).
@@ -37,6 +36,25 @@ pub struct Multi {
     pub writing: crate::multi2::Writing,
     /// Sessions set aside (the one in front is `project`).
     pub parked: Vec<crate::multi2::Parked>,
+    /// Preferences for sessions: overlaps crossfade, crossfade halves bend together.
+    pub auto_crossfade: bool,
+    pub link_crossfades: bool,
+}
+
+impl Default for Multi {
+    fn default() -> Self {
+        Multi {
+            project: None,
+            media_docs: HashMap::new(),
+            clipboard: None,
+            meters: Vec::new(),
+            untitled: 0,
+            writing: Default::default(),
+            parked: Vec::new(),
+            auto_crossfade: true,
+            link_crossfades: true,
+        }
+    }
 }
 
 /// A track's fader and pan (linear, -1..1) and its sends (level, pan, on).
@@ -234,7 +252,10 @@ impl Editor {
         self.park_front();
         self.multi.untitled += 1;
         let name = format!("Untitled Session {}", self.multi.untitled);
-        self.multi.project = Some(Project::new(Session::new(&name, rate, 4)));
+        let mut project = Project::new(Session::new(&name, rate, 4));
+        project.auto_crossfade = self.multi.auto_crossfade;
+        project.link_crossfades = self.multi.link_crossfades;
+        self.multi.project = Some(project);
         self.multi.media_docs.clear();
         self.mt_edited(true);
     }
@@ -263,6 +284,8 @@ impl Editor {
             }
         }
         let mut project = Project::new(imported.session);
+        project.auto_crossfade = self.multi.auto_crossfade;
+        project.link_crossfades = self.multi.link_crossfades;
         project.base = imported.base;
         let native = p
             .extension()

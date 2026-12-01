@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "multitrack/TrackHeaders.h"
 
+#include "Prefs.h"
+
 #include <QActionGroup>
 #include <QColorDialog>
 #include <QDateTime>
@@ -75,7 +77,8 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
             m_project->notifyEdited();
     });
     connect(m_solo, &QToolButton::clicked, this, [this](bool on) {
-        m_project->setSolo(m_track.id, on, QGuiApplication::keyboardModifiers() & Qt::ControlModifier);
+        m_project->setSolo(m_track.id, on,
+                              Prefs::exclusiveSolo() || (QGuiApplication::keyboardModifiers() & Qt::ControlModifier));
     });
     connect(m_volume, &QSlider::sliderPressed, m_project, &Project::beginLive);
     connect(m_volume, &QSlider::valueChanged, this, [this](int v) {

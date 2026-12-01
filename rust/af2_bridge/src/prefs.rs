@@ -98,6 +98,36 @@ impl Editor {
         Engine::open(&self.device_choice)
     }
 
+    // --- Playback, Multitrack and Clips preferences ---
+
+    /// `secs` as bar.beat.tick on the session's tempo (120 bpm 4/4 outside
+    /// a session).
+    pub(crate) fn format_bars(&self, secs: f64) -> String {
+        let tempo = self.multi.project.as_ref().map(|p| p.session.tempo.clone()).unwrap_or_default();
+        tempo.format(secs)
+    }
+
+    /// Clip effects ring past the clip's end (a reverb's tail), or stop
+    /// there; the mix is rebuilt.
+    pub(crate) fn set_clip_tails(&mut self, on: bool) {
+        af2_engine::mix::CLIP_TAILS.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.program = None;
+        if self.is_playing() {
+            self.refresh_program();
+        }
+    }
+
+    /// Overlaps made by moves and trims crossfade; crossfade halves bend
+    /// together. For every open session and those opened later.
+    pub(crate) fn set_crossfade_prefs(&mut self, overlaps: bool, link: bool) {
+        self.multi.auto_crossfade = overlaps;
+        self.multi.link_crossfades = link;
+        for p in self.multi.project.iter_mut().chain(self.multi.parked.iter_mut().map(|k| &mut k.project)) {
+            p.auto_crossfade = overlaps;
+            p.link_crossfades = link;
+        }
+    }
+
     // --- Autosave and backups ---
 
     pub(crate) fn autosave_configure(&mut self, dir: &str, on: bool, minutes: u32, backups: bool, keep: u32) {

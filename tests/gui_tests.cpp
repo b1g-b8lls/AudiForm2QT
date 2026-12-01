@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QMenu>
+#include <QRadioButton>
 #include <QSpinBox>
 #include <type_traits>
 #include <QTreeWidget>
@@ -55,6 +56,7 @@
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
 #include "dialogs/PreferencesDialog.h"
+#include "Prefs.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -1388,6 +1390,37 @@ private Q_SLOTS:
         QCOMPARE(changed.count(), 1);
         QCOMPARE(s()->editor().device_setup().buffer, buf->currentData().toUInt());
         QVERIFY(!dlg.findChild<QLabel *>("PrefDeviceStatus")->text().isEmpty());
+    }
+
+    void preferencesPagesReachTheApp() {
+        PreferencesDialog dlg(s(), m_win);
+        QCOMPARE(dlg.pageNames(),
+                 QStringList({"General", "Appearance", "Audio Devices", "Autosave", "Multitrack", "Clips",
+                              "Audio Separation", "Cache and Files", "Playback and Recording", "Time Display"}));
+        // Time Display: the clock in samples (tone.wav is 8 kHz, cursor at 0).
+        auto *clock = m_win->findChild<QLabel *>("Clock");
+        QVERIFY(clock->text().startsWith("0:00.000"));
+        dlg.findChild<QRadioButton *>(QStringLiteral("PrefTime%1").arg(Prefs::Samples))->setChecked(true);
+        // Exclusive solo, Return to Start on Stop, start in the Multitrack.
+        dlg.findChild<QCheckBox *>("Pref_exclusiveSolo")->setChecked(true);
+        dlg.findChild<QRadioButton *>("PrefReturnOnStop")->setChecked(true);
+        dlg.findChild<QComboBox *>("PrefStartup")->setCurrentIndex(1);
+        QVERIFY(dlg.apply());
+        QCOMPARE(Prefs::timeFormat(), Prefs::Samples);
+        QVERIFY(clock->text().startsWith("0 / 24000"));
+        QVERIFY(Prefs::returnOnStop());
+        QVERIFY(Prefs::startInMultitrack());
+        multitrackWithClip();
+        const quint64 a = pr()->tracks()[0].id, b = pr()->tracks()[1].id;
+        m_win->multitrack()->headers()->header(0)->soloButton()->click();
+        m_win->multitrack()->headers()->header(1)->soloButton()->click();
+        QVERIFY(!pr()->tracks()[0].solo);
+        QVERIFY(pr()->tracks()[1].solo);
+        Q_UNUSED(a);
+        Q_UNUSED(b);
+        // Right-click the clock: the same formats.
+        Prefs::setTimeFormat(Prefs::MinSec);
+        QVERIFY(clock->text().contains(':'));
     }
 
     void autosaveOffersNothingFromThisRun() {

@@ -5,6 +5,7 @@
 #include "multitrack/MixerPanel.h"
 
 #include "Theme.h"
+#include "Prefs.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -165,7 +166,8 @@ public:
             if (m_isMaster)
                 m_project->setMasterFlag(true, on);
             else
-                m_project->setSolo(m_track.id, on, QGuiApplication::keyboardModifiers() & Qt::ControlModifier);
+                m_project->setSolo(m_track.id, on,
+                              Prefs::exclusiveSolo() || (QGuiApplication::keyboardModifiers() & Qt::ControlModifier));
         });
         connect(m_fader, &QSlider::sliderPressed, m_project, &Project::beginLive);
         connect(m_fader, &QSlider::valueChanged, this, [this](int v) {

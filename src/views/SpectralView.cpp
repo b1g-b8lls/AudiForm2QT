@@ -560,3 +560,13 @@ void SpectralView::leaveEvent(QEvent *e) {
     update();
     TimeLaneView::leaveEvent(e);
 }
+
+QString SpectralView::pointerExtra(QPointF pos) const {
+    if (!m_session->isLoaded())
+        return {};
+    const int band = std::clamp(static_cast<int>(pos.y() / bandHeight()), 0, laneCount() - 1);
+    const double hz = Session::uToHz(uAt(band, pos.y()));
+    if (!std::isfinite(hz) || hz < 0)
+        return {};
+    return hz >= 1000 ? tr("%1 kHz").arg(hz / 1000.0, 0, 'f', 2) : tr("%1 Hz").arg(std::lround(hz));
+}

@@ -52,6 +52,7 @@
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
 #include "dialogs/PreferencesDialog.h"
+#include "Prefs.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
@@ -272,6 +273,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     // Only the editor in front's tools and keys (T is a tool in both).
     modeChanged(m_session->isMultitrack());
+    if (Prefs::startInMultitrack())
+        m_session->setMultitrack(true);
 }
 
 // --- Menus -------------------------------------------------------------------
@@ -1035,7 +1038,25 @@ void MainWindow::buildStatusBar() {
     m_selectionLabel->setFont(mono);
     m_timeLabel = new QLabel(this);
     m_timeLabel->setFont(mono);
-    m_timeLabel->setToolTip(tr("Position / length"));
+    m_timeLabel->setToolTip(tr("Position / length. Right-click for the time format."));
+    m_timeLabel->setObjectName("Clock");
+    m_timeLabel->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_timeLabel, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        QMenu menu(this);
+        auto *group = new QActionGroup(&menu);
+        for (int f = Prefs::MinSec; f <= Prefs::Timecode; ++f) {
+            QAction *a = menu.addAction(Prefs::formatName(static_cast<Prefs::TimeFormat>(f)), this,
+                                        [f] { Prefs::setTimeFormat(static_cast<Prefs::TimeFormat>(f)); });
+            a->setCheckable(true);
+            a->setChecked(f == Prefs::timeFormat());
+            group->addAction(a);
+        }
+        menu.exec(m_timeLabel->mapToGlobal(pos));
+    });
+    connect(Prefs::instance(), &Prefs::changed, this, [this] {
+        updateTime();
+        updateSelectionLabel();
+    });
     m_deviceLabel = new QLabel(this);
     m_progress = new QProgressBar(this);
     m_progress->setRange(0, 100);
@@ -1137,6 +1158,16 @@ bool MainWindow::save() {
     const auto it = m_saveTargets.constFind(m_session->currentId());
     if (it == m_saveTargets.constEnd())
         return saveAs();
+    if (Prefs::askBeforeSave()) {
+        // Writing over the file it was opened from: asked first.
+        const QFileInfo original(m_session->path());
+        const bool over = !m_session->path().isEmpty() &&
+                          QFileInfo(it->folder).absoluteFilePath() == original.absolutePath() &&
+                          QFileInfo(it->name).completeBaseName() == original.completeBaseName();
+        if (over && QMessageBox::question(this, tr("Save"), tr("Write over \"%1\"?").arg(original.fileName())) !=
+                        QMessageBox::Yes)
+            return false;
+    }
     try {
         const QByteArray f = it->folder.toUtf8(), n = it->name.toUtf8();
         m_session->editor().export_start(0, 0, rust::Str(f.constData(), static_cast<size_t>(f.size())),
@@ -1287,7 +1318,7 @@ void MainWindow::updateTime() {
     const bool mt = m_session->isMultitrack();
     const double t = m_session->isPlaying() ? m_session->position() : mt ? m_project->cursor() : m_session->cursor();
     const double len = mt ? m_project->duration() : m_session->duration();
-    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(formatTime(t), formatTime(len)));
+    m_timeLabel->setText(QStringLiteral("%1 / %2").arg(Prefs::clock(m_session, t), Prefs::clock(m_session, len)));
 }
 
 void MainWindow::updateSelectionLabel() {
@@ -1299,7 +1330,8 @@ void MainWindow::updateSelectionLabel() {
     }
     const double a = mt ? m_project->selectionStart() : m_session->selectionStart();
     const double b = mt ? m_project->selectionEnd() : m_session->selectionEnd();
-    m_selectionLabel->setText(tr("Sel %1–%2 (%3)").arg(formatTime(a), formatTime(b), formatTime(b - a)));
+    m_selectionLabel->setText(tr("Sel %1–%2 (%3)")
+                                  .arg(Prefs::clock(m_session, a), Prefs::clock(m_session, b), formatTime(b - a)));
     m_selectionLabel->show();
 }
 

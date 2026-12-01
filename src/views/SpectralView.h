@@ -43,6 +43,7 @@ public:
 
     // Screen <-> selection space, for band `k` (tests use them too).
     QPointF toScreen(int band, double t, double u) const;
+    QString pointerExtra(QPointF pos) const override;
     double uAt(int band, double y) const;
 
 Q_SIGNALS:

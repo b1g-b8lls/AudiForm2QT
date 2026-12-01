@@ -2,11 +2,18 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "dialogs/PreferencesDialog.h"
 
+#include "Prefs.h"
+#include "Theme.h"
 #include "Session.h"
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
 #include <QCheckBox>
+#include <QUrl>
+#include <QDir>
+#include <QDesktopServices>
+#include <QRadioButton>
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -65,6 +72,8 @@ QString PreferencesDialog::autosaveDir() {
 
 void PreferencesDialog::applySaved(Session *session) {
     configureAutosave(session);
+    session->editor().set_clip_tails(Prefs::clipTails());
+    session->editor().set_crossfade_prefs(Prefs::autoCrossfade(), Prefs::linkCrossfades());
     const af2::DeviceSetup d = savedSetup();
     // The defaults are what the engine opened with already.
     if (!d.output.empty() || !d.input.empty() || d.buffer || d.rate || d.left != 0 || d.right != 1)
@@ -82,8 +91,17 @@ PreferencesDialog::PreferencesDialog(Session *session, QWidget *parent) : QDialo
         m_pages->addItem(name);
         m_stack->addWidget(page);
     };
+    // Upstream's pages, in its order (those with settings here).
     add(tr("General"), generalPage());
+    add(tr("Appearance"), appearancePage());
     add(tr("Audio Devices"), audioPage());
+    add(tr("Autosave"), autosavePage());
+    add(tr("Multitrack"), multitrackPage());
+    add(tr("Clips"), clipsPage());
+    add(tr("Audio Separation"), separationPage());
+    add(tr("Cache and Files"), filesPage());
+    add(tr("Playback and Recording"), playbackPage());
+    add(tr("Time Display"), timePage());
     connect(m_pages, &QListWidget::currentRowChanged, m_stack, &QStackedWidget::setCurrentIndex);
     m_pages->setCurrentRow(0);
 
@@ -110,7 +128,166 @@ void PreferencesDialog::showPage(const QString &name) {
         m_pages->setCurrentItem(found.first());
 }
 
+QCheckBox *PreferencesDialog::flag(QWidget *parent, const QString &key, bool def, const QString &text) {
+    auto *c = new QCheckBox(text, parent);
+    c->setObjectName(QStringLiteral("Pref_") + key);
+    m_flags.insert(key, {c, def});
+    return c;
+}
+
+namespace {
+QGroupBox *group(QWidget *page, QVBoxLayout *v, const QString &title) {
+    auto *g = new QGroupBox(title, page);
+    new QVBoxLayout(g);
+    v->addWidget(g);
+    return g;
+}
+QLabel *note(QWidget *parent, const QString &text) {
+    auto *l = new QLabel(text, parent);
+    l->setWordWrap(true);
+    QFont f = l->font();
+    f.setPointSizeF(f.pointSizeF() * 0.92);
+    l->setFont(f);
+    return l;
+}
+} // namespace
+
 QWidget *PreferencesDialog::generalPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("Start-up"));
+    auto *row = new QHBoxLayout;
+    row->addWidget(new QLabel(tr("Open in"), g));
+    m_startup = new QComboBox(g);
+    m_startup->setObjectName("PrefStartup");
+    m_startup->addItems({tr("Waveform Editor"), tr("Multitrack Editor")});
+    row->addWidget(m_startup);
+    row->addStretch();
+    static_cast<QVBoxLayout *>(g->layout())->addLayout(row);
+    g->layout()->addWidget(note(g, tr("The editor in front when the app starts. Opening a session still brings up the Multitrack.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::appearancePage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("Theme"));
+    m_theme = new QComboBox(g);
+    m_theme->setObjectName("PrefTheme");
+    for (const Theme::Entry &t : Theme::instance()->list())
+        m_theme->addItem(t.group.isEmpty() ? t.name : QStringLiteral("%1 — %2").arg(t.group, t.name), t.name);
+    g->layout()->addWidget(m_theme);
+    g->layout()->addWidget(note(g, tr("Also in View > Theme, with Save Current Theme As and Import.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::multitrackPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *solo = group(page, v, tr("Solo"));
+    solo->layout()->addWidget(flag(solo, "exclusiveSolo", false, tr("Exclusive solo: soloing a track or bus un-solos the others")));
+    solo->layout()->addWidget(note(solo, tr("Ctrl+click on S always solos that track only.")));
+    QGroupBox *fx = group(page, v, tr("Clip effects"));
+    fx->layout()->addWidget(flag(fx, "clipTails", true, tr("Clip effects ring past the clip: a reverb or echo in a clip's own rack carries on after it ends")));
+    fx->layout()->addWidget(note(fx, tr("Off, a clip's effects stop at its end, so the clip's fade-out also fades them.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::clipsPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("Overlapping clips"));
+    g->layout()->addWidget(flag(g, "autoCrossfade", true, tr("Automatic crossfades: clips moved or trimmed to overlap crossfade across the overlap")));
+    g->layout()->addWidget(flag(g, "linkCrossfades", true, tr("Link crossfades: bending one half of a crossfade bends the other the opposite way")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::playbackPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *stop = group(page, v, tr("Stop (Space while playing)"));
+    m_stopGroup = new QButtonGroup(stop);
+    auto *leave = new QRadioButton(tr("Leaves the playhead where playback reached"), stop);
+    auto *back = new QRadioButton(tr("Returns to where playback started"), stop);
+    back->setObjectName("PrefReturnOnStop");
+    m_stopGroup->addButton(leave, 0);
+    m_stopGroup->addButton(back, 1);
+    stop->layout()->addWidget(leave);
+    stop->layout()->addWidget(back);
+    QGroupBox *play = group(page, v, tr("While playing"));
+    play->layout()->addWidget(flag(play, "followPlayhead", true, tr("Follow the playhead: the view scrolls along when it reaches the edge")));
+    play->layout()->addWidget(flag(play, "stopAtSelectionEnd", true, tr("Stop at the end of the selection when playback starts inside it")));
+    QGroupBox *mouse = group(page, v, tr("Beside the mouse (Waveform editor)"));
+    mouse->layout()->addWidget(flag(mouse, "hoverTime", true, tr("The time under the mouse, as the clock shows time")));
+    mouse->layout()->addWidget(flag(mouse, "hoverFreq", true, tr("Over the spectrum, the frequency under the mouse")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::timePage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("Time format"));
+    m_timeGroup = new QButtonGroup(g);
+    for (int f = Prefs::MinSec; f <= Prefs::Timecode; ++f) {
+        auto *r = new QRadioButton(Prefs::formatName(static_cast<Prefs::TimeFormat>(f)), g);
+        r->setObjectName(QStringLiteral("PrefTime%1").arg(f));
+        m_timeGroup->addButton(r, f);
+        g->layout()->addWidget(r);
+    }
+    g->layout()->addWidget(note(g, tr("How the clock, the selection and the time beside the mouse show time. Bars and beats "
+                                      "follow the session's tempo. Right-click the clock to change it any time.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::separationPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("Model folders"));
+    const rust::Vec<rust::String> dirs = af2::sep_folders();
+    QStringList names = {tr("AudiForm 2"), tr("Audiform")};
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        auto *l = new QLabel(QStringLiteral("<b>%1:</b> %2").arg(names.value(static_cast<int>(i)), qs(dirs[i]).toHtmlEscaped()), g);
+        l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        l->setWordWrap(true);
+        g->layout()->addWidget(l);
+    }
+    g->layout()->addWidget(note(g, tr("Stem separation models and the engine are looked for in these folders, so nothing "
+                                      "Audiform downloaded is fetched again.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::filesPage() {
+    auto *page = new QWidget(this);
+    auto *v = new QVBoxLayout(page);
+    QGroupBox *g = group(page, v, tr("Data folder"));
+    const QString data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    auto *l = new QLabel(data.toHtmlEscaped(), g);
+    l->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    l->setWordWrap(true);
+    g->layout()->addWidget(l);
+    auto *open = new QPushButton(tr("Open Folder"), g);
+    connect(open, &QPushButton::clicked, this, [data] {
+        QDir().mkpath(data);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(data));
+    });
+    auto *row = new QHBoxLayout;
+    row->addWidget(open);
+    row->addStretch();
+    static_cast<QVBoxLayout *>(g->layout())->addLayout(row);
+    g->layout()->addWidget(note(g, tr("Recovery copies, recordings, themes, the plug-in list and separation results with no "
+                                      "folder of their own are kept here.")));
+    v->addStretch();
+    return page;
+}
+
+QWidget *PreferencesDialog::autosavePage() {
     auto *page = new QWidget(this);
     auto *v = new QVBoxLayout(page);
     auto *auto_ = new QGroupBox(tr("Autosave"), page);
@@ -141,7 +318,12 @@ QWidget *PreferencesDialog::generalPage() {
     bf->addRow(bnote);
     connect(m_backups, &QCheckBox::toggled, m_keep, &QWidget::setEnabled);
 
+    auto *wave = new QGroupBox(tr("Saving in the Waveform editor"), page);
+    auto *wv = new QVBoxLayout(wave);
+    wv->addWidget(flag(wave, "askBeforeSave", false, tr("Ask before Save writes over the original audio file")));
+    wv->addWidget(new QLabel(tr("Save As and Save Selection As always ask for a name instead."), wave));
     v->addWidget(auto_);
+    v->addWidget(wave);
     v->addWidget(back);
     v->addStretch();
     return page;
@@ -257,8 +439,21 @@ void PreferencesDialog::fillOutputDetails() {
     m_right->setCurrentIndex(std::clamp(keepR, 0, chans - 1));
 }
 
+QStringList PreferencesDialog::pageNames() const {
+    QStringList out;
+    for (int i = 0; i < m_pages->count(); ++i)
+        out << m_pages->item(i)->text();
+    return out;
+}
+
 void PreferencesDialog::load() {
     const QSettings s;
+    for (auto it = m_flags.cbegin(); it != m_flags.cend(); ++it)
+        it->first->setChecked(s.value(QStringLiteral("prefs/") + it.key(), it->second).toBool());
+    m_startup->setCurrentIndex(Prefs::startInMultitrack() ? 1 : 0);
+    m_theme->setCurrentIndex(std::max(0, m_theme->findData(Theme::instance()->current())));
+    m_stopGroup->button(Prefs::returnOnStop() ? 1 : 0)->setChecked(true);
+    m_timeGroup->button(Prefs::timeFormat())->setChecked(true);
     m_autosave->setChecked(s.value("prefs/autosave", kAutosave).toBool());
     m_minutes->setValue(s.value("prefs/autosaveMinutes", kMinutes).toInt());
     m_minutes->setEnabled(m_autosave->isChecked());
@@ -275,6 +470,17 @@ void PreferencesDialog::load() {
 
 bool PreferencesDialog::apply() {
     QSettings s;
+    for (auto it = m_flags.cbegin(); it != m_flags.cend(); ++it)
+        s.setValue(QStringLiteral("prefs/") + it.key(), it->first->isChecked());
+    s.setValue("prefs/startInMultitrack", m_startup->currentIndex() == 1);
+    s.setValue("prefs/returnOnStop", m_stopGroup->checkedId() == 1);
+    s.setValue("prefs/timeFormat", std::max(0, m_timeGroup->checkedId()));
+    const QString theme = m_theme->currentData().toString();
+    if (!theme.isEmpty() && theme != Theme::instance()->current())
+        Theme::instance()->apply(theme);
+    m_session->editor().set_clip_tails(Prefs::clipTails());
+    m_session->editor().set_crossfade_prefs(Prefs::autoCrossfade(), Prefs::linkCrossfades());
+    Prefs::instance()->notify();
     s.setValue("prefs/autosave", m_autosave->isChecked());
     s.setValue("prefs/autosaveMinutes", m_minutes->value());
     s.setValue("prefs/backups", m_backups->isChecked());
@@ -306,6 +512,6 @@ bool PreferencesDialog::apply() {
         status += QStringLiteral("\n") + note;
     m_deviceStatus->setText(status);
     if (!ok)
-        m_pages->setCurrentRow(1); // show why
+        showPage(tr("Audio Devices")); // show why
     return ok;
 }
