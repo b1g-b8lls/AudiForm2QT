@@ -114,7 +114,7 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     if (m_name->isReadOnly())
         m_name->setText(t.name);
     const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan), b5(m_arm);
-    m_arm->setVisible(!t.isBus());
+    m_arm->setVisible(!t.isBus() && !t.isMidi());
     m_arm->setChecked(m_project->session()->editor().mt_armed(t.id));
     m_mute->setChecked(t.mute);
     m_solo->setChecked(t.solo);
@@ -338,7 +338,39 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
         opts->addAction(QObject::tr("Split Stereo to Center Mono") + note, parent, [p, id] { p->setStereo(id, false); })
             ->setEnabled(o.stereo_clips > 0);
     }
-    if (!t.isBus()) {
+    if (t.isMidi()) {
+        // What plays its notes: a built-in synth or drum kit.
+        QMenu *inst = menu.addMenu(QObject::tr("Instrument"));
+        af2::Editor &ed = p->session()->editor();
+        const rust::Vec<int32_t> cur = ed.mt_instrument(id);
+        auto *grp = new QActionGroup(inst);
+        int k = 0;
+        for (const rust::String &name : af2::synth_models()) {
+            QAction *a = inst->addAction(QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())), parent,
+                                         [p, id, k] {
+                                             if (p->session()->editor().mt_set_synth(id, static_cast<uint32_t>(k)))
+                                                 p->notifyEdited();
+                                         });
+            a->setCheckable(true);
+            a->setChecked(cur.size() == 2 && cur[1] < 0 && cur[0] == k);
+            grp->addAction(a);
+            ++k;
+        }
+        inst->addSeparator();
+        k = 0;
+        for (const rust::String &name : af2::drum_kits()) {
+            QAction *a = inst->addAction(QObject::tr("Drums: %1").arg(QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size()))),
+                                         parent, [p, id, k] {
+                                             if (p->session()->editor().mt_set_drum_kit(id, k))
+                                                 p->notifyEdited();
+                                         });
+            a->setCheckable(true);
+            a->setChecked(cur.size() == 2 && cur[1] == k);
+            grp->addAction(a);
+            ++k;
+        }
+    }
+    if (!t.isBus() && !t.isMidi()) {
         // Where it records from: the default (by the Record button) or its own.
         QMenu *input = menu.addMenu(QObject::tr("Input"));
         auto qs = [](const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); };
@@ -388,6 +420,7 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
     menu.addAction(QObject::tr("Duplicate Track"), parent, [p, id] { p->duplicateTrack(id); });
     menu.addSeparator();
     menu.addAction(QObject::tr("Add Track"), parent, [p] { p->addTrack(false); });
+    menu.addAction(QObject::tr("Add MIDI Track"), parent, [p] { p->addMidiTrack(); });
     menu.addAction(QObject::tr("Add Bus"), parent, [p] { p->addTrack(true); });
     menu.addSeparator();
     menu.addAction(QObject::tr("Delete Track"), parent, [p, id] { p->deleteTrack(id); });
@@ -468,6 +501,7 @@ void TrackHeaders::paintEvent(QPaintEvent *) {
 void TrackHeaders::contextMenuEvent(QContextMenuEvent *e) {
     QMenu menu(this);
     menu.addAction(tr("Add Track"), this, [this] { m_project->addTrack(false); });
+    menu.addAction(tr("Add MIDI Track"), this, [this] { m_project->addMidiTrack(); });
     menu.addAction(tr("Add Bus"), this, [this] { m_project->addTrack(true); });
     menu.exec(e->globalPos());
 }

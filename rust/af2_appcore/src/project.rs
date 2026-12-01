@@ -31,7 +31,7 @@ pub struct ClipBoard {
 }
 
 #[derive(Debug, Clone)]
-enum DragKind {
+pub(crate) enum DragKind {
     Move { clip: ClipId, grab: f64 },
     Trim { clip: ClipId, left: bool },
     Fade { clip: ClipId, fade_in: bool, skew0: f32, partner: Option<ClipId> },
@@ -41,14 +41,20 @@ enum DragKind {
     Group { grab: f64, orig: Vec<(ClipId, usize, f64)>, copies: bool },
     /// Mixer controls, track heights: changes the caller makes directly.
     Live,
+    /// A MIDI clip: grabbed this many beats after its start.
+    MidiMove { clip: ClipId, grab: f64 },
+    /// A MIDI clip's end.
+    MidiTrim { clip: ClipId, left: bool },
+    /// Notes of a MIDI clip, from how they were when the gesture began.
+    Notes { clip: ClipId, orig: Vec<af2_core::midi::MidiNote> },
 }
 
 #[derive(Debug, Clone)]
-struct Drag {
-    kind: DragKind,
-    before: Session,
-    tucked: Vec<ClipId>,
-    snap: Option<f64>,
+pub(crate) struct Drag {
+    pub(crate) kind: DragKind,
+    pub(crate) before: Session,
+    pub(crate) tucked: Vec<ClipId>,
+    pub(crate) snap: Option<f64>,
 }
 
 /// Where snapping looks: within `tol` seconds of an edge, else (with
@@ -73,7 +79,7 @@ pub struct Project {
     /// The selected clips, the one clicked last first.
     selected: Vec<ClipId>,
     pub selected_track: Option<TrackId>,
-    drag: Option<Drag>,
+    pub(crate) drag: Option<Drag>,
     /// A partial overlap made by a move or trim becomes a crossfade.
     pub auto_crossfade: bool,
     /// The two halves of a crossfade bend together.
@@ -137,7 +143,7 @@ impl Project {
 
     fn tidy_selection(&mut self) {
         let s = &self.session;
-        self.selected.retain(|&id| s.find_clip(id).is_some());
+        self.selected.retain(|&id| s.find_clip(id).is_some() || s.find_midi(id).is_some());
         if self.selected_track.is_some_and(|t| s.track_index(t).is_none()) {
             self.selected_track = None;
         }
@@ -237,7 +243,7 @@ impl Project {
     /// Selects one clip (and its track), or none.
     pub fn select(&mut self, id: Option<ClipId>) {
         self.selected = id.into_iter().collect();
-        if let Some((ti, _)) = id.and_then(|c| self.session.find_clip(c)) {
+        if let Some((ti, _)) = id.and_then(|c| self.session.find_clip(c).or_else(|| self.session.find_midi(c))) {
             self.selected_track = Some(self.session.tracks[ti].id);
         }
     }
@@ -263,6 +269,7 @@ impl Project {
             .rev()
             .find(|c| t >= c.start && t < c.end())
             .map(|c| c.id)
+            .or_else(|| self.midi_clip_at(ti, t))
     }
 
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
@@ -286,7 +293,7 @@ impl Project {
         self.drag.is_some()
     }
 
-    fn start_drag(&mut self, kind: DragKind) {
+    pub(crate) fn start_drag(&mut self, kind: DragKind) {
         self.drag = Some(Drag {
             kind,
             before: self.session.clone(),
@@ -299,6 +306,9 @@ impl Project {
     /// (or `copy`, Alt) move together; with `copy` the originals stay and
     /// copies move. False when the clip is position-locked.
     pub fn begin_move(&mut self, clip: ClipId, t: f64, copy: bool) -> bool {
+        if self.session.find_midi(clip).is_some() {
+            return self.begin_midi_move(clip, t);
+        }
         let Some(c) = self.clip(clip).cloned() else {
             return false;
         };
@@ -409,6 +419,7 @@ impl Project {
     pub fn drag_move(&mut self, t: f64, row: Option<usize>, snap: Snap) {
         let Some(drag) = self.drag.clone() else { return };
         match drag.kind {
+            DragKind::MidiMove { clip, grab } => self.drag_midi_move(clip, grab, t, row),
             DragKind::Move { clip, grab } => {
                 let Some((ti, ci)) = self.session.find_clip(clip) else { return };
                 let len = self.session.tracks[ti].clips[ci].length;
@@ -479,6 +490,11 @@ impl Project {
 
     /// Starts trimming the clip's left or right end. False when locked.
     pub fn begin_trim(&mut self, clip: ClipId, left: bool) -> bool {
+        if self.session.find_midi(clip).is_some() {
+            self.select(Some(clip));
+            self.start_drag(DragKind::MidiTrim { clip, left });
+            return true;
+        }
         match self.clip(clip) {
             Some(c) if !c.props.locked => {}
             _ => return false,
@@ -491,6 +507,10 @@ impl Project {
     /// The trimmed end follows time `t`, kept within the clip's source.
     pub fn drag_trim(&mut self, t: f64, snap: Snap) {
         let Some(drag) = self.drag.clone() else { return };
+        if let DragKind::MidiTrim { clip, left } = drag.kind {
+            self.drag_midi_trim(clip, left, t);
+            return;
+        }
         let DragKind::Trim { clip, left } = drag.kind else { return };
         let edges = self.snap_edges(&[clip]);
         let (t, line) = match Self::snap_time(t, &edges, snap) {
@@ -639,6 +659,9 @@ impl Project {
                 (false, false) => "Move clip".into(),
             },
             (DragKind::Live, _) => "Mixer".into(),
+            (DragKind::MidiMove { .. }, _) => "Move MIDI clip".into(),
+            (DragKind::MidiTrim { .. }, _) => "Trim MIDI clip".into(),
+            (DragKind::Notes { .. }, _) => "Edit notes".into(),
         };
         self.commit(&label, d.before);
         changed
@@ -692,6 +715,7 @@ impl Project {
         self.edit(label, |s| {
             for t in &mut s.tracks {
                 t.clips.retain(|c| !sel.contains(&c.id));
+                t.midi.retain(|c| !sel.contains(&c.id));
             }
         })
     }

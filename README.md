@@ -123,9 +123,21 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   size; settings remembered per format; written in the background with
   progress and Cancel, checked by reading back; mixdowns and stems ring out
   past the last clip and the mixdown opens to listen to
+- Recording (Shift+Space): into the open file at the cursor (a new file when
+  none is open), or in the Multitrack onto every armed track (R) while the
+  session plays, each track from its own input or the default (Transport >
+  Record Source: the default input, an input device whole or by channel,
+  system audio or one application where the system can capture those); the
+  takes are kept as files and land as one undo step
+- MIDI tracks: Add MIDI Track; double-click empty space on one for a clip on
+  the bar (MIDI clips move and trim on whole beats); Instrument picks one of
+  upstream's 14 built-in synth models or a drum kit; Tempo and Time
+  Signature, Metronome; Import / Export MIDI File
+- Piano Roll dock (double-click a MIDI clip): Draw and Select tools, move and
+  stretch notes on the grid (Alt leaves it), box select, right-click or Delete
+  to remove, Quantize (Q), a velocity lane; every gesture one undo step
 
-Still to come in Phase 4: recording, MIDI tracks and the piano roll, VST3
-plug-ins, themes, and AI stem separation.
+Still to come in Phase 4: VST3 plug-ins, themes, and AI stem separation.
 
 ## License
 

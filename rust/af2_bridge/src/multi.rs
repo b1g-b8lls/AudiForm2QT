@@ -193,7 +193,7 @@ impl Editor {
 
     /// After a Multitrack edit: the mix follows (rebuilt only when what
     /// it plays changed; mixer moves go live).
-    fn mt_edited(&mut self, changed: bool) -> bool {
+    pub(crate) fn mt_edited(&mut self, changed: bool) -> bool {
         if changed && self.multitrack {
             if self.is_playing() {
                 self.refresh_program();
@@ -450,6 +450,24 @@ impl Editor {
                     color: rgb(c.props.color.unwrap_or(t.color)),
                     channels,
                     missing: self.media_buffer(c.media).is_none(),
+                    midi: false,
+                });
+            }
+            for c in &t.midi {
+                let tempo = &p.session.tempo;
+                let start = tempo.secs(c.start);
+                out.push(ClipInfo {
+                    id: c.id,
+                    track: ti as u32,
+                    name: c.name.clone(),
+                    start,
+                    length: c.end_secs(tempo) - start,
+                    gain_db: c.gain_db,
+                    muted: c.muted,
+                    selected: p.is_selected(c.id),
+                    color: rgb(t.color),
+                    midi: true,
+                    ..Default::default()
                 });
             }
         }

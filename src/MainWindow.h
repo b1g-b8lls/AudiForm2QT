@@ -66,6 +66,7 @@ private:
     bool saveSession(bool askPath);
     void exportMixdown();
     void exportStems();
+    void editTempo();
     // An Effects menu item: a window to apply it (Waveform editor), or into
     // the selected track's rack (Multitrack).
     void runEffect(const QString &id);
@@ -138,6 +139,7 @@ private:
     QAction *m_playAction = nullptr;
     QAction *m_loopAction = nullptr;
     QAction *m_recordAction = nullptr;
+    class PianoRoll *m_pianoRoll = nullptr;
     QAction *m_spectralViewAction = nullptr;
     QList<QAction *> m_specActions; // need a spectral selection
     QList<QAction *> m_waveOnly;    // Waveform editor only

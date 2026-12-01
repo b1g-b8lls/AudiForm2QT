@@ -93,6 +93,7 @@ QList<MtClip> Project::clips() const {
         m.missing = c.missing;
         m.color = rgb(c.color);
         m.channels = static_cast<int>(c.channels);
+        m.midi = c.midi;
         out << m;
     }
     return out;
@@ -375,6 +376,18 @@ quint64 Project::addTrack(bool bus) {
     const quint64 id = m_s->editor().mt_add_track(bus);
     edited(true);
     return id;
+}
+
+quint64 Project::addMidiTrack() {
+    const quint64 id = m_s->editor().mt_add_midi_track();
+    edited(true);
+    return id;
+}
+
+quint64 Project::addMidiClip(quint64 track, double t, int bars) {
+    const qint64 id = m_s->editor().mt_add_midi_clip(track, t, static_cast<uint32_t>(std::max(1, bars)));
+    edited(id >= 0);
+    return id < 0 ? 0 : static_cast<quint64>(id);
 }
 
 void Project::deleteTrack(quint64 track) { edited(m_s->editor().mt_delete_track(track)); }

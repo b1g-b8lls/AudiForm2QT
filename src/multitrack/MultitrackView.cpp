@@ -305,7 +305,26 @@ void MultitrackView::drawClip(QPainter &p, const MtClip &c, const QRectF &r) {
     const int chans = std::clamp(c.channels, 1, 8);
     const QRectF vis = body.intersected(QRectF(0, 0, width(), height()));
     const int cols = static_cast<int>(vis.width());
-    if (cols > 0 && !c.missing) {
+    if (c.midi) {
+        // The notes, between the clip's lowest and highest.
+        af2::Editor &ed = m_project->session()->editor();
+        const rust::Vec<af2::NoteInfo> notes = ed.mt_midi_notes(c.id);
+        int lo = 127, hi = 0;
+        for (const af2::NoteInfo &n : notes)
+            lo = std::min<int>(lo, n.pitch), hi = std::max<int>(hi, n.pitch);
+        const int span = std::max(12, hi - lo + 1);
+        const int bottom = lo + (span - (hi - lo + 1)) / 2 - (span - (hi - lo + 1));
+        const double rowH = std::max(1.0, (body.height() - 4) / span);
+        p.setPen(Qt::NoPen);
+        p.setBrush(base.darker(c.selected ? 190 : 160));
+        for (const af2::NoteInfo &n : notes) {
+            const double x0 = timeToX(ed.mt_midi_secs(c.id, n.start));
+            const double x1 = timeToX(ed.mt_midi_secs(c.id, n.start + n.length));
+            const double y = body.bottom() - 2 - (n.pitch - bottom + 1) * rowH;
+            p.drawRect(QRectF(x0, y, std::max(1.5, x1 - x0), std::max(1.0, rowH - 0.5)));
+        }
+        p.setBrush(Qt::NoBrush);
+    } else if (cols > 0 && !c.missing) {
         const double t0 = xToTime(vis.left());
         const double perCol = m_view->length() / std::max(1, width());
         QColor wave = base.darker(c.selected ? 190 : 160);
@@ -712,8 +731,16 @@ void MultitrackView::mouseDoubleClickEvent(QMouseEvent *e) {
     }
     if (h.hit == Hit::LaneLine)
         return;
-    if (h.hit != Hit::None)
+    if (h.hit != Hit::None) {
         Q_EMIT openClip(m_clips[h.clip].id);
+        return;
+    }
+    // Empty space on a MIDI track: a new clip there, opened.
+    const int row = rowAt(e->position().y());
+    if (row >= 0 && row < m_tracks.size() && m_tracks[row].isMidi()) {
+        if (const quint64 c = m_project->addMidiClip(m_tracks[row].id, std::max(0.0, xToTime(e->position().x()))))
+            Q_EMIT openClip(c);
+    }
 }
 
 void MultitrackView::keyPressEvent(QKeyEvent *e) {
@@ -819,7 +846,8 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
                 p->renameClip(c.id, n.trimmed());
         });
         menu.addSeparator();
-        menu.addAction(tr("Open in Waveform Editor"), this, [this, c] { Q_EMIT openClip(c.id); });
+        menu.addAction(c.midi ? tr("Open in Piano Roll") : tr("Open in Waveform Editor"), this,
+                       [this, c] { Q_EMIT openClip(c.id); });
         menu.addSeparator();
         menu.addAction(tr("Delete"), p, &Project::deleteClips);
         menu.addAction(tr("Ripple Delete"), p, &Project::rippleDeleteClips)
@@ -840,8 +868,16 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
         }
         ripple->addAction(tr("Time Selection on Every Track"), this, [p] { p->rippleDeleteTime(-1); })
             ->setEnabled(p->hasSelection());
+        if (row >= 0 && row < m_tracks.size() && m_tracks[row].isMidi()) {
+            const quint64 tid = m_tracks[row].id;
+            menu.addAction(tr("New MIDI Clip Here"), this, [this, p, tid, t] {
+                if (const quint64 c = p->addMidiClip(tid, t))
+                    Q_EMIT openClip(c);
+            });
+        }
         menu.addSeparator();
         menu.addAction(tr("Add Track"), this, [p] { p->addTrack(false); });
+        menu.addAction(tr("Add MIDI Track"), this, [p] { p->addMidiTrack(); });
         menu.addAction(tr("Add Bus"), this, [p] { p->addTrack(true); });
     }
     menu.exec(e->globalPos());

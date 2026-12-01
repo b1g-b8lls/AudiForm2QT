@@ -12,6 +12,7 @@ pub mod fx;
 mod doc;
 pub mod overlap;
 pub mod project;
+pub mod project_midi;
 pub mod project_ops;
 pub mod rack_presets;
 pub mod record;

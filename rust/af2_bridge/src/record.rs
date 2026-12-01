@@ -183,10 +183,9 @@ impl Editor {
     }
 
     fn source_for(&self, track: TrackId) -> RecordSource {
-        self.rec_track_line(track)
-            .is_empty()
-            .then(|| self.default_source())
-            .unwrap_or_else(|| parse_source(&self.rec_track_line(track)).unwrap_or_else(|| self.default_source()))
+        parse_source(&self.rec_track_line(track))
+            .filter(|_| !self.rec_track_line(track).is_empty())
+            .unwrap_or_else(|| self.default_source())
     }
 
     pub(crate) fn mt_set_armed(&mut self, track: u64, on: bool) -> bool {

@@ -4,6 +4,8 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QHBoxLayout>
+#include <QDoubleSpinBox>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -40,6 +42,7 @@
 #include "Session.h"
 #include "TimeFormat.h"
 #include "multitrack/MixerPanel.h"
+#include "multitrack/PianoRoll.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
 #include "dialogs/ClipPropertiesDialog.h"
@@ -224,6 +227,15 @@ MainWindow::MainWindow(QWidget *parent)
         m_exportProgress->setValue(static_cast<int>(p * 1000));
     });
     connect(m_multi->lanes(), &MultitrackView::openClip, this, [this](quint64 clip) {
+        if (m_session->editor().mt_is_midi_clip(clip)) {
+            m_pianoRoll->setClip(clip);
+            if (auto *dock = findChild<QDockWidget *>("PianoRollDock")) {
+                dock->show();
+                dock->raise();
+            }
+            m_pianoRoll->grid()->setFocus();
+            return;
+        }
         const int doc = m_project->clipDocument(clip);
         if (doc < 0) {
             statusBar()->showMessage(tr("This clip's file is not open."), 6000);
@@ -538,7 +550,48 @@ void MainWindow::buildMultitrackMenu() {
     Project *p = m_project;
     m_multiOnly << menuAction(m, tr("Add &Track"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), p,
                               [p] { p->addTrack(false); });
+    m_multiOnly << menuAction(m, tr("Add M&IDI Track"), {}, p, [p] { p->addMidiTrack(); });
     m_multiOnly << menuAction(m, tr("Add &Bus"), {}, p, [p] { p->addTrack(true); });
+    m_multiOnly << menuAction(m, tr("T&empo and Time Signature…"), {}, this, [this] { editTempo(); });
+    {
+        QAction *metro = m->addAction(tr("&Metronome"));
+        connect(metro, &QAction::triggered, this, [this](bool on) {
+            if (m_session->editor().mt_set_metronome(on))
+                m_project->notifyEdited();
+        });
+        metro->setObjectName("Metronome");
+        metro->setCheckable(true);
+        connect(m, &QMenu::aboutToShow, metro, [this, metro] { metro->setChecked(m_session->editor().mt_tempo().metronome); });
+        m_multiOnly << metro;
+    }
+    m_multiOnly << menuAction(m, tr("Import MIDI File…"), {}, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import MIDI File"), QString(),
+                                                          tr("MIDI files (*.mid *.midi *.smf)"));
+        if (path.isEmpty())
+            return;
+        const QByteArray b = path.toUtf8();
+        try {
+            const uint32_t n = m_session->editor().mt_import_midi(rust::Str(b.constData(), static_cast<size_t>(b.size())));
+            m_project->notifyEdited();
+            statusBar()->showMessage(tr("%n MIDI track(s) added.", nullptr, static_cast<int>(n)), 6000);
+        } catch (const rust::Error &e) {
+            QMessageBox::warning(this, tr("Import MIDI File"), QString::fromUtf8(e.what()));
+        }
+    });
+    m_multiOnly << menuAction(m, tr("Export MIDI File…"), {}, this, [this] {
+        QString path = QFileDialog::getSaveFileName(this, tr("Export MIDI File"), m_project->name() + ".mid",
+                                                    tr("MIDI files (*.mid)"));
+        if (path.isEmpty())
+            return;
+        if (!path.endsWith(".mid", Qt::CaseInsensitive) && !path.endsWith(".midi", Qt::CaseInsensitive))
+            path += ".mid";
+        const QByteArray b = path.toUtf8();
+        try {
+            m_session->editor().mt_export_midi(rust::Str(b.constData(), static_cast<size_t>(b.size())));
+        } catch (const rust::Error &e) {
+            QMessageBox::warning(this, tr("Export MIDI File"), QString::fromUtf8(e.what()));
+        }
+    });
     m->addSeparator();
     m_multiOnly << menuAction(m, tr("&Split at Playhead"), QKeySequence(Qt::CTRL | Qt::Key_K), p,
                               [p] { p->splitAtCursor(); });
@@ -872,6 +925,10 @@ void MainWindow::buildDocks() {
     rack->hide();
     QDockWidget *mixer = addDock(tr("Mixer"), "MixerDock", new MixerPanel(m_project), Qt::BottomDockWidgetArea);
     mixer->hide(); // shown with the Multitrack the first time
+    m_pianoRoll = new PianoRoll(m_project);
+    QDockWidget *piano = addDock(tr("Piano Roll"), "PianoRollDock", m_pianoRoll, Qt::BottomDockWidgetArea);
+    piano->hide(); // shown when a MIDI clip opens
+    tabifyDockWidget(mixer, piano);
     splitDockWidget(info, markers, Qt::Vertical);
     splitDockWidget(markers, history, Qt::Vertical);
 }
@@ -1247,4 +1304,39 @@ void MainWindow::closeEvent(QCloseEvent *e) {
     settings.setValue("window/geometry", saveGeometry());
     settings.setValue("window/state", saveState());
     QMainWindow::closeEvent(e);
+}
+
+void MainWindow::editTempo() {
+    const af2::TempoInfo t = m_session->editor().mt_tempo();
+    QDialog dlg(this);
+    dlg.setWindowTitle(tr("Tempo and Time Signature"));
+    auto *bpm = new QDoubleSpinBox(&dlg);
+    bpm->setObjectName("TempoBpm");
+    bpm->setRange(20, 400);
+    bpm->setDecimals(2);
+    bpm->setValue(t.bpm);
+    bpm->setSuffix(tr(" BPM"));
+    auto *top = new QSpinBox(&dlg);
+    top->setRange(1, 32);
+    top->setValue(static_cast<int>(t.beats_per_bar));
+    auto *unit = new QComboBox(&dlg);
+    for (int u : {2, 4, 8, 16})
+        unit->addItem(QString::number(u), u);
+    unit->setCurrentIndex(std::max(0, unit->findData(static_cast<int>(t.beat_unit))));
+    auto *meter = new QHBoxLayout;
+    meter->addWidget(top);
+    meter->addWidget(new QLabel(QStringLiteral("/"), &dlg));
+    meter->addWidget(unit);
+    auto *form = new QFormLayout(&dlg);
+    form->addRow(tr("Tempo:"), bpm);
+    form->addRow(tr("Time signature:"), meter);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    form->addRow(buttons);
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    if (m_session->editor().mt_set_tempo(bpm->value(), static_cast<uint32_t>(top->value()),
+                                         static_cast<uint32_t>(unit->currentData().toInt())))
+        m_project->notifyEdited();
 }

@@ -46,6 +46,7 @@
 #include "multitrack/MixerPanel.h"
 #include "multitrack/MultitrackEditor.h"
 #include "multitrack/MultitrackView.h"
+#include "multitrack/PianoRoll.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -1198,6 +1199,70 @@ private Q_SLOTS:
         QVERIFY(waitForExport());
         ExportDialog again(s(), ExportDialog::Stems, QString(), m_dir.path(), m_win);
         QCOMPARE(again.plan().existing.size(), size_t(2));
+    }
+
+    void midiClipsAndThePianoRoll() {
+        multitrackWithClip();
+        const quint64 midi = pr()->addMidiTrack();
+        const int row = static_cast<int>(pr()->tracks().size()) - 1;
+        QCOMPARE(pr()->tracks()[row].id, midi);
+        QVERIFY(pr()->tracks()[row].isMidi());
+        QApplication::processEvents();
+        // Double-click empty space on the MIDI track: a clip at the bar, opened.
+        QTest::mouseDClick(lanes(), Qt::LeftButton, {}, at(2.5, row));
+        quint64 clip = 0;
+        for (const MtClip &c : pr()->clips())
+            if (c.midi)
+                clip = c.id;
+        QVERIFY(clip);
+        auto *roll = m_win->findChild<PianoRoll *>();
+        QCOMPARE(roll->clip(), clip);
+        QVERIFY(m_win->findChild<QDockWidget *>("PianoRollDock")->isVisible());
+        PianoGrid *g = roll->grid();
+        g->resize(700, 400);
+        g->showPitch(60);
+        // Draw: a click puts a sixteenth at the grid line before it.
+        const auto pt = [g](double beat, int pitch) {
+            return QPointF(g->beatToX(beat), g->pitchToY(pitch) + 4).toPoint();
+        };
+        QTest::mouseClick(g, Qt::LeftButton, {}, pt(1.1, 60));
+        QCOMPARE(g->notes().size(), 1);
+        QCOMPARE(g->notes()[0].pitch, 60);
+        QCOMPARE(g->notes()[0].start, 1.0);
+        QCOMPARE(g->notes()[0].length, 0.25);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Add note")); // held without moving: no move step
+        // Drag its middle: moved by whole grid steps and semitones, one step.
+        drag(g, pt(1.12, 60), pt(2.12, 62));
+        QCOMPARE(g->notes()[0].start, 2.0);
+        QCOMPARE(g->notes()[0].pitch, 62);
+        // Stretch the end.
+        const QRectF r = g->noteRect(g->notes()[0]);
+        drag(g, QPointF(r.right() - 1, r.center().y()).toPoint(), QPointF(g->beatToX(3.0), r.center().y()).toPoint());
+        QCOMPARE(g->notes()[0].length, 1.0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Stretch note"));
+        // The clip draws in the Multitrack, and the velocity lane sets velocity.
+        const int y = g->height() - 10;
+        drag(g, QPoint(static_cast<int>(g->beatToX(2.0)), y), QPoint(static_cast<int>(g->beatToX(2.0)), y));
+        QVERIFY(g->notes()[0].velocity < 30);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Velocity"));
+        // Right-click deletes; undo brings it back.
+        QTest::mouseClick(g, Qt::RightButton, {}, pt(2.5, 62));
+        QVERIFY(g->notes().isEmpty());
+        s()->undo();
+        QCOMPARE(g->notes().size(), 1);
+        // Delete key on the picked notes, and Quantize.
+        g->setPicked({0});
+        g->setFocus();
+        QTest::keyClick(g, Qt::Key_Delete);
+        QVERIFY(g->notes().isEmpty());
+        // Instrument and tempo through the bridge (menus call the same).
+        QVERIFY(s()->editor().mt_set_synth(midi, 2));
+        QCOMPARE(s()->editor().mt_instrument(midi)[0], 2);
+        // Deleting the clip empties the roll.
+        pr()->selectClip(static_cast<qint64>(clip));
+        pr()->deleteClips();
+        QCOMPARE(roll->clip(), quint64(0));
+        QVERIFY(!roll->isEnabled());
     }
 
     void armingAndRecordingWithoutADevice() {

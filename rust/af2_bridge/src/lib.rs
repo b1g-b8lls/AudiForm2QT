@@ -26,6 +26,7 @@ mod multi;
 mod multi2;
 mod racks;
 mod record;
+mod midi;
 mod spec;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
@@ -33,6 +34,7 @@ use extras::{
     generator_noise_names, generator_wave_names, marker_kind_names, noise_psd_db, wave_at,
 };
 use record::rec_sources;
+use midi::{drum_kits, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
@@ -328,6 +330,7 @@ mod ffi {
     }
 
     /// One clip of the session, for drawing.
+    #[derive(Default)]
     struct ClipInfo {
         id: u64,
         /// Track index.
@@ -349,6 +352,25 @@ mod ffi {
         channels: u32,
         /// Its file is not open (or could not be found).
         missing: bool,
+        /// A MIDI clip (its notes through `mt_midi_notes`).
+        midi: bool,
+    }
+
+    /// A note of a MIDI clip, in the clip's own beats.
+    struct NoteInfo {
+        pitch: u8,
+        start: f64,
+        length: f64,
+        velocity: u8,
+        channel: u8,
+    }
+
+    #[derive(Default)]
+    struct TempoInfo {
+        bpm: f64,
+        beats_per_bar: u32,
+        beat_unit: u32,
+        metronome: bool,
     }
 
     /// A send from a track to a bus.
@@ -729,6 +751,41 @@ mod ffi {
         fn export_progress(&self) -> f32;
         fn export_label(&self) -> String;
         fn export_cancel(&mut self);
+
+        // --- MIDI ---
+        fn synth_models() -> Vec<String>;
+        fn drum_kits() -> Vec<String>;
+        fn midi_note_name(pitch: u8) -> String;
+        fn mt_add_midi_track(&mut self) -> u64;
+        /// A new empty clip `bars` long at the bar at or before `t`
+        /// (-1 when the track isn't a MIDI track).
+        fn mt_add_midi_clip(&mut self, track: u64, t: f64, bars: u32) -> i64;
+        fn mt_is_midi_clip(&self, clip: u64) -> bool;
+        /// [start secs, end secs, own length in beats, start in session beats].
+        fn mt_midi_span(&self, clip: u64) -> Vec<f64>;
+        fn mt_midi_notes(&self, clip: u64) -> Vec<NoteInfo>;
+        fn mt_midi_secs(&self, clip: u64, beats: f64) -> f64;
+        fn mt_midi_beats(&self, clip: u64, secs: f64) -> f64;
+        fn mt_add_note(&mut self, clip: u64, pitch: u8, start: f64, length: f64, velocity: u8) -> i64;
+        fn mt_delete_notes(&mut self, clip: u64, idx: &[u32]) -> bool;
+        /// A notes drag: begin, then drag (0 move, 1 end, 2 start) from
+        /// where they were, then `mt_end_drag`.
+        fn mt_begin_notes(&mut self, clip: u64) -> bool;
+        fn mt_drag_notes(&mut self, idx: &[u32], what: u8, beats: f64, semitones: i32);
+        fn mt_set_note_velocity(&mut self, clip: u64, idx: &[u32], velocity: u8);
+        fn mt_quantize_notes(&mut self, clip: u64, idx: &[u32], grid: f64, strength: f64, swing: f64) -> bool;
+        fn mt_notes_in_box(&self, clip: u64, a: f64, b: f64, lo: i32, hi: i32) -> Vec<u32>;
+        /// [synth model, drum kit or -1].
+        fn mt_instrument(&self, track: u64) -> Vec<i32>;
+        fn mt_set_synth(&mut self, track: u64, model: u32) -> bool;
+        fn mt_set_drum_kit(&mut self, track: u64, kit: i32) -> bool;
+        fn mt_tempo(&self) -> TempoInfo;
+        fn mt_set_tempo(&mut self, bpm: f64, top: u32, unit: u32) -> bool;
+        fn mt_set_metronome(&mut self, on: bool) -> bool;
+        fn mt_beat_secs(&self, beats: f64) -> f64;
+        fn mt_secs_beat(&self, secs: f64) -> f64;
+        fn mt_import_midi(&mut self, path: &str) -> Result<u32>;
+        fn mt_export_midi(&self, path: &str) -> Result<()>;
 
         // --- Recording ---
         /// Every source this computer offers (the default input first).

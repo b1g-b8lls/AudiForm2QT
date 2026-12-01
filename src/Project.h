@@ -28,6 +28,7 @@ struct MtTrack {
     int sends = 0;
     bool selected = false;
     bool isBus() const { return kind == 1; }
+    bool isMidi() const { return kind == 2; }
 };
 
 struct MtClip {
@@ -41,6 +42,7 @@ struct MtClip {
     bool muted = false, locked = false, selected = false, missing = false;
     QColor color;
     int channels = 0;
+    bool midi = false;
     double end() const { return start + length; }
 };
 
@@ -166,6 +168,9 @@ public Q_SLOTS:
     int clipDocument(quint64 clip) const;
 
     quint64 addTrack(bool bus);
+    quint64 addMidiTrack();
+    // A new empty MIDI clip on a MIDI track at the bar before `t` (0: none).
+    quint64 addMidiClip(quint64 track, double t, int bars = 1);
     void deleteTrack(quint64 track);
     void moveTrack(quint64 track, int to);
     void duplicateTrack(quint64 track);
