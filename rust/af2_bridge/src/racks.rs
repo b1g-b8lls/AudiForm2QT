@@ -600,6 +600,39 @@ impl Editor {
     }
 }
 
+pub fn fx_data_kind(id: &str) -> u8 {
+    fx::data_kind(id)
+}
+
+pub fn fx_data_summary(id: &str, data: &str) -> String {
+    fx::data_summary(id, (!data.is_empty()).then_some(data))
+}
+
+/// The data with a file loaded (`which`: 0 capture, 1 cabinet, 2 impulse response).
+pub fn fx_data_load(prev: &str, which: u8, path: &str) -> Result<String, String> {
+    fx::data_load((!prev.is_empty()).then_some(prev), which, std::path::Path::new(path)).map(Option::unwrap_or_default)
+}
+
+pub fn fx_data_clear(prev: &str, which: u8) -> String {
+    fx::data_clear((!prev.is_empty()).then_some(prev), which).unwrap_or_default()
+}
+
+pub fn fx_response(id: &str, values: &[f32], rate: u32, freqs: &[f64]) -> Vec<f64> {
+    fx::response(id, values, rate, freqs).unwrap_or_default()
+}
+
+pub fn eq_bands() -> Vec<crate::ffi::EqBandInfo> {
+    fx::eq_bands()
+        .0
+        .into_iter()
+        .map(|b| crate::ffi::EqBandInfo { label: b.label, name: b.name, kind: b.kind, on: b.on, freq: b.freq, gain: b.gain, q: b.q, slope: b.slope })
+        .collect()
+}
+
+pub fn eq_gain_index() -> i32 {
+    fx::eq_bands().1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,36 +759,4 @@ mod tests {
         assert_eq!(e.rack_slot_data(0, t, i as u32), data);
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-pub fn fx_data_kind(id: &str) -> u8 {
-    fx::data_kind(id)
-}
-
-pub fn fx_data_summary(id: &str, data: &str) -> String {
-    fx::data_summary(id, (!data.is_empty()).then_some(data))
-}
-
-/// The data with a file loaded (`which`: 0 capture, 1 cabinet, 2 impulse response).
-pub fn fx_data_load(prev: &str, which: u8, path: &str) -> Result<String, String> {
-    fx::data_load((!prev.is_empty()).then_some(prev), which, std::path::Path::new(path)).map(Option::unwrap_or_default)
-}
-
-pub fn fx_data_clear(prev: &str, which: u8) -> String {
-    fx::data_clear((!prev.is_empty()).then_some(prev), which).unwrap_or_default()
-}
-
-pub fn fx_response(id: &str, values: &[f32], rate: u32, freqs: &[f64]) -> Vec<f64> {
-    fx::response(id, values, rate, freqs).unwrap_or_default()
-}
-
-pub fn eq_bands() -> Vec<crate::ffi::EqBandInfo> {
-    fx::eq_bands()
-        .0
-        .into_iter()
-        .map(|b| crate::ffi::EqBandInfo { label: b.label, name: b.name, kind: b.kind, on: b.on, freq: b.freq, gain: b.gain, q: b.q, slope: b.slope })
-        .collect()
-}
-
-pub fn eq_gain_index() -> i32 {
-    fx::eq_bands().1
 }
