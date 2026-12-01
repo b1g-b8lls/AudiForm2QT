@@ -63,7 +63,9 @@ jobs:
       - name: Build
         run: cmake --build build --parallel
       - name: GUI tests
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          mkdir -p "$AF2QT_TEST_SHOTS"
+          ctest --test-dir build --output-on-failure
         env:
           QT_QPA_PLATFORM: offscreen
           AF2QT_TEST_SHOTS: ${{ runner.temp }}/shots
