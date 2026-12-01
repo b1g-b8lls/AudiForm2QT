@@ -55,6 +55,9 @@ struct Running {
     title: String,
 }
 
+/// Separated clips, the media they played, and the stems (name, file).
+type Offer = (Vec<ClipId>, MediaId, Vec<(String, PathBuf)>);
+
 #[derive(Default)]
 pub struct Separation {
     dirs: Option<Dirs>,
@@ -62,7 +65,7 @@ pub struct Separation {
     queue: Vec<Step>,
     cancel: Arc<AtomicBool>,
     /// Stems of clips, waiting for an answer: tracks for them?
-    offer: Option<(Vec<ClipId>, MediaId, Vec<(String, PathBuf)>)>,
+    offer: Option<Offer>,
     /// Where results go when there is no file or session to put them beside.
     pub fallback_dir: Option<PathBuf>,
 }
