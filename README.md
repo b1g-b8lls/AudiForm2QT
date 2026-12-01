@@ -160,6 +160,9 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   the channels switched on) or the selected clip, the stems open in the Files
   panel, and for a clip new tracks playing them can be added under its track
 
+**Phase 5 (parity check):** done: [docs/parity-qt.md](docs/parity-qt.md) lists
+what matches upstream and what upstream has that this port doesn't yet.
+
 ## License
 
 GPL-3.0-or-later (see `COPYING`), the same as AudiForm 2, whose core crates
