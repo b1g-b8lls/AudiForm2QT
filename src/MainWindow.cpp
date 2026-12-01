@@ -157,6 +157,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildMultitrackMenu();
     buildToolsBar();
     buildDocks();
+    buildWorkspaceMenu();
     buildStatusBar();
 
     QMenu *help = menuBar()->addMenu(tr("&Help"));
@@ -279,6 +280,7 @@ MainWindow::MainWindow(QWidget *parent)
     if (!restoreGeometry(settings.value("window/geometry").toByteArray()))
         resize(1280, 760);
     restoreState(settings.value("window/state").toByteArray());
+    applyShortcuts(); // the user's own keys over the defaults
 
     // Only the editor in front's tools and keys (T is a tool in both).
     modeChanged(m_session->isMultitrack());
@@ -378,6 +380,7 @@ void MainWindow::buildEditMenu() {
     m_toolBar->addAction(m_pasteAction);
     m_toolBar->addSeparator();
     m->addSeparator();
+    menuAction(m, tr("&Keyboard Shortcuts…"), {}, this, [this] { openShortcuts(); })->setObjectName("KeyboardShortcuts");
     QAction *prefs = menuAction(m, tr("Pre&ferences…"), QKeySequence(QKeySequence::Preferences), this,
                                 [this] { openPreferences(); });
     prefs->setObjectName("Preferences");
@@ -577,6 +580,7 @@ void MainWindow::buildEffectsMenu() {
         dlg.exec();
     });
     pm->setObjectName("PluginManager");
+    buildFavorites(m);
     QAction *stemsAct = m->addAction(tr("AI &Stems (Audio Separation)…"), this, [this] {
         if (auto *d = findChild<QDockWidget *>("StemsDock")) {
             d->show();

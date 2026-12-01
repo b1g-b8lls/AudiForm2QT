@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QMenu>
+#include <QKeySequenceEdit>
 #include <QRadioButton>
 #include <QSpinBox>
 #include <type_traits>
@@ -210,6 +211,9 @@ private Q_SLOTS:
         QSettings().remove("export");
         QSettings().remove("theme"); // the desktop's own look
         QSettings().remove("prefs");
+        QSettings().remove("favorites");
+        QSettings().remove("shortcuts");
+        QSettings().remove("workspace");
         m_win = new MainWindow;
         m_win->resize(1000, 600);
         m_win->show();
@@ -1628,6 +1632,53 @@ private Q_SLOTS:
         snare->setValue(-6);
         QCOMPARE(s()->editor().mt_drum_part(midi, 1)[0], -6.0f);
         QCOMPARE(s()->undoLabel(), QStringLiteral("Drum kit settings"));
+    }
+
+    void workspacesFavoritesAndShortcuts() {
+        // Workspaces: Mastering shows the loudness panels, hides the Mixer.
+        QVERIFY(m_win->applyWorkspace("Mastering"));
+        QApplication::processEvents();
+        QVERIFY(m_win->findChild<QDockWidget *>("LoudnessDock")->isVisible());
+        QVERIFY(!m_win->findChild<QDockWidget *>("MixerDock")->isVisible());
+        // A layout of your own comes back.
+        m_win->findChild<QDockWidget *>("MarkersDock")->show();
+        m_win->saveWorkspace("Mine");
+        QVERIFY(m_win->applyWorkspace("Focused Edit"));
+        QVERIFY(!m_win->findChild<QDockWidget *>("MarkersDock")->isVisible());
+        QVERIFY(m_win->applyWorkspace("Mine"));
+        QVERIFY(m_win->findChild<QDockWidget *>("MarkersDock")->isVisible());
+        QVERIFY(!m_win->applyWorkspace("No Such"));
+        // Favorites: ☆ in an effect's window puts it on the bar.
+        {
+            EffectDialog dlg(s(), "af.echo", m_win);
+            auto *fav = dlg.findChild<QPushButton *>("EffectFavorite");
+            QVERIFY(fav && !fav->isChecked());
+            fav->click();
+        }
+        QCOMPARE(m_win->favorites(), QStringList({"af.echo"}));
+        QVERIFY(m_win->findChild<QAction *>("Favorite:af.echo"));
+        m_win->setFavorite("af.echo", false);
+        QVERIFY(m_win->favorites().isEmpty());
+        // Keyboard shortcuts: every command listed; a new key sticks.
+        const auto cmds = m_win->commandActions();
+        QVERIFY(cmds.size() > 60);
+        QTimer::singleShot(0, this, [this] {
+            QDialog *dlg = m_win->shortcutsDialog();
+            QVERIFY(dlg);
+            auto *table = dlg->findChild<QTableWidget *>("ShortcutsTable");
+            for (int r = 0; r < table->rowCount(); ++r)
+                if (table->item(r, 0)->text() == QStringLiteral("Effects › Diagnostics"))
+                    qobject_cast<QKeySequenceEdit *>(table->cellWidget(r, 1))->setKeySequence(QKeySequence("Ctrl+Alt+D"));
+            dlg->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        QMetaObject::invokeMethod(m_win, "openShortcuts");
+        QAction *diag = nullptr;
+        for (const auto &[path, a] : m_win->commandActions())
+            if (path == QStringLiteral("Effects/Diagnostics"))
+                diag = a;
+        QVERIFY(diag);
+        QCOMPARE(diag->shortcut(), QKeySequence("Ctrl+Alt+D"));
+        QCOMPARE(QSettings().value("shortcuts/Effects/Diagnostics").toString(), QStringLiteral("Ctrl+Alt+D"));
     }
 
     void autosaveOffersNothingFromThisRun() {

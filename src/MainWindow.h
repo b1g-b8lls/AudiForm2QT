@@ -10,11 +10,13 @@
 #include "Session.h"
 
 class QAction;
+class QMenu;
 class QDialog;
 class QActionGroup;
 class QLabel;
 class QProgressBar;
 class QSpinBox;
+class QToolBar;
 class QToolButton;
 class FilesPanel;
 class LevelMeter;
@@ -34,6 +36,17 @@ class MainWindow : public QMainWindow {
 public:
     void openPreferences(const QString &page = QString());
     QDialog *tempoDialog() const { return m_tempoDialog; }
+    QDialog *shortcutsDialog() const { return m_shortcutsDialog; }
+    // Workspaces: upstream's (Music, Mixing, Focused Edit, Mastering,
+    // Spoken Word) and the user's own saved layouts.
+    bool applyWorkspace(const QString &name, bool reset = false);
+    void saveWorkspace(const QString &name);
+    // Favorite effects (by id), in the Effects menu and on their toolbar.
+    QStringList favorites() const;
+    void setFavorite(const QString &effect, bool on);
+    Q_INVOKABLE void openShortcuts();
+    // Every command in the menus by its path ("File/Save").
+    QList<QPair<QString, QAction *>> commandActions() const;
     // Recovery copies a run that ended left: offered one by one.
     void offerRecovery();
     explicit MainWindow(QWidget *parent = nullptr);
@@ -148,6 +161,13 @@ private:
     QAction *m_recordAction = nullptr;
     class PianoRoll *m_pianoRoll = nullptr;
     QDialog *m_tempoDialog = nullptr; // open (tests reach it)
+    QDialog *m_shortcutsDialog = nullptr;
+    QMenu *m_favoritesMenu = nullptr;
+    QToolBar *m_favoritesBar = nullptr;
+    void buildWorkspaceMenu();
+    void buildFavorites(QMenu *effectsMenu);
+    void rebuildFavorites();
+    void applyShortcuts();
     QAction *m_spectralViewAction = nullptr;
     QList<QAction *> m_specActions; // need a spectral selection
     QList<QAction *> m_waveOnly;    // Waveform editor only

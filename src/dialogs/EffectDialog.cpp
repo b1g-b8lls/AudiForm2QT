@@ -3,6 +3,9 @@
 #include "dialogs/EffectDialog.h"
 
 #include "widgets/EqGraph.h"
+#include "MainWindow.h"
+
+#include <QApplication>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -315,6 +318,26 @@ void EffectDialog::build() {
         });
         buttons->addWidget(apply);
     }
+    // ☆: a favorite, on the Favorites bar and menu.
+    auto *fav = new QPushButton(this);
+    fav->setObjectName("EffectFavorite");
+    fav->setCheckable(true);
+    fav->setFlat(true);
+    for (QWidget *w : QApplication::topLevelWidgets())
+        if (auto *mw = qobject_cast<MainWindow *>(w))
+            fav->setChecked(mw->favorites().contains(m_effect));
+    auto showFav = [fav](bool on) {
+        fav->setText(on ? QStringLiteral("★") : QStringLiteral("☆"));
+        fav->setToolTip(on ? tr("A favorite: on the Favorites bar and menu (click to remove)") : tr("Add to Favorites"));
+    };
+    showFav(fav->isChecked());
+    connect(fav, &QPushButton::toggled, this, [this, showFav](bool on) {
+        showFav(on);
+        for (QWidget *w : QApplication::topLevelWidgets())
+            if (auto *mw = qobject_cast<MainWindow *>(w))
+                mw->setFavorite(m_effect, on);
+    });
+    buttons->insertWidget(0, fav);
     auto *close = new QPushButton(tr("Close"), this);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     buttons->addWidget(close);

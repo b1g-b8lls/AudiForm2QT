@@ -91,8 +91,8 @@ Roughly by how much they'd matter to a user.
 - ✅ **Preferences**: audio devices, autosave with recovery, backups,
   playback, time display, solo, crossfades, clip tails, start-up editor
 - ✅ Session Media page; ⬜ Channel Routing page (comes with 3D Space)
-- ⬜ Named workspaces (`workspace.rs`), favourites, key customization
-  (`keymap.rs`)
+- ✅ Workspaces (upstream's five and your own), Favorite Effects (menu and
+  bar), Keyboard Shortcuts for every menu command
 - ✅ The Multitrack's overview strip (`overview.rs`)
 - ✅ One-file sessions (`.audpack`), audio with no file written into the
   session's media folder on save, new audio copied in, Collect Session Media
