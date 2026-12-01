@@ -63,6 +63,7 @@
 #include "widgets/EqGraph.h"
 #include "multitrack/OverviewStrip.h"
 #include "dialogs/InstrumentDialog.h"
+#include "dialogs/PluginControlsDialog.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "dialogs/GenerateDialog.h"
@@ -1703,6 +1704,16 @@ private Q_SLOTS:
         QVERIFY(std::abs(pr()->lanes(owner)[0].points[0].x() - (c.start + 2.5)) < 1e-3);
         QApplication::processEvents();
         shot("clip-lane");
+    }
+
+    void pluginGenericControls() {
+        multitrackWithClip();
+        const quint64 t = pr()->tracks()[0].id;
+        const int slot = s()->editor().rack_add(0, t, "vst3:0123456789ABCDEF0123456789ABCDEF");
+        QVERIFY(slot >= 0);
+        // Not installed here: the window says so and lists nothing.
+        PluginControlsDialog dlg(s(), pr(), 0, t, slot, "Missing", m_win);
+        QCOMPARE(dlg.controlCount(), 0);
     }
 
     void autosaveOffersNothingFromThisRun() {

@@ -68,7 +68,8 @@ Roughly by how much they'd matter to a user.
   and Convolution Reverb (impulse response), in Apply and in racks
 - 🟡 Upstream's other custom windows (dynamics, delay, modulation, width
   and so on) are the generic controls window here
-- ⬜ Generic controls window for plug-ins without their own (`plugin_view.rs`)
+- ✅ Generic controls window for plug-ins without a window of their own
+  (or when it can't open)
 
 ### Multitrack and MIDI
 - ⬜ **3D Space sessions** (speaker beds, binaural / fold monitoring, bed

@@ -557,6 +557,16 @@ mod ffi {
         bundle: String,
     }
 
+    /// A plug-in control for the generic window: value 0..1; steps 0
+    /// continuous, 1 a switch, more a stepped control.
+    struct PluginParam {
+        id: u32,
+        title: String,
+        units: String,
+        steps: i32,
+        value: f64,
+    }
+
     #[derive(Default)]
     struct ScanState {
         running: bool,
@@ -1122,6 +1132,9 @@ mod ffi {
         fn rack_open_plugin_window(&mut self, kind: u8, target: u64, slot: u32, title: &str) -> bool;
         /// A MIDI track's instrument plug-in ("" for the built-in synth).
         fn mt_set_instrument_plugin(&mut self, track: u64, id: &str) -> bool;
+        /// A plug-in slot's controls for the generic window.
+        fn rack_plugin_params(&self, kind: u8, target: u64, slot: u32) -> Vec<PluginParam>;
+        fn rack_plugin_set_param(&mut self, kind: u8, target: u64, slot: u32, id: u32, value: f64) -> bool;
         fn mt_instrument_plugin(&self, track: u64) -> String;
 
         // --- Themes (`data` is the app's data folder) ---

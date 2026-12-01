@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "widgets/RackPanel.h"
 
+#include "dialogs/PluginControlsDialog.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -348,8 +350,12 @@ void RackPanel::openSlot(int index) {
         // A plug-in: its own window, from its host process.
         const QByteArray title = qs(slots[index].name).toUtf8();
         if (!m_session->editor().rack_open_plugin_window(m_kind, m_id, static_cast<uint32_t>(index),
-                                                         rust::Str(title.constData(), static_cast<size_t>(title.size()))))
-            Q_EMIT m_session->message(tr("This plug-in has no window of its own, or is not installed."));
+                                                         rust::Str(title.constData(), static_cast<size_t>(title.size())))) {
+            // No window of its own (or it can't open here): its controls.
+            auto *dlg = new PluginControlsDialog(m_session, m_project, m_kind, m_id, index, qs(slots[index].name), this);
+            dlg->setAttribute(Qt::WA_DeleteOnClose);
+            dlg->show();
+        }
         return;
     }
     auto *dlg = new EffectDialog(m_session, m_project, m_kind, m_id, index, this);

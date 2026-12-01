@@ -21,7 +21,7 @@ use af2_core::{EffectSlot, Session};
 use af2_vst3::manager;
 use af2_vst3::registry::ScanProgress;
 
-use crate::ffi::{PluginEntry, ScanState};
+use crate::ffi::{PluginEntry, PluginParam, ScanState};
 use crate::Editor;
 
 static SCAN: Mutex<Option<Arc<ScanProgress>>> = Mutex::new(None);
@@ -187,6 +187,47 @@ impl Editor {
         true
     }
 
+    /// A plug-in slot's controls for the generic window: from the running
+    /// copy, else as scanned; values as running, else as saved, else the
+    /// control's default (0..1).
+    pub(crate) fn rack_plugin_params(&self, kind: u8, target: u64, slot: u32) -> Vec<PluginParam> {
+        let Some(s) = self.rack_slot(kind, target, slot) else { return Vec::new() };
+        if !is_plugin(&s.effect) {
+            return Vec::new();
+        }
+        let d: PluginData = s.plugin_data();
+        let inst = manager().get(&d.inst).filter(|i| i.running());
+        let params = match &inst {
+            Some(i) if !i.params().is_empty() => i.params(),
+            _ => af2_appcore::fx::plugin_found(&s.effect).map(|f| f.info.params.clone()).unwrap_or_default(),
+        };
+        let saved: std::collections::HashMap<u32, f64> = d.pairs().into_iter().collect();
+        params
+            .into_iter()
+            .filter(|p| !p.hidden)
+            .map(|p| PluginParam {
+                id: p.id,
+                title: p.title.clone(),
+                units: p.units.clone(),
+                steps: p.steps,
+                value: inst.as_ref().and_then(|i| i.value(p.id)).or(saved.get(&p.id).copied()).unwrap_or(p.default),
+            })
+            .collect()
+    }
+
+    /// Sets a plug-in control (0..1): to the running copy, and into the slot
+    /// (kept with the session, one undo step).
+    pub(crate) fn rack_plugin_set_param(&mut self, kind: u8, target: u64, slot: u32, id: u32, value: f64) -> bool {
+        let Some(s) = self.rack_slot(kind, target, slot) else { return false };
+        let mut d: PluginData = s.plugin_data();
+        if let Some(i) = manager().get(&d.inst).filter(|i| i.running()) {
+            i.set_param(id, value.clamp(0.0, 1.0));
+        }
+        d.set_param(id, value.clamp(0.0, 1.0));
+        let json = d.to_json();
+        self.rack_set_slot_data(kind, target, slot, &json)
+    }
+
     /// A MIDI track's instrument plug-in (`id` "" for the built-in synth).
     pub(crate) fn mt_set_instrument_plugin(&mut self, track: u64, id: &str) -> bool {
         let slot = (!id.is_empty()).then(|| af2_appcore::fx::new_slot(id));
@@ -235,5 +276,18 @@ mod tests {
         capture_all(&mut s); // nothing running: unchanged
         assert_eq!(s, e.multi.project.as_ref().unwrap().session);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_plugin_has_no_controls() {
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        let t = e.mt_tracks()[0].id;
+        let i = e.rack_add(0, t, "vst3:0123456789ABCDEF0123456789ABCDEF");
+        assert!(i >= 0);
+        assert!(e.rack_plugin_params(0, t, i as u32).is_empty());
+        assert!(e.rack_plugin_set_param(0, t, i as u32, 3, 0.25));
+        let d = af2_core::plugin::PluginData::parse(Some(&e.rack_slot_data(0, t, i as u32)));
+        assert_eq!(d.pairs(), vec![(3, 0.25)], "kept in the slot");
     }
 }
