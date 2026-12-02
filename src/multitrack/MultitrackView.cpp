@@ -3,6 +3,10 @@
 // Adapted from AudiForm 2's app/src/multitrack.rs (the clip handles, the
 // gestures and the wheel), © The Audiform2 contributors, GPL-3.0-or-later.
 #include "multitrack/MultitrackView.h"
+#include "Theme.h"
+#include "chrome/ChromeFx.h"
+#include "chrome/Hud.h"
+#include "chrome/Skin.h"
 
 #include <QDateTime>
 #include <QContextMenuEvent>
@@ -75,6 +79,17 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     connect(&m_heightRest, &QTimer::timeout, this, [this] { m_project->endGesture(tr("Track height")); });
 
     connect(project, &Project::changed, this, &MultitrackView::reload);
+    // The theme's confetti drifts over the lane art (src/chrome/Skin).
+    connect(ChromeFx::instance(), &ChromeFx::tick, this, [this] {
+        if (Skin::confettiOn() && isVisible())
+            update();
+    });
+    auto holdConfetti = [this] { ChromeFx::instance()->hold(this, Skin::confettiOn()); };
+    connect(Theme::instance(), &Theme::changed, this, holdConfetti);
+    holdConfetti();
+    connect(this, &QObject::destroyed, ChromeFx::instance(), [self = static_cast<const void *>(this)] {
+        ChromeFx::instance()->hold(self, false);
+    });
     m_prerenderTick.setInterval(33);
     connect(&m_prerenderTick, &QTimer::timeout, this, qOverload<>(&QWidget::update));
     connect(project->session(), &Session::trackLiveChanged, this, qOverload<>(&QWidget::update));
@@ -426,8 +441,10 @@ void MultitrackView::paintEvent(QPaintEvent *) {
     QPainter p(this);
     const QPalette &pal = palette();
     p.fillRect(rect(), pal.color(QPalette::Base));
-    if (!m_project->hasSession())
+    if (!m_project->hasSession()) {
+        Skin::paintLaneArt(p, this, true); // the theme's art behind the lanes (src/chrome/Skin)
         return;
+    }
 
     // Track rows.
     for (int i = 0; i < m_tracks.size(); ++i) {
@@ -449,6 +466,9 @@ void MultitrackView::paintEvent(QPaintEvent *) {
                        tr("Bus: route tracks here from their headers or the Mixer"));
         }
     }
+
+    // The theme's art behind the clips (src/chrome/Skin).
+    Skin::paintLaneArt(p, this, false);
 
     // Clips, the selected ones last (on top).
     for (int pass = 0; pass < 2; ++pass) {
@@ -520,8 +540,10 @@ void MultitrackView::paintEvent(QPaintEvent *) {
     p.setPen(QPen(pal.color(QPalette::Text), 0, Qt::DashLine));
     p.drawLine(QPointF(cx, 0), QPointF(cx, height()));
     if (m_playhead >= 0) {
-        p.setPen(QPen(pal.color(QPalette::Accent), 2));
-        p.drawLine(QPointF(timeToX(m_playhead), 0), QPointF(timeToX(m_playhead), height()));
+        if (!Hud::laser(p, timeToX(m_playhead), 0, height())) { // the HUD's laser (src/chrome/Hud)
+            p.setPen(QPen(pal.color(QPalette::Accent), 2));
+            p.drawLine(QPointF(timeToX(m_playhead), 0), QPointF(timeToX(m_playhead), height()));
+        }
     }
     // An empty session: what to do, as upstream's.
     if (m_clips.isEmpty()) {

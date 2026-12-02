@@ -3,6 +3,7 @@
 #include "views/WaveformView.h"
 
 #include "Theme.h"
+#include "chrome/Skin.h"
 
 #include <QPainter>
 #include <algorithm>
@@ -49,6 +50,11 @@ void WaveformView::resetAmp() {
     m_amp = 1.0f;
     invalidate();
 }
+
+// The theme's art behind the lanes, and its inverted selection (Skin).
+void WaveformView::paintBackdrop(QPainter &p, bool empty) { Skin::paintLaneArt(p, this, empty); }
+
+bool WaveformView::invertsSelection() const { return Skin::invertSelection(); }
 
 void WaveformView::drawContent(QPainter &p, qreal dpr) {
     const QPalette &pal = palette();

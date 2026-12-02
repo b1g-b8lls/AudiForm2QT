@@ -5,6 +5,8 @@
 #include "Prefs.h"
 #include "Theme.h"
 #include "Session.h"
+#include "chrome/Jingles.h" // Start-up: splash screens and jingles
+#include <QDoubleSpinBox>
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -223,6 +225,35 @@ QWidget *PreferencesDialog::generalPage() {
     row->addStretch();
     static_cast<QVBoxLayout *>(g->layout())->addLayout(row);
     g->layout()->addWidget(note(g, tr("The editor in front when the app starts. Opening a session still brings up the Multitrack.")));
+    // --- Splash screens and jingles (src/chrome/Boot, Jingles), as upstream's Start-up group.
+    g->layout()->addWidget(flag(g, QStringLiteral("splashes"), true, tr("Play splash screens at start-up")));
+    g->layout()->addWidget(note(g, tr("Off: AudiForm 2 opens straight away, whatever the theme.")));
+    QCheckBox *jingle = flag(g, QStringLiteral("jingle"), true, tr("Play a jingle with the splash"));
+    g->layout()->addWidget(jingle);
+    {
+        auto *jr = new QHBoxLayout;
+        jr->addWidget(new QLabel(tr("Jingle volume"), g));
+        auto *db = new QDoubleSpinBox(g);
+        db->setObjectName("PrefJingleDb");
+        db->setRange(-40.0, 0.0);
+        db->setSingleStep(0.5);
+        db->setDecimals(1);
+        db->setSuffix(tr(" dB"));
+        db->setValue(Jingles::jingleDb());
+        jr->addWidget(db);
+        auto *tryIt = new QPushButton(tr("Play"), g);
+        tryIt->setToolTip(tr("Hear the chosen theme's jingle at this volume"));
+        connect(tryIt, &QPushButton::clicked, this, [this, db] {
+            Jingles::play(m_session->editor(), Jingles::currentName(), Theme::instance()->current(), db->value());
+        });
+        jr->addWidget(tryIt);
+        jr->addStretch();
+        connect(jingle, &QCheckBox::toggled, db, &QWidget::setEnabled);
+        connect(jingle, &QCheckBox::toggled, tryIt, &QWidget::setEnabled);
+        static_cast<QVBoxLayout *>(g->layout())->addLayout(jr);
+    }
+    g->layout()->addWidget(note(g, tr("Each theme's own short tune, on the output device, as its splash starts. Off: no jingle, ever. Skipping the splash fades it out.")));
+    // --- end splash screens and jingles
     QGroupBox *af1 = group(page, v, tr("Audiform 1"));
     const af2::Af1Found found = af2::af1_find();
     if (found.found) {
@@ -606,6 +637,8 @@ bool PreferencesDialog::apply() {
     for (auto it = m_flags.cbegin(); it != m_flags.cend(); ++it)
         s.setValue(QStringLiteral("prefs/") + it.key(), it->first->isChecked());
     s.setValue("prefs/startInMultitrack", m_startup->currentIndex() == 1);
+    if (auto *db = findChild<QDoubleSpinBox *>(QStringLiteral("PrefJingleDb"))) // the jingle's level
+        s.setValue("prefs/jingleDb", db->value());
     s.setValue("prefs/returnOnStop", m_stopGroup->checkedId() == 1);
     s.setValue("prefs/timeFormat", std::max(0, m_timeGroup->checkedId()));
     s.setValue("prefs/onefile", m_storageGroup->checkedId() == 1);

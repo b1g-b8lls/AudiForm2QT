@@ -17,7 +17,10 @@ fn rgb(c: Rgb) -> u32 {
 }
 
 fn find(data: &str, name: &str) -> Option<Theme> {
-    load_all(&user_dir(Path::new(data))).into_iter().find(|t| t.name == name)
+    let all = load_all(&user_dir(Path::new(data)));
+    let t = all.iter().find(|t| t.name == name)?.clone();
+    // A live theme blended for the sky now (live.rs).
+    Some(crate::live::as_shown(t, &all))
 }
 
 /// Every theme, in upstream's groups ("" for the first, unheaded group).
@@ -77,7 +80,14 @@ pub fn theme_apply(data: &str, name: &str) -> ThemeColors {
 
 /// Theme `name` whole, as its theme file's JSON ("" for none).
 pub fn theme_json(data: &str, name: &str) -> String {
-    find(data, name).and_then(|t| serde_json::to_string(&t).ok()).unwrap_or_default()
+    let Some(t) = find(data, name) else { return String::new() };
+    let Ok(mut v) = serde_json::to_value(&t) else { return String::new() };
+    // A live theme's blend (never saved, so not in the file's fields):
+    // how far into its night it is, for its pictures' cross-fade.
+    if let (true, Some(o)) = (t.live_blended, v.as_object_mut()) {
+        o.insert("live_mix".into(), serde_json::json!(t.live_mix));
+    }
+    serde_json::to_string(&v).unwrap_or_default()
 }
 
 /// A theme file's own icon, as upstream's app_icon `theme_file_icon` and

@@ -27,6 +27,8 @@ pub mod synth_params;
 pub mod spectral;
 pub mod classic_themes;
 pub mod theme;
+pub mod live; // live themes: day into night by the sun (src/chrome/LiveTheme)
+pub mod sun;
 
 pub use channels::ChannelSet;
 pub use doc::{Doc, Place, Snapshot};

@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "Chrome.h"
+#include "chrome/Hud.h" // the glass panels
+#include "chrome/Skin.h" // the skin's bevels and bars
+#include "chrome/Backlit.h" // retro: backlit buttons
+#include "chrome/Retro.h" // retro: the win95 chrome
+#include "Theme.h"
 
 #include <QApplication>
 #include <QDockWidget>
+#include <QTabWidget>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QHash>
@@ -329,6 +335,7 @@ public:
     explicit DockChrome(QMainWindow *w) : QObject(w), m_window(w) {
         w->setTabPosition(Qt::AllDockWidgetAreas, QTabWidget::North);
         w->installEventFilter(this);
+        connect(Theme::instance(), &Theme::changed, this, &DockChrome::schedule);
         for (QDockWidget *d : w->findChildren<QDockWidget *>())
             adopt(d);
         schedule();
@@ -336,7 +343,8 @@ public:
 
     bool eventFilter(QObject *o, QEvent *e) override {
         if (o == m_window && (e->type() == QEvent::ChildAdded || e->type() == QEvent::LayoutRequest ||
-                              e->type() == QEvent::Show))
+                              e->type() == QEvent::Show || e->type() == QEvent::StyleChange ||
+                              e->type() == QEvent::FontChange))
             schedule();
         return false;
     }
@@ -380,7 +388,18 @@ private:
         for (QDockWidget *d : m_window->findChildren<QDockWidget *>())
             adopt(d);
         QSet<QString> tabbed;
+        // The centre tabs (editor, Mixer, Piano Roll) the same way.
+        if (auto *center = m_window->findChild<QTabWidget *>(QStringLiteral("CenterTabs"))) {
+            QTabBar *cb = center->tabBar();
+            if (!Retro::on() && cb->font().capitalization() != QFont::AllUppercase)
+                cb->setFont(tabFont(cb->font()));
+        }
         for (QTabBar *bar : m_window->findChildren<QTabBar *>(Qt::FindDirectChildrenOnly)) {
+            // The tab font again whenever it was lost: a new style sheet
+            // (every theme switch) puts widgets' own fonts back to the
+            // application's. Not under the win95 chrome, whose tabs are plain.
+            if (!Retro::on() && bar->font().capitalization() != QFont::AllUppercase)
+                bar->setFont(tabFont(bar->font()));
             if (!bar->property("af2Chrome").toBool()) {
                 bar->setProperty("af2Chrome", true);
                 bar->setFont(tabFont(bar->font()));
@@ -443,6 +462,10 @@ QFont tabFont(const QFont &base) {
 QString styleSheet(bool system) {
     if (system)
         return {};
+    // Retro: the win95 chrome draws the widgets itself (src/chrome/Retro);
+    // only the desktop, its wells and the skin's own pieces come from here.
+    if (Retro::on())
+        return Retro::styleSheet() + Skin::styleSheet();
     const QPalette p = QApplication::palette();
     const QColor window = p.color(QPalette::Window), text = p.color(QPalette::WindowText);
     const QColor accent = p.color(QPalette::Highlight), back = p.color(QPalette::Dark);
@@ -510,7 +533,13 @@ QPushButton#RackApply:disabled { background: %6; color: %9; border-color: %3; }
 QFrame#RackLine { border: none; border-top: 1px solid %3; max-height: 1px; }
 )")
         .arg(n(back), n(window), n(border), n(text), n(accent), n(button), n(hover), n(mix(button, accent, 0.32)),
-             n(dim), n(base));
+             n(dim), n(base))
+           // The HUD's glass panels (src/chrome/Hud).
+           + Hud::styleSheet()
+           // The skin's bevels, bars, clock and tabs (src/chrome/Skin).
+           + Skin::styleSheet()
+           // Retro: the Analog theme's smoky plastic buttons (src/chrome/Backlit).
+           + Backlit::styleSheet();
 }
 
 void installDockChrome(QMainWindow *window) { new DockChrome(window); }

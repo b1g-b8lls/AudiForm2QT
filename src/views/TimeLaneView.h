@@ -45,6 +45,11 @@ protected:
     virtual int laneCount() const;
     // Draws over the cached content, under the cursor and playhead.
     virtual void paintOverlay(QPainter &) {}
+    // Paints behind the content, just after the ground (the theme's art
+    // behind the lanes); `empty`: no file open.
+    virtual void paintBackdrop(QPainter &, bool /*empty*/) {}
+    // The selection shows inverted (a theme's mid-90s look), not washed.
+    virtual bool invertsSelection() const { return false; }
     // More to show beside the mouse (the spectrum: the frequency), or "".
     virtual QString pointerExtra(QPointF) const { return {}; }
 

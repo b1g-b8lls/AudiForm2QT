@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/TimeLaneView.h"
+#include "chrome/Hud.h"
 
 #include "Prefs.h"
 #include <QFontMetrics>
@@ -130,6 +131,7 @@ void TimeLaneView::rebuild() {
     const QPalette &pal = palette();
     m_cache.fill(pal.color(QPalette::Base));
     QPainter p(&m_cache);
+    paintBackdrop(p, !m_session->isLoaded());
     if (!m_session->isLoaded()) {
         p.setPen(pal.color(QPalette::PlaceholderText));
         p.drawText(rect(), Qt::AlignCenter, placeholderText());
@@ -148,6 +150,19 @@ void TimeLaneView::paintEvent(QPaintEvent *) {
         return;
 
     const QPalette &pal = palette();
+
+    // A selection shown inverted: the lanes' colours turned over under it.
+    const bool inverted = invertsSelection() && m_session->hasSelection();
+    if (inverted) {
+        const double a = std::max<double>(kLabelWidth, timeToX(m_session->selectionStart()));
+        const double b = std::min<double>(width(), timeToX(m_session->selectionEnd()));
+        if (b > a) {
+            p.save();
+            p.setCompositionMode(QPainter::RasterOp_SourceXorDestination);
+            p.fillRect(QRectF(a, 0, b - a, height()), Qt::white);
+            p.restore();
+        }
+    }
 
     // Channels switched off: dimmed, their names struck through.
     const int lanes = laneCount();
@@ -185,7 +200,8 @@ void TimeLaneView::paintEvent(QPaintEvent *) {
         const double b = timeToX(m_session->selectionEnd());
         QColor fill = pal.color(QPalette::Highlight);
         fill.setAlpha(60);
-        p.fillRect(QRectF(a, 0, b - a, height()), fill);
+        if (!inverted)
+            p.fillRect(QRectF(a, 0, b - a, height()), fill);
         p.setPen(QPen(pal.color(QPalette::Highlight), 0));
         p.drawLine(QPointF(a, 0), QPointF(a, height()));
         p.drawLine(QPointF(b, 0), QPointF(b, height()));
@@ -199,8 +215,10 @@ void TimeLaneView::paintEvent(QPaintEvent *) {
 
     if (m_playhead >= 0) {
         const double px = timeToX(m_playhead);
-        p.setPen(QPen(pal.color(QPalette::Accent), 2));
-        p.drawLine(QPointF(px, 0), QPointF(px, height()));
+        if (!Hud::laser(p, px, 0, height())) { // the HUD's laser (src/chrome/Hud), else a line
+            p.setPen(QPen(pal.color(QPalette::Accent), 2));
+            p.drawLine(QPointF(px, 0), QPointF(px, height()));
+        }
     }
 
     // Beside the mouse: the time under it (as the clock shows time), and

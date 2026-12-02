@@ -21,6 +21,8 @@ public:
 
 protected:
     void drawContent(QPainter &p, qreal dpr) override;
+    void paintBackdrop(QPainter &p, bool empty) override;
+    bool invertsSelection() const override;
     QString placeholderText() const override;
     void wheelAlt(double notches) override { zoomAmp(notches); }
     bool hasChannelSwitches() const override { return true; }

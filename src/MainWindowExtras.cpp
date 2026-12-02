@@ -14,6 +14,7 @@
 
 #include "Session.h"
 #include "widgets/Chrome.h"
+#include "chrome/Retro.h" // retro: the plain wordmark
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -140,6 +141,14 @@ protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
+        if (Retro::on()) {
+            // Retro: plain black type, as a program of the time would set
+            // its name (upstream's hud::wordmark under the win95 chrome).
+            p.setFont(font());
+            p.setPen(Qt::black);
+            p.drawText(rect().adjusted(0, 0, -4, 0), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("AudiForm 2"));
+            return;
+        }
         const QPalette &pal = palette();
         const QColor accent = pal.color(QPalette::Highlight), alt = pal.color(QPalette::LinkVisited);
         p.save();

@@ -6,6 +6,10 @@
 #include <QTimer>
 
 #include "MainWindow.h"
+#include "Session.h"
+#include "chrome/Boot.h"
+#include "chrome/Jingles.h"
+#include "chrome/Pointers.h"
 #include "Brand.h"
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
@@ -44,6 +48,13 @@ int main(int argc, char *argv[]) {
 
     MainWindow window;
     window.show();
+    // --- Start-up chrome (src/chrome): the theme's own pointers app-wide, and
+    // the boot sequence or theme splash with its jingle (any key or click
+    // skips it; none in a screenshot run).
+    Pointers::install();
+    Jingles::setScreenshotRun(parser.isSet(screenshot));
+    Boot::start(&window, &window.session()->editor());
+    // --- end start-up chrome
     // Unsaved sessions from a run that didn't quit cleanly.
     if (!parser.isSet(screenshot))
         QTimer::singleShot(0, &window, [&window] {

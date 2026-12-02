@@ -2,6 +2,12 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "MainWindow.h"
 #include "chrome/ChromeFx.h"
+#include "chrome/Pointers.h" // theme pointers (View > Theme Pointers, the busy cursor)
+#include "chrome/Hud.h"
+#include "chrome/LiveTheme.h" // Mall Pastel '95's phases
+#include "chrome/Skin.h"
+#include "chrome/Backlit.h" // retro: backlit transport caps
+#include "chrome/Retro.h" // retro: the win95 chrome
 #include "Brand.h"
 
 #include <QAction>
@@ -189,6 +195,16 @@ MainWindow::MainWindow(QWidget *parent)
     buildWorkspaceMenu();
     buildStatusBar();
     buildTransportBar();
+    Hud::install(this); // the glass HUD look: backdrop, frames, scanlines (src/chrome/Hud)
+    Skin::install(this); // columns, bands, marble bars, title, status line (src/chrome/Skin)
+    // Retro: panels as win95 windows; the transport as backlit caps (src/chrome/Retro, Backlit).
+    Retro::install(this, m_center);
+    if (auto *bar = m_editorPage->findChild<QFrame *>("TransportBar"))
+        for (QToolButton *b : bar->findChildren<QToolButton *>())
+            if (QAction *a = b->defaultAction(); a && !b->menu())
+                Backlit::adopt(b, a == m_recordAction                                         ? "accent_alt"
+                                  : a == m_playAction || a == m_pauseAction || a == m_loopAction ? "accent"
+                                                                                                 : "text");
 
     QMenu *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&About AudiForm2QT"), this, &MainWindow::showAbout);
@@ -482,6 +498,20 @@ void MainWindow::buildViewMenu() {
             a->setChecked(t.name == th->current());
             group->addAction(a);
         }
+        // --- Skin: Mall Pastel '95 held at a phase of the day (src/chrome/LiveTheme).
+        if (LiveTheme::takesPhase(th->current())) {
+            QMenu *phase = themes->addMenu(tr("Phase: %1").arg(LiveTheme::phaseName(LiveTheme::phase())));
+            phase->setObjectName("ThemePhaseMenu");
+            auto *phases = new QActionGroup(phase);
+            for (const auto &[key, name] : LiveTheme::phases()) {
+                QAction *a = phase->addAction(name, this, [key] { LiveTheme::setPhase(key); });
+                a->setObjectName("ThemePhase:" + key);
+                a->setCheckable(true);
+                a->setChecked(key == LiveTheme::phase());
+                phases->addAction(a);
+            }
+        }
+        // --- end skin
         themes->addSeparator();
         themes->addAction(tr("Save Current Theme As…"), this, [this, th] {
             bool ok = false;
@@ -519,6 +549,14 @@ void MainWindow::buildViewMenu() {
         for (QWidget *w : findChildren<QWidget *>())
             w->update();
     });
+    // --- Theme pointers (src/chrome/Pointers): the theme's own mouse pointers.
+    QAction *pointers = m->addAction(tr("Theme &Pointers"));
+    pointers->setObjectName("ThemePointers");
+    pointers->setCheckable(true);
+    pointers->setChecked(Pointers::enabled());
+    pointers->setToolTip(tr("Show the theme's own mouse pointers"));
+    connect(pointers, &QAction::toggled, this, [](bool on) { Pointers::setEnabled(on); });
+    // --- end theme pointers
     m->addSeparator();
     m->addAction(m_toolBar->toggleViewAction());
 
@@ -965,7 +1003,7 @@ void MainWindow::chooseSession() {
 
 bool MainWindow::openSession(const QString &path) {
     QString error;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QApplication::setOverrideCursor(Pointers::cursor(Qt::WaitCursor)); // the theme's, if it has one
     statusBar()->showMessage(tr("Opening %1…").arg(QFileInfo(path).fileName()));
     QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     const bool ok = m_project->open(path, &error);
@@ -1467,7 +1505,7 @@ bool MainWindow::openFile(const QString &path) {
     if (sessionExts.contains(QFileInfo(path).suffix().toLower()))
         return openSession(path);
     QString error;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
+    QApplication::setOverrideCursor(Pointers::cursor(Qt::WaitCursor)); // the theme's, if it has one
     statusBar()->showMessage(tr("Opening %1…").arg(QFileInfo(path).fileName()));
     QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     const bool ok = m_session->load(path, &error);

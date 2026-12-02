@@ -18,6 +18,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QImage>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
@@ -146,27 +147,62 @@ void PhaseWheelPanel::paintEvent(QPaintEvent *) {
     const double barH = 18, bottomRoom = 34 + barH;
     const double side = std::max(40.0, std::min<double>(width(), height() - bottomRoom));
     const QRectF wheel((width() - side) / 2, 0, side, side);
-    p.fillRect(rect(), QColor(10, 10, 12));
-    const QPointF c = wheel.center();
-    const double R = side / 2 - 12;
-    p.setPen(QPen(QColor(255, 255, 255, 30), 1));
-    for (double f : {0.25, 0.5, 0.75})
-        p.drawEllipse(c, R * f, R * f);
-    p.drawLine(QPointF(c.x() - R, c.y()), QPointF(c.x() + R, c.y()));
-    p.drawLine(QPointF(c.x(), c.y() - R), QPointF(c.x(), c.y() + R));
-    p.setPen(QPen(palette().color(QPalette::Highlight), 1.5));
-    p.drawEllipse(c, R, R);
-    p.setPen(Qt::NoPen);
-    for (size_t i = 0; i + 3 < m_bins.size(); i += 4) {
-        const float phase = m_bins[i], level = m_bins[i + 1], pitch = m_bins[i + 2], coh = m_bins[i + 3];
-        const double r = (0.04 + 0.96 * pitch) * R;
-        const QPointF pt(c.x() + r * std::sin(phase), c.y() - r * std::cos(phase));
-        // Red (low) round to magenta (high), as upstream's default.
-        QColor col = QColor::fromHsvF(std::fmod(0.0 + pitch * 0.83, 1.0), 0.85, 1.0);
-        col.setAlphaF(std::min(0.85, (0.15 + 1.1 * level) * (0.5 + 0.5 * coh)));
-        p.setBrush(col);
-        const double d = 1.2 + 2.4 * level;
-        p.drawEllipse(pt, d, d);
+    // Retro: a `pixel` theme draws the wheel coarse, like a low-res screen,
+    // three screen pixels to a drawn one (upstream's phasewheel.rs).
+    const bool pixel = Theme::instance()->lookFlag("pixel");
+    constexpr double kPixel = 3.0;
+    // The wheel in its own square's coordinates (0..side).
+    auto drawWheel = [&](QPainter &q) {
+        q.fillRect(QRectF(0, 0, side, side), QColor(10, 10, 12));
+        const QPointF c(side / 2, side / 2);
+        const double R = side / 2 - 12;
+        q.setPen(QPen(QColor(255, 255, 255, pixel ? 41 : 30), pixel ? kPixel : 1));
+        q.setBrush(Qt::NoBrush);
+        for (double f : {0.25, 0.5, 0.75})
+            q.drawEllipse(c, R * f, R * f);
+        q.drawLine(QPointF(c.x() - R, c.y()), QPointF(c.x() + R, c.y()));
+        q.drawLine(QPointF(c.x(), c.y() - R), QPointF(c.x(), c.y() + R));
+        q.setPen(QPen(palette().color(QPalette::Highlight), pixel ? kPixel : 1.5));
+        q.drawEllipse(c, R, R);
+        q.setPen(Qt::NoPen);
+        for (size_t i = 0; i + 3 < m_bins.size(); i += 4) {
+            const float phase = m_bins[i], level = m_bins[i + 1], pitch = m_bins[i + 2], coh = m_bins[i + 3];
+            const double r = (0.04 + 0.96 * pitch) * R;
+            const QPointF pt(c.x() + r * std::sin(phase), c.y() - r * std::cos(phase));
+            // Red (low) round to magenta (high), as upstream's default.
+            QColor col = QColor::fromHsvF(std::fmod(0.0 + pitch * 0.83, 1.0), 0.85, 1.0);
+            col.setAlphaF(std::min(0.85, (0.15 + 1.1 * level) * (0.5 + 0.5 * coh)));
+            if (pixel) {
+                // A square on the coarse grid.
+                const double d = std::max(1.0, std::round((1.2 + 2.4 * level) / kPixel)) * kPixel;
+                const double gx = std::round(pt.x() / kPixel) * kPixel, gy = std::round(pt.y() / kPixel) * kPixel;
+                q.fillRect(QRectF(gx - d / 2, gy - d / 2, d, d), col);
+                continue;
+            }
+            q.setBrush(col);
+            const double d = 1.2 + 2.4 * level;
+            q.drawEllipse(pt, d, d);
+        }
+    };
+    if (pixel) {
+        const int n = std::max(8, int(std::lround(side / kPixel)));
+        QImage img(n, n, QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        {
+            QPainter q(&img);
+            q.setRenderHint(QPainter::Antialiasing);
+            q.scale(n / side, n / side);
+            drawWheel(q);
+        }
+        p.save();
+        p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        p.drawImage(wheel, img);
+        p.restore();
+    } else {
+        p.save();
+        p.translate(wheel.topLeft());
+        drawWheel(p);
+        p.restore();
     }
     // Correlation: -1 .. +1.
     const QRectF bar(8, side + 6, width() - 16, barH);

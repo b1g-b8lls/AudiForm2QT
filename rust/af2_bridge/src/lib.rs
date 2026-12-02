@@ -40,6 +40,10 @@ mod repair;
 mod spec;
 mod prerender;
 mod monitor;
+mod jingles; // theme start-up jingles (src/chrome/Jingles)
+use jingles::{jingle_frames, theme_file_bytes};
+mod live; // live themes: day into night by the sun (src/Theme.cpp, src/chrome/Skin)
+use live::{theme_live_key, theme_set_sky, theme_sun_elevation};
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
 use extras::{
@@ -1329,6 +1333,32 @@ mod ffi {
         fn theme_json(data: &str, name: &str) -> String;
         fn theme_save_as(data: &str, name: &str, as_name: &str) -> Result<String>;
         fn theme_import(data: &str, path: &str) -> Result<String>;
+
+        // --- Live themes (live.rs): day into night by the sun ---
+        /// The sun's height (degrees) for the Live themes at `unix_secs`, the
+        /// clock `offset_min` from UTC, in zone `zone` (IANA) or
+        /// `windows_key` (Windows); AF2_LIVE_ELEVATION overrides it.
+        fn theme_sun_elevation(unix_secs: f64, offset_min: f64, zone: &str, windows_key: &str) -> f64;
+        /// The sky the themes are applied for: the sun's height, and the
+        /// phase Mall Pastel '95 is held at ("day", "dusk", "night"...).
+        fn theme_set_sky(elevation: f64, phase: &str);
+        /// The sun's height theme `name`'s blend would be for (NaN when
+        /// it shows as it is): apply again when it changes.
+        fn theme_live_key(data: &str, name: &str, elevation: f64, phase: &str) -> f64;
+
+        // --- Theme start-up jingles and a theme file's own files (src/chrome) ---
+        /// Frames `bytes` decode to as `ext` ("flac", "wav"...): 0 when they
+        /// will not.
+        fn jingle_frames(bytes: &[u8], ext: &str) -> u64;
+        /// Plays a jingle once through the output at `gain_db` (a one-shot
+        /// chime over whatever plays); true when it decoded and went to the
+        /// engine.
+        fn play_jingle(self: &mut Editor, bytes: &[u8], ext: &str, gain_db: f32) -> bool;
+        /// Fades the jingle playing out over `secs`.
+        fn fade_jingle(self: &mut Editor, secs: f32);
+        /// A file theme `theme`'s file brings by name (its "assets", else
+        /// beside it in `<data>/themes`); empty for none.
+        fn theme_file_bytes(data: &str, theme: &str, name: &str) -> Vec<u8>;
 
         // --- MIDI ---
         fn synth_models() -> Vec<String>;

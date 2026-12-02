@@ -26,14 +26,18 @@ QColor light(const QColor &c, double k) {
 
 } // namespace
 
-void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QColor &accentAlt, double pulse) {
+void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QColor &accentAlt, double pulse,
+               double reveal) {
+    reveal = std::clamp(reveal, 0.0, 1.0);
+    if (reveal <= 0.0)
+        return; // not begun building up
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
     const double s = rect.width() / 512.0;
     auto at = [&](double x, double y) { return QPointF(rect.left() + x * s, rect.top() + y * s); };
     const QColor white(242, 248, 255);
-    auto fade = [](QColor c, double k) {
-        c.setAlphaF(std::clamp(k, 0.0, 1.0));
+    auto fade = [reveal](QColor c, double k) {
+        c.setAlphaF(std::clamp(k * reveal, 0.0, 1.0));
         return c;
     };
     auto pen = [](const QColor &c, double w) {
@@ -61,7 +65,7 @@ void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QCol
         }
     }
     // The corner brackets.
-    p.setPen(pen(accent, w * 1.5));
+    p.setPen(pen(fade(accent, 1.0), w * 1.5));
     p.drawPolyline(QPolygonF{at(48, 84), at(48, 48), at(84, 48)});
     p.drawPolyline(QPolygonF{at(464, 428), at(464, 464), at(428, 464)});
 
@@ -78,9 +82,9 @@ void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QCol
     };
     const double tw = std::max(11.0 * s, 1.5);
     lightOn(p);
-    p.setPen(pen(light(accentAlt, 0.9), tw));
+    p.setPen(pen(light(accentAlt, 0.9 * reveal), tw));
     p.drawPolyline(two(6, 4));
-    p.setPen(pen(light(accent, 0.95), tw));
+    p.setPen(pen(light(accent, 0.95 * reveal), tw));
     p.drawPolyline(two(-3, -2));
 
     // The A: one solid leg, one in knocked-aside slices.
@@ -109,19 +113,23 @@ void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QCol
     };
     p.setPen(Qt::NoPen);
     for (const auto &[c, dx] : {std::pair{accentAlt, 4.0}, std::pair{accent, -4.0}}) {
-        p.setBrush(light(c, 0.7));
+        p.setBrush(light(c, 0.7 * reveal));
         p.drawPolygon(left(dx));
         for (const QPolygonF &sl : slices(dx))
             p.drawPolygon(sl);
     }
     p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    p.setBrush(white);
+    p.setBrush(fade(white, 1.0));
     p.drawPolygon(left(0));
     for (const QPolygonF &sl : slices(0))
         p.drawPolygon(sl);
 
     // The laser crossbar fires out through the frame.
-    const double reach = 476.0;
+    const double reach = 24.0 + (476.0 - 24.0) * std::clamp((reveal - 0.3) / 0.7, 0.0, 1.0);
+    if (reach <= 30.0) {
+        p.restore();
+        return;
+    }
     lightOn(p);
     p.setPen(pen(light(accentAlt, 0.25 * (1.0 + pulse * 0.6)), 14.0 * s));
     p.drawLine(at(24, barY), at(reach, barY));

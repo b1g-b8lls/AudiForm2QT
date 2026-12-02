@@ -110,6 +110,21 @@ qt_add_library(af2qt_ui STATIC
     src/widgets/StemsPanel.cpp src/widgets/StemsPanel.h
     src/Brand.cpp src/Brand.h
     src/chrome/ChromeFx.cpp src/chrome/ChromeFx.h
+    # Retro: the win95 chrome, backlit caps, the theme font (retro.rs, backlit.rs, skin.rs fonts).
+    src/chrome/Retro.cpp src/chrome/Retro.h src/chrome/Backlit.cpp src/chrome/Backlit.h
+    src/chrome/Fonts.cpp src/chrome/Fonts.h
+    # The glass HUD look (hud.rs, caustics.rs, pictures.rs, wind.rs).
+    src/chrome/Hud.cpp src/chrome/Hud.h src/chrome/HudPaint.cpp src/chrome/HudPaint.h
+    src/chrome/HudCaustics.cpp src/chrome/HudCaustics.h src/chrome/HudPictures.cpp src/chrome/HudPictures.h
+    # Skin: columns, bands, bars, bevels, title and status line; neon life; live themes
+    src/chrome/Skin.cpp src/chrome/Skin.h
+    src/chrome/MallLife.cpp src/chrome/MallLife.h
+    src/chrome/LiveTheme.cpp src/chrome/LiveTheme.h
+    # Start-up and pointers: the boot sequence, theme splashes, jingles, theme pointers
+    src/chrome/Boot.cpp src/chrome/Boot.h
+    src/chrome/Splash.cpp src/chrome/Splash.h
+    src/chrome/Jingles.cpp src/chrome/Jingles.h
+    src/chrome/Pointers.cpp src/chrome/Pointers.h
 )
 target_include_directories(af2qt_ui PUBLIC src)
 target_link_libraries(af2qt_ui PUBLIC Qt6::Widgets af2_bridge_cxx)

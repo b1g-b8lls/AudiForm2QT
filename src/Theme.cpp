@@ -5,6 +5,9 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include "widgets/Chrome.h"
+#include "chrome/LiveTheme.h"
+#include "chrome/Fonts.h"
+#include "chrome/Retro.h"
 
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
@@ -39,6 +42,7 @@ Theme::Theme() : QObject(qApp) {
     m_systemStyle = QApplication::style() ? QApplication::style()->name() : QString();
     m_styleName = m_systemStyle;
     m_name = QStringLiteral("System");
+    LiveTheme::install(this); // Skin: live themes follow the clock
 }
 
 QString Theme::dataDir() { return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation); }
@@ -50,7 +54,10 @@ QList<Theme::Entry> Theme::list() const {
     return out;
 }
 
-bool Theme::apply(const QString &name) {
+bool Theme::apply(const QString &requested) {
+    // Skin: a live theme (or Mall Pastel '95 held at a phase) is applied
+    // blended for the sky now (src/chrome/LiveTheme).
+    const QString name = LiveTheme::prepare(requested);
     const af2::ThemeColors t = af2::theme_apply(Utf8(dataDir()), Utf8(name));
     if (!t.found)
         return false;
@@ -82,7 +89,8 @@ bool Theme::apply(const QString &name) {
         c.quiet = QColor(3, 5, 12);
     } else {
         // (The style sheet wraps the style, so the name is ours to keep.)
-        if (m_styleName.compare("fusion", Qt::CaseInsensitive) != 0) {
+        // (Retro: from the win95 style, the switch is made below.)
+        if (m_styleName.compare("fusion", Qt::CaseInsensitive) != 0 && m_styleName != QLatin1String("win95")) {
             QApplication::setStyle(QStyleFactory::create("Fusion"));
             m_styleName = QStringLiteral("fusion");
         }
@@ -132,6 +140,18 @@ bool Theme::apply(const QString &name) {
         const rust::String j = af2::theme_json(Utf8(dataDir()), Utf8(name));
         m_look = QJsonDocument::fromJson(QByteArray(j.data(), static_cast<qsizetype>(j.size()))).object();
     }
+    // Retro: the win95 chrome's own style over Fusion and its field
+    // palettes, and the theme's font (src/chrome/Retro, src/chrome/Fonts).
+    if (!t.system) {
+        const bool retro = Retro::on();
+        const QString want = retro ? QStringLiteral("win95") : QStringLiteral("fusion");
+        if (m_styleName != want) {
+            QApplication::setStyle(retro ? Retro::createStyle() : QStyleFactory::create("Fusion"));
+            m_styleName = want;
+        }
+    }
+    Retro::applyPalettes();
+    Fonts::apply(lookString("font"));
     qApp->setStyleSheet(Chrome::styleSheet(c.system));
     // The window's icon in the theme's colours, as upstream's app_icon.
     {

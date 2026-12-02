@@ -167,10 +167,91 @@ Roughly by how much they'd matter to a user.
 - ✅ Audiform 1 import: the settings this app has a place for and the
   plug-in scan (Preferences > General, and offered once at a first start)
 
+- ✅ **The glass HUD look** (`hud.rs`, `caustics.rs`, `pictures.rs`,
+  `wind.rs`; `src/chrome/Hud*`): the drawn themes' living backdrop behind
+  the panels (gradient, the theme's picture covered or tiled under its
+  veil, wind in it, caustic light over it, drifting aurora, perspective /
+  hex / dot / line grids that scroll with Motion, rush when it is loud and
+  wake near the pointer, the vignette), the panels as chamfered glass,
+  each framed with HUD brackets and an `AF2-0n` serial (the Mall themes'
+  directory sign), a light running round the focused one, the light under
+  the active tabs, CRT scan lines with their rolling band over it all, and
+  the laser playhead. Caustics are upstream's CPU copy (no wgpu shader);
+  wind moves small tiles of the picture's bright tips instead of a fine mesh
+
+- ✅ **The skin** (`skin.rs`, `mall_life.rs`, `sun.rs`; `src/chrome/Skin`,
+  `MallLife`, `LiveTheme`, `af2_appcore` `live.rs` / `sun.rs`): the
+  Mall Pastel '95 themes' marble columns down the window's edges (real
+  marble when `realistic`, `column_width`, `bars_full_width`), the
+  checkerboard or glazed tile strip over the menu bar, the Greek key band
+  under it, the menu, tool and status bars and the tab strips on marble,
+  bevelled buttons and panels, the sunken clock face, a transport button's
+  `button_on` face, the active tab's colour, the theme's title in the menu
+  bar (the neon sign that hums and stutters letter by letter with
+  `neon_life`, a title picture, or title text with its `neon` halo), its
+  line in the status bar, the sun and palm (or moon) faint behind the
+  Waveform and Multitrack lanes with pastel confetti drifting over it
+  (`confetti`; it moves in the Multitrack, and holds still in the Waveform
+  editor, whose lanes are drawn once and kept), light off a fountain
+  playing on the glazed tiles (`fountain`), and the Waveform selection
+  shown inverted (`invert_selection`). Live themes follow the clock: blended into their
+  night by the sun's height where the time zone is (through golden hour,
+  sunset, blue hour and twilight, with day and night pictures
+  cross-fading), checked twice a minute; Mall Pastel '95 can be held at a
+  phase (View > Theme > Phase, as upstream's Settings > Appearance >
+  Phase). Not yet: the user's own coordinates for the sun (the time
+  zone's place is used), pictures a theme file carries for its columns,
+  the panels' one-point hard shadow (a 2 px bevel only), the halo on the
+  clock digits and the active tab
+
+- ✅ **Start-up and pointers** (`hud.rs` boot, `splash.rs`, `jingles.rs`,
+  `pointers.rs`, `hwcursor.rs`; `src/chrome/Boot`, `Splash`, `Jingles`,
+  `Pointers`): the boot sequence over the whole window for its first
+  moments (rings, the grid drawing in, the mark building up, AUDIFORM 2
+  decoding, the light bar and tagline), or the theme's own splash in its
+  place: the Mall's vaporwave sunset by day or night (columns sliding in,
+  the grid floor, the neon sign striking on, the Japanese lines typing
+  out), Undercurrent's deep water with the title rising out of it (built
+  each frame from its letter mask on the swirling water, its shadow moving
+  on its own), and a theme file's `pop:` / `scribble:` lettering. Any key
+  or click skips it with a short fade; shown when the theme's `intro` is
+  on. The theme's jingle plays with it through the engine's output as a
+  one-shot chime (built-in FLACs, or a theme file's own sound), faded when
+  the splash is skipped; Preferences > General > Start-up turns splash
+  screens and jingles off and sets the jingle's level (with Play to hear
+  it). The theme's own mouse pointers (glass, phosphor, mall) replace every
+  standard cursor app-wide as real cursors at the screen's scale, with
+  upstream's hotspots (View > Theme Pointers turns them off). Not yet:
+  caustic light and wind in the splashes (drawn by the HUD backdrop only),
+  hand-drawn boil and an untextured title bent in bands rather than on a
+  fine mesh; trim-left/right pointers (no cursor asks for them, as upstream)
+
+- ✅ **The retro chrome** (`retro.rs`, `backlit.rs`, `skin.rs` fonts,
+  `phasewheel.rs` pixel; `src/chrome/Retro`, `Backlit`, `Fonts`): Grey
+  Desktop '95's `win95` chrome as a style of its own over Fusion: flat
+  grey windows with two-pixel bevels on the teal desktop, each panel a
+  window (a caption with the shown tab's title, navy into blue on the
+  panel last clicked or focused, greys on the rest, with its three
+  caption buttons for show; the tabs as raised tabs under it, the chosen
+  one joined to its page; a raised border round the lot), bevelled push
+  buttons (Waveform | Multitrack side by side, the current one held
+  down), flat tool buttons that rise under the pointer and turn navy
+  when chosen, sunken white fields, spin boxes and drop-downs, grey
+  lists, etched group boxes and separators, solid scroll bars with a
+  raised thumb, raised menus with navy highlights, a raised tool bar, the
+  status line in a sunken field, yellow tooltips, tab titles as written
+  (not spaced capitals) and the wordmark as plain black "AudiForm 2". The
+  theme `font` `ms-sans-serif`: Microsoft Sans Serif (then Tahoma) read
+  from the system, else a plain sans standing in, at the 1995 size.
+  Analog's `backlit` transport as illuminated plastic caps (lit from
+  behind in their colour when on or held, light thrown round them) and
+  its other buttons in the same smoky plastic; a `pixel` theme's Phase
+  Wheel drawn coarse, three screen pixels to a drawn one. Switching to
+  another theme puts the style, font and style sheet back. Not yet: text
+  in a list row's own widgets turning white on the navy row (the Files
+  list), Win95's etched grey disabled text
+
 ### Deliberately not carried over
-- Upstream's animated theme chrome (glass, backdrops, pictures, scan lines,
-  boot splash, jingles, custom pointers): this is egui drawing; the Qt port
-  applies themes as a native palette instead
 - The in-app updater and egui-specific renderer options
 
 ## Not built upstream either

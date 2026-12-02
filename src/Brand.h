@@ -26,7 +26,10 @@ struct Look {
 
 // Paints the mark into the square `r` in `accent` and `accentAlt`.
 // `pulse` (0..1, upstream's Fx::pulse) jolts the slices on a beat.
-void paintMark(QPainter &p, const QRectF &r, const QColor &accent, const QColor &accentAlt, double pulse = 0.0);
+// `reveal` (0..1) builds it up, as the boot sequence shows it: everything
+// fades in with it and the laser fires out once it is past 0.3.
+void paintMark(QPainter &p, const QRectF &r, const QColor &accent, const QColor &accentAlt, double pulse = 0.0,
+               double reveal = 1.0);
 // The mark, `px` square, at device pixel ratio `dpr`.
 QPixmap mark(int px, const QColor &accent, const QColor &accentAlt, qreal dpr = 1.0);
 

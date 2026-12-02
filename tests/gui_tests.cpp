@@ -62,6 +62,10 @@
 #include "multitrack/MultitrackView.h"
 #include "multitrack/PianoRoll.h"
 #include "Theme.h"
+#include "chrome/MallLife.h" // skin tests
+#include "chrome/Skin.h"
+#include <QMenuBar>
+#include <QToolBar>
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
 #include "dialogs/PreferencesDialog.h"
@@ -82,6 +86,16 @@
 #include "views/SpectralView.h"
 #include "views/TimeRuler.h"
 #include "views/TimeView.h"
+#include "chrome/Hud.h"
+#include "chrome/Backlit.h" // retro chrome tests
+#include "chrome/Fonts.h"
+#include "chrome/Retro.h"
+#include "chrome/Boot.h"     // start-up chrome: boot, splashes,
+#include "chrome/Jingles.h"  // jingles and theme pointers
+#include "chrome/Pointers.h"
+#include "chrome/Splash.h"
+#include <QPointer>
+#include "chrome/HudCaustics.h"
 #include "views/WaveformEditor.h"
 #include "views/WaveformView.h"
 #include "widgets/FilesPanel.h"
@@ -398,6 +412,29 @@ private Q_SLOTS:
         QString error;
         QVERIFY(!s()->saveAs(m_dir.filePath("nope.ogg"), 24, &error));
         QVERIFY(error.contains("wav"));
+    }
+
+    void tabCapsSurviveThemeSwitch() {
+        // Panel tabs stay in upstream's spaced capitals after a theme switch
+        // (a new style sheet drops widgets' own fonts), and are plain under
+        // the win95 chrome.
+        auto bar = [&]() -> QTabBar * {
+            for (QTabBar *b : m_win->findChildren<QTabBar *>(Qt::FindDirectChildrenOnly))
+                if (b->count() > 1)
+                    return b;
+            return nullptr;
+        };
+        QVERIFY(bar());
+        QCOMPARE(bar()->font().capitalization(), QFont::AllUppercase);
+        const QString before = Theme::instance()->current();
+        QVERIFY(Theme::instance()->apply("Zero Point"));
+        QTRY_COMPARE(bar()->font().capitalization(), QFont::AllUppercase);
+        QTabBar *center = m_win->findChild<QTabWidget *>("CenterTabs")->tabBar();
+        QTRY_COMPARE(center->font().capitalization(), QFont::AllUppercase);
+        QVERIFY(Theme::instance()->apply("Grey Desktop '95"));
+        QTRY_VERIFY(bar()->font().capitalization() != QFont::AllUppercase);
+        QVERIFY(Theme::instance()->apply(before));
+        QTRY_COMPARE(bar()->font().capitalization(), QFont::AllUppercase);
     }
 
     void upstreamArtwork() {
@@ -2399,6 +2436,681 @@ private Q_SLOTS:
         QVERIFY(!error.isEmpty());
         QVERIFY(std::abs(s()->duration() - 3.0) < kEps);
     }
+
+    // --- Retro chrome (win95, backlit, pixel, the theme font) ---
+    void retroChromeGreyDesktop() {
+        m_win->resize(1600, 900);
+        for (const char *n : {"PhaseDock", "LevelsDock", "RangeDock", "StatisticsDock"})
+            if (auto *d = m_win->findChild<QDockWidget *>(n))
+                d->show();
+        QApplication::processEvents();
+        const QFont before = QApplication::font();
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Grey Desktop '95")));
+        QApplication::processEvents();
+        QTest::qWait(50);
+        shot("retro-grey-desktop-95");
+        QVERIFY(Retro::on());
+        QCOMPARE(Theme::instance()->styleName(), QStringLiteral("win95"));
+        // The 1995 face, small (Microsoft Sans Serif where installed, else
+        // a stand-in).
+        QCOMPARE(QApplication::font().pointSizeF(), 8.25);
+        if (!Fonts::systemFamily().isEmpty())
+            QCOMPARE(QApplication::font().family(), Fonts::systemFamily());
+        // White fields; grey lists, their viewports too.
+        auto *filter = m_win->findChild<FilesPanel *>()->findChild<QLineEdit *>();
+        QVERIFY(filter && filter->isEnabled());
+        QCOMPARE(filter->palette().color(QPalette::Base), QColor(Qt::white));
+        auto *list = m_win->findChild<QListWidget *>();
+        QVERIFY(list);
+        QCOMPARE(list->viewport()->palette().color(QPalette::Base), Retro::kFace);
+        // Panels are windows: a caption over raised tabs, a border round them.
+        auto *center = m_win->findChild<QTabWidget *>("CenterTabs");
+        QCOMPARE(center->tabBar()->tabRect(0).height(), Retro::kTabBar);
+        QCOMPARE(center->tabBar()->geometry().top(), 0);
+        auto *files = m_win->findChild<QDockWidget *>("FilesDock");
+        QCOMPARE(files->contentsMargins(), QMargins(2, 0, 2, 2));
+        auto *levels = m_win->findChild<QDockWidget *>("LevelsDock");
+        QCOMPARE(levels->titleBarWidget()->height(), Retro::kTabBar);
+        // Tab titles as written, not in spaced capitals.
+        for (auto *l : levels->titleBarWidget()->findChildren<QLabel *>())
+            QCOMPARE(l->font().capitalization(), QFont::MixedCase);
+        // The caption is navy where the focus is: click into the Levels panel.
+        const QImage beforeClick = levels->titleBarWidget()->grab().toImage();
+        QVERIFY(beforeClick.pixelColor(2, 12).red() > 100); // grey
+        QTest::mouseClick(levels->widget(), Qt::LeftButton, {}, QPoint(20, 20));
+        QApplication::processEvents();
+        const QImage afterClick = levels->titleBarWidget()->grab().toImage();
+        QVERIFY(afterClick.pixelColor(2, 12).red() < 20 && afterClick.pixelColor(2, 12).blue() > 100); // navy
+        // The Phase Wheel drawn coarse, like a low-res screen.
+        QVERIFY(Theme::instance()->lookFlag("pixel"));
+        auto *wheel = m_win->findChild<PhaseWheelPanel *>();
+        QVERIFY(!wheel->grab().isNull());
+        // A menu: a raised grey window, the item under the pointer navy.
+        QMenu menu;
+        menu.addAction(QStringLiteral("Open..."));
+        menu.addSeparator();
+        menu.addAction(QStringLiteral("Save"))->setCheckable(true);
+        menu.setActiveAction(menu.actions().first());
+        menu.popup(QPoint(40, 40));
+        QApplication::processEvents();
+        const QImage m = menu.grab().toImage();
+        QCOMPARE(m.pixelColor(0, m.height() / 2), Retro::kLight); // the raised edge
+        QCOMPARE(m.pixelColor(m.width() / 2, menu.actionGeometry(menu.actions().first()).center().y()), Retro::kNavy);
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+            m.save(dir + QStringLiteral("/retro-menu.png"));
+        menu.close();
+
+        // Another theme: Fusion, the theme's own font and style sheet again.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
+        QApplication::processEvents();
+        QTest::qWait(50);
+        shot("retro-switched-back");
+        QVERIFY(!Retro::on());
+        QCOMPARE(Theme::instance()->styleName(), QStringLiteral("fusion"));
+        QCOMPARE(QApplication::font(), before);
+        QVERIFY(filter->palette().color(QPalette::Base) != QColor(Qt::white));
+        QVERIFY(list->viewport()->palette().color(QPalette::Base) != Retro::kFace);
+        QVERIFY(center->tabBar()->tabRect(0).height() < Retro::kTabBar);
+        QCOMPARE(files->contentsMargins(), QMargins());
+        QVERIFY(levels->titleBarWidget()->height() < Retro::kTabBar);
+        bool capitals = false;
+        for (auto *l : levels->titleBarWidget()->findChildren<QLabel *>())
+            capitals |= l->font().capitalization() == QFont::AllUppercase;
+        QVERIFY(capitals);
+    }
+
+    void retroChromeBacklitAnalog() {
+        // Analog's transport: backlit plastic caps, the play one lit.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Analog")));
+        QVERIFY(Backlit::on());
+        QApplication::processEvents();
+        QToolButton *play = nullptr;
+        for (auto *b : m_win->findChild<QFrame *>("TransportBar")->findChildren<QToolButton *>())
+            if (b->property("af2BacklitKey").toByteArray() == "accent" && b->defaultAction() &&
+                b->defaultAction()->isCheckable())
+                play = b->defaultAction()->text() == QStringLiteral("&Play") ? b : play;
+        QVERIFY(play);
+        const QImage off = play->grab().toImage();
+        play->defaultAction()->setChecked(true);
+        QApplication::processEvents();
+        const QImage lit = play->grab().toImage();
+        const QPoint mid(off.width() / 2, off.height() - 6);
+        QVERIFY(lit.pixelColor(mid).lightness() > off.pixelColor(mid).lightness() + 60);
+        shot("retro-analog-backlit");
+        play->defaultAction()->setChecked(false);
+        // Other themes draw them as before.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
+        QVERIFY(!Backlit::on());
+    }
+
+    // --- HUD glass look (src/chrome/Hud*): backdrop, glass, frames ---
+    void hudChromeGlass() {
+        m_win->resize(1600, 900);
+        for (const char *n : {"PhaseDock", "LevelsDock", "RangeDock", "StatisticsDock"})
+            if (auto *d = m_win->findChild<QDockWidget *>(n))
+                d->show();
+        QApplication::processEvents();
+        for (const char *name : {"Zero Point", "Solar Flare", "Synth Sunset", "Neon Abyss", "Prism",
+                                 "Moonlight Aero", "Undercurrent", "Analog"}) {
+            QVERIFY(Theme::instance()->apply(QString::fromUtf8(name)));
+            QApplication::processEvents();
+            QTest::qWait(QByteArray(name) == "Undercurrent" ? 900 : 80); // its caustics come in over ticks
+            shot(qPrintable(QStringLiteral("hud-%1").arg(QString::fromUtf8(name).toLower().replace(' ', '-'))));
+            // The backdrop under the panels and the frames over them.
+            auto *back = m_win->findChild<QWidget *>("HudBackdrop");
+            auto *over = m_win->findChild<QWidget *>("HudOverlay");
+            QVERIFY(back && over);
+            QVERIFY(back->isVisible() && over->isVisible());
+            QCOMPARE(back->geometry(), m_win->rect());
+            QVERIFY(qApp->styleSheet().contains("Hud:"));
+            QVERIFY(Hud::on());
+        }
+        // Undercurrent's caustic light comes in over a few ticks.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Undercurrent")));
+        QVERIFY(Hud::look().caustics > 0);
+        HudCaustics c;
+        bool in = false;
+        for (int i = 0; i < 100 && !in; ++i)
+            in = c.advance(QSizeF(300, 200), 1.0, 0.55, Hud::look().accent, Hud::look().accentAlt, false, 4000);
+        QVERIFY(in);
+        QCOMPARE(c.image().size(), QSize(100, 67));
+        bool lit = false;
+        for (int y = 0; y < c.image().height() && !lit; ++y)
+            for (int x = 0; x < c.image().width() && !lit; ++x)
+                lit = qRed(c.image().pixel(x, y)) + qGreen(c.image().pixel(x, y)) + qBlue(c.image().pixel(x, y)) > 0;
+        QVERIFY(lit);
+        // Wind in a picture (a theme file's own: no built-in theme has it).
+        {
+            QVERIFY(Theme::instance()->apply(QStringLiteral("Prism")));
+            QString error;
+            const QString saved = Theme::instance()->saveCurrentAs("Hud Wind", &error);
+            QVERIFY2(!saved.isEmpty(), qPrintable(error));
+            QFile f(saved);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            f.close();
+            QFile::remove(saved);
+            o["wind"] = 1.0;
+            o["name"] = "Hud Wind";
+            const QString path = m_dir.filePath("hud-wind.af2theme");
+            QFile w(path);
+            QVERIFY(w.open(QIODevice::WriteOnly));
+            w.write(QJsonDocument(o).toJson());
+            w.close();
+            const QString name = Theme::instance()->import(path, &error);
+            QVERIFY2(!name.isEmpty(), qPrintable(error));
+            QCOMPARE(Hud::look().wind, 1.0);
+            QApplication::processEvents();
+            QTest::qWait(120);
+            shot("hud-wind");
+            QFile::remove(Theme::dataDir() + "/themes/hud-wind.af2theme");
+        }
+        // Zero Point's look as upstream's theme has it.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Zero Point")));
+        QCOMPARE(Hud::look().gridStyle, QStringLiteral("perspective"));
+        QVERIFY(Hud::look().brackets);
+        QCOMPARE(Hud::look().chamfer, 9.0);
+        {
+            // The Levels panel's bracket, just outside its top-left corner,
+            // in the theme's accent.
+            QApplication::processEvents();
+            QTest::qWait(50);
+            auto *levels = m_win->findChild<QDockWidget *>("LevelsDock");
+            QVERIFY(levels && levels->isVisible());
+            const QImage img = m_win->grab().toImage();
+            const QPoint at = levels->geometry().topLeft() + QPoint(-2, 6);
+            const QColor c = img.pixelColor(at * img.devicePixelRatio());
+            // (Zero Point's cyan, part covering when the panel isn't focused.)
+            QVERIFY2(c.red() < 40 && c.green() > 70 && c.blue() > 80, qPrintable(c.name()));
+        }
+        {
+            // The laser playhead: a hot core with a bloom round it.
+            QImage img(60, 100, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            QVERIFY(Hud::laser(p, 30.5, 0, 100));
+            p.end();
+            QVERIFY(qGray(img.pixel(30, 60)) > 150);  // the core
+            QVERIFY(qRed(img.pixel(34, 60)) > 10);    // the bloom (pink)
+            QCOMPARE(img.pixel(2, 60), qRgb(0, 0, 0)); // nothing far off
+        }
+        // Neither the System look nor Grey Desktop '95 draws the HUD.
+        for (const char *name : {"System", "Grey Desktop '95"}) {
+            QVERIFY(Theme::instance()->apply(QString::fromUtf8(name)));
+            QApplication::processEvents();
+            QVERIFY(!Hud::on());
+            QVERIFY(!m_win->findChild<QWidget *>("HudBackdrop")->isVisible());
+            QVERIFY(!m_win->findChild<QWidget *>("HudOverlay")->isVisible());
+            QVERIFY(!qApp->styleSheet().contains("Hud:"));
+            QImage img(4, 4, QImage::Format_ARGB32_Premultiplied);
+            QPainter p(&img);
+            QVERIFY(!Hud::laser(p, 2, 0, 4));
+        }
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
+        QApplication::processEvents();
+    }
+
+    // --- Start-up chrome (src/chrome/Boot, Splash, Jingles, Pointers) ---
+    // With AF2QT_BOOT_FRAMES=<dir>, the frames drawn are saved there.
+    void bootChromeFrames() {
+        // Not on the offscreen platform (tests), nor in a screenshot run.
+        QVERIFY(!Boot::wanted(Boot::currentLook()));
+        const QString dir = qEnvironmentVariable("AF2QT_BOOT_FRAMES");
+        const QImage under = m_win->grab().toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        struct Case {
+            const char *theme, *file;
+            double len;
+        };
+        for (const Case &c : {Case{"Zero Point", "standard", Boot::kStandardLen}, Case{"Mall Pastel '95 (モール・パステル '95)", "mall-day", Splash::kLen},
+                              Case{"Mall Pastel '95 Night (モール・パステル '95 ナイト)", "mall-night", Splash::kLen},
+                              Case{"Undercurrent", "undercurrent", Splash::kLen}}) {
+            QVERIFY2(Theme::instance()->apply(QString::fromUtf8(c.theme)), c.theme);
+            const QJsonObject look = Boot::currentLook();
+            QCOMPARE(Boot::length(look), c.len);
+            QImage last;
+            for (double t : {0.15, 0.6, 1.2, 2.0, c.len - 0.2}) {
+                QImage img = under.scaled(960, 600);
+                {
+                    QPainter p(&img);
+                    const double fade = t > c.len - 0.45 ? (c.len - t) / 0.45 : 1.0;
+                    Boot::paint(p, QRectF(img.rect()), look, t, fade);
+                }
+                if (!dir.isEmpty())
+                    img.save(QStringLiteral("%1/%2-%3.png").arg(dir, QLatin1String(c.file)).arg(int(t * 1000), 4, 10, QLatin1Char('0')));
+                QVERIFY2(img != under.scaled(960, 600), c.file);
+                QVERIFY2(img != last, "it moves");
+                last = img;
+            }
+        }
+        // The standard boot at 1.2 s: dark, the decoded word bright in the middle.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Zero Point")));
+        QImage boot(960, 600, QImage::Format_ARGB32_Premultiplied);
+        boot.fill(Qt::white);
+        {
+            QPainter p(&boot);
+            Boot::paintStandard(p, QRectF(boot.rect()), Boot::currentLook(), 1.2, 1.0);
+        }
+        QVERIFY(qGray(boot.pixel(20, 20)) < 20);
+        int bright = 0;
+        for (int x = 280; x < 680; ++x)
+            for (int y = 280; y < 320; ++y)
+                bright += qGray(boot.pixel(x, y)) > 150;
+        QVERIFY2(bright > 200, "AUDIFORM 2 shows");
+        // The mark builds up: nothing of it at reveal 0, all of it at 1.
+        auto markAt = [](double reveal) {
+            QImage m(128, 128, QImage::Format_ARGB32_Premultiplied);
+            m.fill(Qt::transparent);
+            QPainter p(&m);
+            Brand::paintMark(p, QRectF(0, 0, 128, 128), Qt::cyan, Qt::magenta, 0.0, reveal);
+            return m;
+        };
+        const QImage none = markAt(0.0), full = markAt(1.0);
+        int litNone = 0, litFull = 0;
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 128; ++x) {
+                litNone += qAlpha(none.pixel(x, y)) > 0;
+                litFull += qAlpha(full.pixel(x, y)) > 0;
+            }
+        QCOMPARE(litNone, 0);
+        QVERIFY(litFull > 1000);
+        QCOMPARE(markAt(1.0), Brand::mark(128, Qt::cyan, Qt::magenta).toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied));
+        // The overlay: over the whole window; a key skips it with a short fade.
+        QPointer<Boot::Overlay> ov = new Boot::Overlay(m_win, Boot::currentLook(), nullptr);
+        QCOMPARE(ov->geometry(), m_win->rect());
+        m_win->resize(1100, 640);
+        QApplication::processEvents();
+        QCOMPARE(ov->geometry(), m_win->rect());
+        ov->repaint();
+        QVERIFY(ov->elapsed() > 0.0);
+        QVERIFY(!ov->skipped());
+        QTest::keyClick(m_win, Qt::Key_A);
+        QVERIFY(ov->skipped());
+        QTRY_VERIFY_WITH_TIMEOUT(ov.isNull(), 2000);
+        // Left alone, it goes by itself after its length.
+        ov = new Boot::Overlay(m_win, Boot::currentLook(), nullptr);
+        ov->repaint();
+        QTRY_VERIFY_WITH_TIMEOUT(ov.isNull(), 5000);
+        // A theme file's own lettering: popped up letter by letter, or boiling.
+        auto png = [](QColor c, QRect r) {
+            QImage img(200, 80, QImage::Format_ARGB32);
+            img.fill(Qt::transparent);
+            QPainter(&img).fillRect(r, c);
+            QByteArray b;
+            QBuffer buf(&b);
+            buf.open(QIODevice::WriteOnly);
+            img.save(&buf, "PNG");
+            return QString::fromLatin1("data:image/png;base64," + b.toBase64());
+        };
+        const QString dirT = Theme::dataDir() + "/themes";
+        QDir().mkpath(dirT);
+        for (const char *kind : {"pop", "scribble"}) {
+            QFile f(dirT + "/pop-test.af2theme");
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QJsonDocument(QJsonObject{{"name", "Pop Test"},
+                                              {"splash", QStringLiteral("%1:ltr").arg(QLatin1String(kind))},
+                                              {"picture", "back.png"},
+                                              {"assets", QJsonObject{{"ltr-1.png", png(Qt::red, QRect(10, 10, 80, 60))},
+                                                                     {"ltr-2.png", png(Qt::green, QRect(110, 10, 80, 60))},
+                                                                     {"back.png", png(Qt::blue, QRect(0, 0, 200, 80))}}}})
+                        .toJson());
+            f.close();
+            QVERIFY(Theme::instance()->apply(QStringLiteral("Pop Test")));
+            const QJsonObject look = Boot::currentLook();
+            QCOMPARE(Boot::length(look), Splash::kLen);
+            QImage img(960, 600, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            {
+                QPainter p(&img);
+                Boot::paint(p, QRectF(img.rect()), look, 1.4, 1.0);
+            }
+            if (!dir.isEmpty())
+                img.save(QStringLiteral("%1/%2.png").arg(dir, QLatin1String(kind)));
+            // Both letters stand in the word, over the theme's own picture.
+            QVERIFY2(img.pixelColor(340, 300).red() > 200, kind);
+            QVERIFY2(img.pixelColor(620, 300).green() > 200, kind);
+            QVERIFY2(img.pixelColor(20, 20).blue() > 100, kind);
+            QVERIFY(Theme::instance()->apply(QStringLiteral("System")));
+        }
+        QFile::remove(dirT + "/pop-test.af2theme");
+        QVERIFY(Theme::instance()->apply(QStringLiteral("System")));
+        QCOMPARE(Boot::currentLook().value("jingle").toString(), QStringLiteral("system"));
+    }
+
+    void bootChromeJingles() {
+        // Every built-in jingle decodes through the bridge: 1 to 4 seconds.
+        for (const char *n : {"zero-point", "solar-flare", "neon-abyss", "synth-sunset", "studio-lite", "analog",
+                              "moonlight-aero", "prism", "grey-desktop-95", "phosphor", "mall-day", "mall-night",
+                              "undercurrent", "system"}) {
+            const quint64 f = Jingles::frames(QString::fromLatin1(n), {});
+            QVERIFY2(f >= 48000 && f <= 4 * 48000, n);
+        }
+        QCOMPARE(Jingles::frames(QStringLiteral("no-such"), {}), quint64(0));
+        QCOMPARE(Jingles::frames(QStringLiteral("../x.flac"), {}), quint64(0));
+        // A theme file's own jingle, carried in its "assets".
+        {
+            QFile src(QStringLiteral(":/af2/jingles/prism.flac"));
+            QVERIFY(src.open(QIODevice::ReadOnly));
+            const QString dirT = Theme::dataDir() + "/themes";
+            QDir().mkpath(dirT);
+            QFile f(dirT + "/jingle-test.af2theme");
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QJsonDocument(QJsonObject{{"name", "Jingle Test"},
+                                              {"jingle", "own.flac"},
+                                              {"assets", QJsonObject{{"own.flac", QString::fromLatin1("data:audio/flac;base64," +
+                                                                                                     src.readAll().toBase64())}}}})
+                        .toJson());
+            f.close();
+            QVERIFY(Theme::instance()->apply(QStringLiteral("Jingle Test")));
+            QCOMPARE(Jingles::currentName(), QStringLiteral("own.flac"));
+            QCOMPARE(Jingles::frames(Jingles::currentName(), Theme::instance()->current()),
+                     Jingles::frames(QStringLiteral("prism"), {}));
+            QFile::remove(dirT + "/jingle-test.af2theme");
+        }
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Mall Pastel '95 Night (モール・パステル '95 ナイト)")));
+        QCOMPARE(Jingles::currentName(), QStringLiteral("mall-night"));
+        QVERIFY(Theme::instance()->apply(QStringLiteral("System")));
+        QCOMPARE(Jingles::currentName(), QStringLiteral("system"));
+        // When it plays: splashes and jingles on, the theme has one, not a screenshot run.
+        QVERIFY(Jingles::shouldPlay(true, true, "zero-point", false));
+        QVERIFY(!Jingles::shouldPlay(false, true, "zero-point", false));
+        QVERIFY(!Jingles::shouldPlay(true, false, "zero-point", false));
+        QVERIFY(!Jingles::shouldPlay(true, true, "zero-point", true));
+        QVERIFY(!Jingles::shouldPlay(true, true, "", false));
+        QVERIFY(Jingles::splashesOn() && Jingles::jingleOn());
+        QCOMPARE(Jingles::jingleDb(), Jingles::kDefaultDb);
+        QSettings().setValue("prefs/jingle", false);
+        QVERIFY(!Jingles::playStartup(s()->editor())); // muted: never sent
+        QSettings().remove("prefs/jingle");
+        // The preferences: splash screens, the jingle and its level.
+        PreferencesDialog dlg(s(), m_win);
+        auto *splashes = dlg.findChild<QCheckBox *>("Pref_splashes");
+        auto *jingle = dlg.findChild<QCheckBox *>("Pref_jingle");
+        auto *db = dlg.findChild<QDoubleSpinBox *>("PrefJingleDb");
+        QVERIFY(splashes && jingle && db);
+        QVERIFY(splashes->isChecked() && jingle->isChecked());
+        QCOMPARE(db->value(), Jingles::kDefaultDb);
+        splashes->setChecked(false);
+        db->setValue(-30.0);
+        QVERIFY(dlg.apply());
+        QVERIFY(!Jingles::splashesOn());
+        QCOMPARE(Jingles::jingleDb(), -30.0);
+        // A skipped splash fades a jingle that is not playing: harmless.
+        Jingles::fade(s()->editor());
+    }
+
+    void bootChromePointers() {
+        Pointers::install();
+        auto *toggle = m_win->findChild<QAction *>("ThemePointers"); // View > Theme Pointers
+        QVERIFY(toggle);
+        toggle->setChecked(true);
+        QVERIFY(Pointers::enabled());
+        using K = Pointers::Kind;
+        QCOMPARE(*Pointers::kindFor(Qt::ArrowCursor), K::Arrow);
+        QCOMPARE(*Pointers::kindFor(Qt::IBeamCursor), K::Text);
+        QCOMPARE(*Pointers::kindFor(Qt::SplitHCursor), K::Ew);
+        QCOMPARE(*Pointers::kindFor(Qt::SizeVerCursor), K::Ns);
+        QCOMPARE(*Pointers::kindFor(Qt::SizeFDiagCursor), K::Nwse);
+        QCOMPARE(*Pointers::kindFor(Qt::SizeBDiagCursor), K::Nesw);
+        QCOMPARE(*Pointers::kindFor(Qt::OpenHandCursor), K::Grab);
+        QCOMPARE(*Pointers::kindFor(Qt::ClosedHandCursor), K::Grabbing);
+        QCOMPARE(*Pointers::kindFor(Qt::SizeAllCursor), K::Move);
+        QCOMPARE(*Pointers::kindFor(Qt::WaitCursor), K::Busy);
+        QCOMPARE(*Pointers::kindFor(Qt::PointingHandCursor), K::Arrow);
+        QVERIFY(!Pointers::kindFor(Qt::BlankCursor));
+        QCOMPARE(Pointers::hotspot("phosphor", K::Ew), QPoint(11, 5));
+        QCOMPARE(Pointers::hotspot("glass", K::Busy), QPoint(3, 2)); // no busy: the arrow
+        QVERIFY(Pointers::has("mall", K::Busy) && !Pointers::has("glass", K::Busy));
+        QVERIFY(Pointers::has("glass", K::TrimLeft) && Pointers::has("phosphor", K::TrimRight));
+
+        QWidget *w = new QWidget(m_win);
+        w->setCursor(Qt::SizeHorCursor);
+        QCOMPARE(Pointers::activeSet(), QString()); // System: the standard shapes
+        QCOMPARE(w->cursor().shape(), Qt::SizeHorCursor);
+        QCOMPARE(m_win->cursor().shape(), Qt::ArrowCursor); // the standard arrow again
+        // Moonlight Aero brings the glass pointers: themed app-wide.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Moonlight Aero")));
+        QCOMPARE(Pointers::activeSet(), QStringLiteral("glass"));
+        QCOMPARE(w->cursor().shape(), Qt::BitmapCursor);
+        const qreal dpr = qApp->devicePixelRatio();
+        QCOMPARE(w->cursor().hotSpot(), QPoint(10, 10));
+        const QImage want = QImage(":/af2/pointers/glass-ew@2x.png");
+        QCOMPARE(w->cursor().pixmap().size(), QSize(qRound(want.width() / 2.0 * dpr), qRound(want.height() / 2.0 * dpr)));
+        QCOMPARE(m_win->cursor().shape(), Qt::BitmapCursor); // the theme's arrow on the window
+        QCOMPARE(m_win->cursor().hotSpot(), QPoint(3, 2));
+        // Asked for later, too (a text field's I-beam).
+        auto *edit = new QLineEdit(m_win);
+        QCOMPARE(edit->cursor().shape(), Qt::BitmapCursor);
+        // Mall Pastel's: a busy pointer of its own.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Mall Pastel '95 (モール・パステル '95)")));
+        QCOMPARE(Pointers::activeSet(), QStringLiteral("mall"));
+        QCOMPARE(w->cursor().hotSpot(), QPoint(8, 8));
+        QCOMPARE(Pointers::cursor(Qt::WaitCursor).shape(), Qt::BitmapCursor);
+        // View > Theme Pointers off: the standard shapes again; on: themed.
+        QVERIFY(toggle->isChecked());
+        toggle->setChecked(false);
+        QCOMPARE(w->cursor().shape(), Qt::SizeHorCursor);
+        QCOMPARE(edit->cursor().shape(), Qt::IBeamCursor);
+        QCOMPARE(m_win->cursor().shape(), Qt::ArrowCursor); // the standard arrow again
+        toggle->setChecked(true);
+        QCOMPARE(w->cursor().shape(), Qt::BitmapCursor);
+        // A cursor of a widget's own is left alone; unsetting forgets it.
+        QWidget *own = new QWidget(m_win);
+        own->setCursor(QCursor(QPixmap(8, 8), 1, 1));
+        QCOMPARE(own->cursor().pixmap().size(), QSize(8, 8));
+        w->unsetCursor();
+        QVERIFY(!w->testAttribute(Qt::WA_SetCursor));
+        w->setCursor(Qt::SizeVerCursor);
+        // Phosphor's pixel pointers.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Phosphor")));
+        QCOMPARE(Pointers::activeSet(), QStringLiteral("phosphor"));
+        QCOMPARE(w->cursor().hotSpot(), QPoint(5, 11));
+        // A theme without pointers puts every standard shape back.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
+        QCOMPARE(Pointers::activeSet(), QString());
+        QCOMPARE(w->cursor().shape(), Qt::SizeVerCursor);
+        QCOMPARE(edit->cursor().shape(), Qt::IBeamCursor);
+        QCOMPARE(m_win->cursor().shape(), Qt::ArrowCursor); // the standard arrow again
+        QCOMPARE(Pointers::cursor(Qt::WaitCursor).shape(), Qt::WaitCursor);
+        QCOMPARE(own->cursor().pixmap().size(), QSize(8, 8));
+    }
+    // --- Skin (src/chrome/Skin, MallLife, LiveTheme): columns, bands, bars,
+    // bevels, the title and status line, neon life, live themes ---
+    void skinChromeConfettiAndFountain() {
+        // Upstream's mall_life confetti: pastel shapes in the track colours,
+        // moving with time; the fountain's light on the glazed tiles.
+        QImage a(400, 300, QImage::Format_ARGB32_Premultiplied), b = a;
+        a.fill(Qt::transparent);
+        b.fill(Qt::transparent);
+        const QList<QColor> cols{QColor(250, 160, 200), QColor(150, 220, 240)};
+        {
+            QPainter p(&a);
+            MallLife::confetti(p, QRectF(0, 0, 400, 300), cols, false, 1.0, 0.6);
+        }
+        {
+            QPainter p(&b);
+            MallLife::confetti(p, QRectF(0, 0, 400, 300), cols, false, 3.0, 0.6);
+        }
+        int lit = 0;
+        for (int y = 0; y < 300; y += 2)
+            for (int x = 0; x < 400; x += 2)
+                lit += qAlpha(a.pixel(x, y)) > 0;
+        QVERIFY2(lit > 100, "shapes drawn");
+        QVERIFY2(a != b, "they drift");
+        QImage none(400, 300, QImage::Format_ARGB32_Premultiplied);
+        none.fill(Qt::transparent);
+        {
+            QPainter p(&none);
+            MallLife::confetti(p, QRectF(0, 0, 400, 300), cols, false, 1.0, 0.0);
+        }
+        QCOMPARE(none.pixel(200, 150), qRgba(0, 0, 0, 0));
+        QImage tiles(320, 20, QImage::Format_RGB32);
+        tiles.fill(Qt::black);
+        {
+            QPainter p(&tiles);
+            MallLife::fountain(p, QRectF(0, 0, 320, 20), 2.0, 0.6);
+        }
+        int bright = 0;
+        for (int x = 0; x < 320; ++x)
+            for (int y = 0; y < 20; ++y)
+                bright = std::max(bright, qBlue(tiles.pixel(x, y)));
+        QVERIFY2(bright > 60, "the fountain's light plays on the tiles");
+        QVERIFY(MallLife::fountainLight(10, 5, 0.5) >= 0.0f && MallLife::fountainLight(10, 5, 0.5) <= 1.0f);
+        // The Mall themes scatter it over the Multitrack's lane art.
+        const QString before = Theme::instance()->current();
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Mall Pastel '95 (モール・パステル '95)")));
+        QVERIFY(Skin::confettiOn());
+        m_win->resize(1600, 900);
+        multitrackWithClip();
+        shot("skin-mall-multitrack");
+        QVERIFY(Theme::instance()->apply(before));
+        QVERIFY(!Skin::confettiOn() || Theme::instance()->lookNumber("confetti") > 0);
+    }
+
+    void skinChromeMallPastel() {
+        const QString day = QString::fromUtf8("Mall Pastel '95 (モール・パステル '95)");
+        const QString night = QString::fromUtf8("Mall Pastel '95 Night (モール・パステル '95 ナイト)");
+        QSettings().setValue("theme/mallPhase", "day");
+        QVERIFY(Theme::instance()->apply(day));
+        m_win->resize(1600, 900);
+        s()->setSelection(1.9, 2.4);
+        QTest::qWait(400);
+        // Marble columns down both edges, the full height.
+        auto *left = m_win->findChild<QWidget *>("SkinColumnLeft");
+        auto *right = m_win->findChild<QWidget *>("SkinColumnRight");
+        QVERIFY(left && right && left->isVisible() && right->isVisible());
+        QCOMPARE(left->geometry(), QRect(0, 0, 26, m_win->height()));
+        QCOMPARE(right->geometry().right(), m_win->width() - 1);
+        // Realistic: a ceramic strip 20 high over the menu bar.
+        QCOMPARE(m_win->contentsMargins(), QMargins(26, 20, 26, 0));
+        auto *checker = m_win->findChild<QWidget *>("SkinChecker");
+        QVERIFY(checker && checker->isVisible());
+        QCOMPARE(checker->geometry(), QRect(26, 0, m_win->width() - 52, 20));
+        const QRect mb = m_win->menuBar()->geometry();
+        QCOMPARE(mb.top(), 20);
+        QCOMPARE(mb.left(), 26);
+        // The neon sign's room at the start of the menu bar, the sign over it.
+        auto *room = m_win->findChild<QWidget *>("SkinTitleRoom");
+        auto *sign = m_win->findChild<QWidget *>("SkinTitle");
+        QVERIFY(room && sign && room->isVisible() && sign->isVisible());
+        QCOMPARE(room->size(), QSize(130, 41));
+        QVERIFY(mb.height() >= 41);
+        QVERIFY(sign->geometry().contains(QRect(room->mapTo(m_win, QPoint(0, 0)), room->size()).center()));
+        // The Greek key band under the menu bar, over the tools.
+        auto *band = m_win->findChild<QToolBar *>("SkinBand");
+        QVERIFY(band && band->isVisible());
+        QCOMPARE(band->height(), 14);
+        QCOMPARE(band->geometry().top(), mb.bottom() + 1);
+        auto *tools = m_win->findChild<QToolBar *>("ToolsToolBar");
+        QVERIFY(tools->geometry().top() >= band->geometry().bottom());
+        // The theme's line in the status bar.
+        auto *line = m_win->findChild<QWidget *>("SkinStatusLine");
+        QVERIFY(line && line->isVisible() && line->width() > 100);
+        // Bevelled keys, the sunken clock, the active tab's colour.
+        QVERIFY(qApp->styleSheet().contains("QLabel#Clock { background: #3b2a5c"));
+        QVERIFY(qApp->styleSheet().contains("QTabBar::tab:selected { color: #8a2f74"));
+        // The pictures paint: a column's marble, the checker's glaze.
+        const QImage img = m_win->grab().toImage();
+        const QColor bg = Theme::instance()->lookColor("background");
+        QVERIFY(img.pixelColor(13 * img.width() / m_win->width(), img.height() / 2) != bg);
+        shot("skin-mall-day");
+
+        // Held at the Night phase (View > Theme > Phase): the night's look
+        // and pictures, under the day theme's name.
+        auto *menu = m_win->findChild<QMenu *>("ThemeMenu");
+        Q_EMIT menu->aboutToShow();
+        auto *nightPhase = m_win->findChild<QAction *>("ThemePhase:night");
+        QVERIFY(nightPhase);
+        nightPhase->trigger();
+        QCOMPARE(Theme::instance()->current(), day);
+        QCOMPARE(Theme::instance()->lookColor("meander_bg"), QColor(29, 21, 56));
+        QCOMPARE(Theme::instance()->lookString("live"), night);
+        QVERIFY(Theme::instance()->lookNumber("live_mix") > 0.99);
+        QTest::qWait(400); // the spectrum redrawn in the night's colours
+        shot("skin-mall-night");
+        // Picking the Night theme by name is the Night phase too.
+        QSettings().setValue("theme/mallPhase", "day");
+        QVERIFY(Theme::instance()->apply(night));
+        QCOMPARE(Theme::instance()->current(), day);
+        QCOMPARE(QSettings().value("theme/mallPhase").toString(), QStringLiteral("night"));
+        QSettings().setValue("theme/mallPhase", "day");
+
+        // A theme without a skin takes it all away again.
+        QVERIFY(Theme::instance()->apply("Analog"));
+        QApplication::processEvents();
+        QCOMPARE(m_win->contentsMargins(), QMargins());
+        QVERIFY(!left->isVisible() && !checker->isVisible() && !band->isVisible());
+        QVERIFY(!sign->isVisible() && !line->isVisible());
+        QVERIFY(!qApp->styleSheet().contains("QLabel#Clock { background"));
+        QSettings().remove("theme/mallPhase");
+    }
+
+    void skinChromeLiveFollowsTheSun() {
+        const QString live = QString::fromUtf8("Mall Pastel '95 Live (モール・パステル '95 ライブ)");
+        qputenv("AF2_LIVE_ELEVATION", "40");
+        QVERIFY(Theme::instance()->apply(live));
+        QCOMPARE(Theme::instance()->lookColor("panel"), QColor(255, 255, 255));
+        QVERIFY(Theme::instance()->lookNumber("live_mix") < 0.01);
+        // After dark: the night's colours and pictures.
+        qputenv("AF2_LIVE_ELEVATION", "-30");
+        QVERIFY(Theme::instance()->apply(live));
+        QCOMPARE(Theme::instance()->current(), live);
+        QCOMPARE(Theme::instance()->lookColor("meander_bg"), QColor(29, 21, 56));
+        QVERIFY(Theme::instance()->lookNumber("live_mix") > 0.99);
+        QCOMPARE(Skin::layers("mall-day", true).first().first, QStringLiteral("mall-night"));
+        // At dusk, between: both pictures, the night's over the day's.
+        qputenv("AF2_LIVE_ELEVATION", "-2.5");
+        QVERIFY(Theme::instance()->apply(live));
+        const double m = Theme::instance()->lookNumber("live_mix");
+        QVERIFY(m > 0.2 && m < 0.8);
+        const auto l = Skin::layers("mall-day-neon", false);
+        QCOMPARE(l.size(), 2);
+        QCOMPARE(l[1].first, QStringLiteral("mall-night-neon"));
+        QVERIFY(std::abs(l[0].second + l[1].second - 1.0) < 1e-6);
+        QApplication::processEvents();
+        shot("skin-mall-dusk");
+        qunsetenv("AF2_LIVE_ELEVATION");
+        QVERIFY(Theme::instance()->apply("Analog"));
+        QCOMPARE(Skin::layers("mall-day", true).size(), 1);
+    }
+
+    void skinChromeInvertedSelectionAndNeonLife() {
+        // Grey Desktop '95 shows the selection inverted, mid-90s style.
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Grey Desktop '95")));
+        QVERIFY(Skin::invertSelection());
+        s()->setSelection(1.0, 2.0);
+        QApplication::processEvents();
+        const QImage img = wave()->grab().toImage();
+        const qreal dpr = img.devicePixelRatio();
+        const int y = static_cast<int>(4 * dpr);
+        const QColor out = img.pixelColor(static_cast<int>(xAt(0.5) * dpr), y);
+        const QColor in = img.pixelColor(static_cast<int>(xAt(1.5) * dpr), y);
+        QCOMPARE(in.red(), 255 - out.red());
+        QCOMPARE(in.green(), 255 - out.green());
+        QVERIFY(Theme::instance()->apply("Analog"));
+        QVERIFY(!Skin::invertSelection());
+        // The neon sign: a still one stays lit; a live one stutters now and
+        // then, and its letters dim in the picture.
+        for (float v : MallLife::letterLevels(123.0, 0.0f))
+            QCOMPARE(v, 1.0f);
+        int dark = 0;
+        for (int i = 0; i < 20000; ++i) {
+            const auto lv = MallLife::letterLevels(i * 0.05, 1.0f);
+            dark += std::any_of(lv.begin(), lv.end(), [](float x) { return x < 0.5f; });
+        }
+        QVERIFY2(dark > 200 && dark < 8000, qPrintable(QString::number(dark)));
+        MallLife::Sign sign;
+        QVERIFY(sign.load("mall-night-neon"));
+        std::array<float, 8> lv;
+        lv.fill(1.0f);
+        const QImage lit = sign.image(lv);
+        lv[1] = 0.05f; // the A goes out
+        const QImage unlit = sign.image(lv);
+        QCOMPARE(lit.size(), unlit.size());
+        QVERIFY(lit != unlit);
+        const float hum = MallLife::hum(10.0, 1.0f);
+        QVERIFY(hum > 0.8f && hum <= 1.0f);
+    }
+
 };
 
 QTEST_MAIN(GuiTests)
