@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "MainWindow.h"
+#include "Brand.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -1790,8 +1791,11 @@ void MainWindow::updateActions() {
 }
 
 void MainWindow::showAbout() {
-    QMessageBox::about(
-        this, tr("About AudiForm2QT"),
+    QMessageBox box(this);
+    box.setWindowTitle(tr("About AudiForm2QT"));
+    box.setIconPixmap(Brand::mark(96, palette(), devicePixelRatioF()));
+    box.setTextFormat(Qt::RichText);
+    box.setText(
         tr("<h3>AudiForm2QT %1</h3>"
            "<p>A Qt frontend for the AudiForm 2 audio editor's engine.</p>"
            "<p>Built on the AudiForm 2 core crates, © The AudiForm 2 contributors. "
@@ -1799,6 +1803,7 @@ void MainWindow::showAbout() {
            "<p>This program is free software under the GNU General Public License, "
            "version 3 or later.</p>")
             .arg(QStringLiteral(AF2QT_VERSION)));
+    box.exec();
 }
 
 // --- Window events -------------------------------------------------------------

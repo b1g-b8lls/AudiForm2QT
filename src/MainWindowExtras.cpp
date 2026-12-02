@@ -4,6 +4,12 @@
 // app/src/workspace.rs, favorites.rs and keymap.rs).
 #include "MainWindow.h"
 
+#include <QEvent>
+#include <QFontDatabase>
+#include <cmath>
+
+#include "Brand.h"
+
 #include "Session.h"
 #include "widgets/Chrome.h"
 #include "rust/cxx.h"
@@ -93,54 +99,67 @@ const QList<Layout> &workspaces() {
     return all;
 }
 
-// The AudiForm 2 name in the corner of the tools bar, as upstream's.
+// The AudiForm 2 wordmark in the corner of the tools bar, as upstream's
+// (hud::wordmark): the mark from upstream's SVG in the theme's accents,
+// AUDIFORM spaced out in monospace, and a raised 2 split into the two
+// accents.
 class Logo : public QWidget {
 public:
     explicit Logo(QWidget *parent) : QWidget(parent) {
         setObjectName("Logo");
-        setToolTip(QStringLiteral("AudiForm2QT " AF2QT_VERSION));
-        m_font = font();
-        m_font.setCapitalization(QFont::AllUppercase);
-        m_font.setLetterSpacing(QFont::AbsoluteSpacing, 3.0);
-        m_font.setPointSizeF(m_font.pointSizeF() * 1.05);
-        m_font.setWeight(QFont::DemiBold);
+        setToolTip(QStringLiteral("AudiForm 2 \u00b7 AudiForm2QT " AF2QT_VERSION));
+        m_font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        m_font.setPixelSize(14);
+        m_two = m_font;
+        m_two.setPixelSize(18);
     }
-    QSize sizeHint() const override {
-        const QFontMetrics fm(m_font);
-        return {28 + fm.horizontalAdvance(QStringLiteral("AUDIFORM")) + 22, 26};
-    }
+    // Width of one letter cell (upstream: an M plus 4 px).
+    double cell() const { return QFontMetricsF(m_font).horizontalAdvance(QLatin1Char('M')) + 4.0; }
+    QSize sizeHint() const override { return {static_cast<int>(std::ceil(cell() * 8 + 58)), 26}; }
 
 protected:
+    void changeEvent(QEvent *e) override {
+        if (e->type() == QEvent::PaletteChange)
+            m_mark = {};
+        QWidget::changeEvent(e);
+    }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         const QPalette &pal = palette();
-        const QColor text = pal.color(QPalette::WindowText), accent = pal.color(QPalette::Highlight);
-        // The mark: an A in a box.
-        const QRectF mark(2, 3, 20, 20);
-        p.setPen(QPen(text, 1.4));
-        p.drawRoundedRect(mark, 3, 3);
-        QFont mf = m_font;
-        mf.setLetterSpacing(QFont::AbsoluteSpacing, 0);
-        mf.setPointSizeF(m_font.pointSizeF() * 0.95);
-        p.setFont(mf);
-        p.drawText(mark, Qt::AlignCenter, QStringLiteral("A"));
+        const qreal dpr = devicePixelRatioF();
+        if (m_mark.isNull() || m_mark.devicePixelRatio() != dpr)
+            m_mark = Brand::mark(28, pal, dpr);
+        p.drawPixmap(QPointF(0, -1), m_mark);
+        // AUDIFORM, one letter to a cell, a little lighter than the text.
+        const QColor text = pal.color(QPalette::WindowText);
+        const QColor base(text.red() + (255 - text.red()) / 5, text.green() + (255 - text.green()) / 5,
+                          text.blue() + (255 - text.blue()) / 5);
         p.setFont(m_font);
-        const QFontMetrics fm(m_font);
+        const QFontMetricsF fm(m_font);
+        const double cw = cell(), x0 = 34, mid = height() / 2.0;
+        const double base_y = mid + (fm.ascent() - fm.descent()) / 2.0;
+        p.setPen(base);
         const QString name = QStringLiteral("AUDIFORM");
-        const double x = 28, base = height() / 2.0 + fm.ascent() / 2.0 - 2;
-        p.setPen(text);
-        p.drawText(QPointF(x, base), name);
-        QFont two = m_font;
-        two.setPointSizeF(m_font.pointSizeF() * 1.3);
-        two.setWeight(QFont::Bold);
-        p.setFont(two);
-        p.setPen(accent);
-        p.drawText(QPointF(x + fm.horizontalAdvance(name) + 2, base - 2), QStringLiteral("2"));
+        for (int i = 0; i < name.size(); ++i)
+            p.drawText(QPointF(x0 + i * cw, base_y), QString(name[i]));
+        // The 2: the second accent behind, the accent in front.
+        p.setFont(m_two);
+        const QFontMetricsF tm(m_two);
+        const QPointF two(x0 + cw * name.size() + 2, mid - 4 + (tm.ascent() - tm.descent()) / 2.0);
+        auto faded = [](QColor c) {
+            c.setAlphaF(0.9);
+            return c;
+        };
+        p.setPen(faded(pal.color(QPalette::LinkVisited)));
+        p.drawText(two + QPointF(1.5, 1.0), QStringLiteral("2"));
+        p.setPen(faded(pal.color(QPalette::Highlight)));
+        p.drawText(two - QPointF(1.0, 0.5), QStringLiteral("2"));
     }
 
 private:
-    QFont m_font;
+    QFont m_font, m_two;
+    QPixmap m_mark;
 };
 
 // An action's key in the saved shortcuts: its object name, else its menu

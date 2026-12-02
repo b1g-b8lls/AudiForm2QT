@@ -45,6 +45,10 @@ built, for example). Checked 2026-12-01 at commit `c11cbcf`.
   (upstream's host loads plug-ins on Windows only, so this is the same there)
 - **Themes**: upstream's built-in themes and `.af2theme` files, as the Qt
   palette and view colours
+- **Artwork**: upstream's own logo mark (`assets/logo`, the SVG in the
+  theme's two accents, as upstream draws it) in the tools bar's wordmark
+  and the About box, and its app icons (`assets/icon`) as the window icon,
+  built in from the submodule
 
 ## Gaps: upstream has these, the Qt port doesn't yet
 

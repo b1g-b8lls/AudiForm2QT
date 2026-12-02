@@ -38,6 +38,7 @@
 #include <QSlider>
 #include <QStackedWidget>
 
+#include "Brand.h"
 #include "MainWindow.h"
 #include "Project.h"
 #include "Session.h"
@@ -394,6 +395,41 @@ private Q_SLOTS:
         QString error;
         QVERIFY(!s()->saveAs(m_dir.filePath("nope.ogg"), 24, &error));
         QVERIFY(error.contains("wav"));
+    }
+
+    void upstreamArtwork() {
+        // Upstream's mark SVG, in the theme's accents, draws the logo.
+        const QPalette pal = m_win->palette();
+        const QByteArray svg = Brand::markSvg(pal);
+        QVERIFY(svg.contains("<svg"));
+        QVERIFY(svg.contains(pal.color(QPalette::Highlight).name().toUpper().toLatin1()));
+        QVERIFY(!svg.contains("#00EAFF") || pal.color(QPalette::Highlight).name().toUpper() == "#00EAFF");
+        const QImage mark = Brand::mark(64, pal).toImage();
+        int lit = 0;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                lit += qAlpha(mark.pixel(x, y)) > 0;
+        QVERIFY2(lit > 300, "the mark draws");
+        auto *logo = m_win->findChild<QWidget *>(QStringLiteral("Logo"));
+        QVERIFY(logo);
+        const QImage g = logo->grab().toImage();
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+            g.scaled(g.size() * 4).save(dir + "/logo.png");
+        bool accent = false;
+        const QColor hi = pal.color(QPalette::Highlight);
+        for (int y = 0; y < g.height() && !accent; ++y)
+            for (int x = 0; x < std::min(g.width(), int(28 * g.devicePixelRatio())); ++x) {
+                const QColor c = g.pixelColor(x, y);
+                // (Thin strokes blend into the bar: match the accent's hue.)
+                accent = accent || (c.hsvSaturation() > 120 && c.value() > 120 &&
+                                    std::abs(c.hsvHue() - hi.hsvHue()) < 20);
+            }
+        QVERIFY2(accent, "the logo's mark shows the theme's accent");
+        // Upstream's icon PNGs are the window icon (main() sets it).
+        const QIcon icon = Brand::appIcon();
+        QVERIFY(!icon.isNull());
+        QVERIFY(icon.availableSizes().contains(QSize(256, 256)));
+        QVERIFY(icon.availableSizes().contains(QSize(16, 16)));
     }
 
     void spectralRendersOffTheUiThread() {

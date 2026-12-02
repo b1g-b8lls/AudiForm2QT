@@ -14,7 +14,7 @@ if(NOT EXISTS "${CMAKE_SOURCE_DIR}/upstream/Cargo.toml")
     message(FATAL_ERROR "The upstream submodule is missing: run `git submodule update --init`")
 endif()
 
-find_package(Qt6 6.7 REQUIRED COMPONENTS Widgets)
+find_package(Qt6 6.7 REQUIRED COMPONENTS Widgets Svg)
 qt_standard_project_setup()
 
 # --- Rust core -----------------------------------------------------------
@@ -108,9 +108,22 @@ qt_add_library(af2qt_ui STATIC
     src/widgets/MarkersPanel.cpp src/widgets/MarkersPanel.h
     src/widgets/RackPanel.cpp src/widgets/RackPanel.h
     src/widgets/StemsPanel.cpp src/widgets/StemsPanel.h
+    src/Brand.cpp src/Brand.h
 )
 target_include_directories(af2qt_ui PUBLIC src)
-target_link_libraries(af2qt_ui PUBLIC Qt6::Widgets af2_bridge_cxx)
+target_link_libraries(af2qt_ui PUBLIC Qt6::Widgets Qt6::Svg af2_bridge_cxx)
+# AudiForm 2's own artwork, straight from the submodule (src/Brand).
+set(AF2_ICON_SIZES 16 20 24 32 40 48 64 128 256)
+set(AF2_ART
+    upstream/assets/logo/audiform2-mark.svg
+    upstream/assets/logo/audiform2-mark-dark.svg
+    upstream/assets/logo/audiform2-logo.svg
+    upstream/assets/logo/audiform2-logo-dark.svg
+)
+foreach(size IN LISTS AF2_ICON_SIZES)
+    list(APPEND AF2_ART upstream/assets/icon/audiform2-${size}.png)
+endforeach()
+qt_add_resources(af2qt_ui "af2_art" PREFIX "/af2" BASE upstream/assets FILES ${AF2_ART})
 target_compile_definitions(af2qt_ui PUBLIC
     AF2QT_VERSION="${PROJECT_VERSION}"
     QT_NO_KEYWORDS

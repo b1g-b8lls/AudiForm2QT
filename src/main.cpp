@@ -6,6 +6,7 @@
 #include <QTimer>
 
 #include "MainWindow.h"
+#include "Brand.h"
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -23,6 +24,7 @@ int main(int argc, char *argv[]) {
     QApplication::setOrganizationName(QStringLiteral("AudiForm2QT"));
     QApplication::setApplicationVersion(QStringLiteral(AF2QT_VERSION));
     QApplication::setDesktopFileName(QStringLiteral("audiform2qt"));
+    QApplication::setWindowIcon(Brand::appIcon()); // dialogs too
     {
         const QByteArray data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation).toUtf8();
         af2::plugins_init(rust::Str(data.constData(), static_cast<size_t>(data.size())));
