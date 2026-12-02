@@ -139,9 +139,13 @@ pub fn fx_description(id: &str) -> String {
 }
 
 pub fn fx_controls(id: &str) -> Vec<FxControl> {
+    let keys: Vec<String> =
+        af2_fx::info(id).map_or_else(Vec::new, |i| i.params.iter().map(|p| p.key.to_string()).collect());
     fx::controls(id)
         .into_iter()
-        .map(|c| FxControl {
+        .enumerate()
+        .map(|(k, c)| FxControl {
+            key: keys.get(k).cloned().unwrap_or_else(|| c.name.clone()),
             name: c.name,
             unit: c.unit,
             min: c.min,

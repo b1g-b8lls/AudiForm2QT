@@ -1,56 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
+// The presets row follows AudiForm 2's app/src/fx_windows/mod.rs
+// (presets_row, load_preset), © The Audiform2 contributors,
+// GPL-3.0-or-later.
 #include "dialogs/EffectDialog.h"
 
-#include "widgets/EqGraph.h"
 #include "MainWindow.h"
+#include "widgets/EqGraph.h"
 
 #include <QApplication>
-
-#include <QCheckBox>
 #include <QComboBox>
-#include <QDoubleSpinBox>
-#include <QFormLayout>
-#include <QMessageBox>
+#include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
-#include <QSignalBlocker>
-#include <QSlider>
+#include <QScreen>
+#include <QStandardPaths>
 #include <QVBoxLayout>
 #include <cmath>
 
 #include "Project.h"
 #include "Session.h"
+#include "fx/FxFaces.h"
+#include "fx/FxModel.h"
 
 namespace {
-constexpr int kSteps = 1000;
-
 QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
-
 rust::Str rs(const QByteArray &b) { return rust::Str(b.constData(), static_cast<size_t>(b.size())); }
 
-// Slider position (0..kSteps) for a value and back, logarithmic when asked.
-double toPos(const af2::FxControl &c, double v) {
-    if (c.log && c.min > 0)
-        return std::log(v / c.min) / std::log(double(c.max) / c.min) * kSteps;
-    return (v - c.min) / std::max(1e-9, double(c.max) - c.min) * kSteps;
+// Where your presets of effect `id` live (upstream's effect-presets).
+QString presetsDir(const QString &id) {
+    QString safe;
+    for (QChar ch : id)
+        safe += (ch.isLetterOrNumber() && ch.unicode() < 128) || ch == '.' || ch == '-' ? ch : QChar('_');
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/effect-presets/" + safe;
 }
 
-double fromPos(const af2::FxControl &c, double p) {
-    const double f = std::clamp(p / kSteps, 0.0, 1.0);
-    if (c.log && c.min > 0)
-        return c.min * std::pow(double(c.max) / c.min, f);
-    return c.min + f * (double(c.max) - c.min);
-}
-
-int decimalsFor(const af2::FxControl &c) {
-    const double span = double(c.max) - c.min;
-    return span >= 1000 ? 0 : span >= 50 ? 1 : 2;
-}
+constexpr int kDefaultItem = 0;
 } // namespace
 
 QHash<QString, QList<float>> &EffectDialog::remembered() {
@@ -60,196 +55,148 @@ QHash<QString, QList<float>> &EffectDialog::remembered() {
 
 EffectDialog::EffectDialog(Session *session, const QString &effect, QWidget *parent)
     : QDialog(parent), m_session(session), m_effect(effect) {
-    build();
+    build(remembered().value(effect));
 }
 
 EffectDialog::EffectDialog(Session *session, Project *project, int kind, quint64 id, int index, QWidget *parent)
     : QDialog(parent), m_session(session), m_project(project), m_slot(true), m_kind(kind), m_index(index), m_id(id) {
+    QList<float> start;
     const rust::Vec<af2::SlotInfo> slots = session->editor().rack_slots(static_cast<uint8_t>(kind), id);
     if (index >= 0 && static_cast<size_t>(index) < slots.size()) {
         m_effect = qs(slots[index].effect);
         for (float v : slots[index].values)
-            m_values << v;
+            start << v;
         m_data = qs(session->editor().rack_slot_data(static_cast<uint8_t>(kind), id, static_cast<uint32_t>(index)));
     }
-    build();
+    build(start);
 }
 
-void EffectDialog::build() {
+QList<float> EffectDialog::values() const { return m_model->values(); }
+
+void EffectDialog::setValues(const QList<float> &v) {
+    if (v.size() == m_model->values().size())
+        m_model->setAll(v);
+}
+
+void EffectDialog::build(const QList<float> &start) {
     const QByteArray idb = m_effect.toUtf8();
     setWindowTitle(qs(af2::fx_name(rs(idb))));
-    const rust::Vec<af2::FxControl> controls = af2::fx_controls(rs(idb));
-    if (m_values.size() != static_cast<qsizetype>(controls.size())) {
-        m_values = m_slot ? QList<float>() : remembered().value(m_effect);
-        if (m_values.size() != static_cast<qsizetype>(controls.size())) {
-            m_values.clear();
-            for (const af2::FxControl &c : controls)
-                m_values << c.default_value;
-        }
+    m_model = new FxModel(m_effect, this);
+    if (start.size() == m_model->values().size())
+        m_model->setAll(start);
+    // Where it runs.
+    if (m_slot && m_kind != 3) {
+        m_model->rate = static_cast<int>(m_session->editor().mt_rate());
+        m_model->tempo = m_session->editor().mt_tempo().bpm;
+        m_model->spatial = !qs(m_session->editor().mt_space().layout).isEmpty();
+    } else {
+        m_model->rate = m_session->isLoaded() ? m_session->rate() : 48000;
+        m_model->spatial = m_session->isLoaded() && m_session->channels() > 2;
     }
+    m_model->playing = m_session->isPlaying();
+    connect(m_session, &Session::playingChanged, m_model, [this](bool on) { m_model->playing = on; });
+    if (m_slot) {
+        m_model->setHasLevels(m_kind != 3);
+        connect(m_session, &Session::rackLevels, m_model, [this](const QList<float> &peaks) {
+            if (m_kind != 0 || !m_project)
+                return;
+            const QList<MtTrack> tracks = m_project->tracks();
+            for (int i = 0; i < tracks.size(); ++i)
+                if (tracks[i].id == m_id)
+                    m_model->setLevels(peaks.value(2 * i), peaks.value(2 * i + 1));
+        });
+        connect(m_session, &Session::levels, m_model, [this](float l, float r) {
+            if (m_kind == 1 || (m_kind == 3 && m_session->isPlaying()))
+                m_model->setLevels(std::max(l, r), std::max(l, r));
+        });
+    }
+    connect(m_model, &FxModel::edited, this, &EffectDialog::changed);
+
     auto *v = new QVBoxLayout(this);
-    const QString desc = qs(af2::fx_description(rs(idb)));
-    if (!desc.isEmpty()) {
-        auto *d = new QLabel(desc, this);
-        d->setWordWrap(true);
-        d->setMaximumWidth(460);
-        v->addWidget(d);
-    }
+    v->setSpacing(6);
 
-    // Presets: Default, then the effect's own.
-    const rust::Vec<af2::FxPreset> presets = af2::fx_presets(rs(idb));
+    // Presets: Default, the effect's own, yours; previous, next; Save….
     auto *presetRow = new QHBoxLayout;
-    presetRow->addWidget(new QLabel(tr("Preset"), this));
-    auto *presetBox = new QComboBox(this);
-    presetBox->setObjectName("EffectPresets");
-    presetBox->addItem(tr("Default"));
-    for (const af2::FxPreset &p : presets)
-        presetBox->addItem(qs(p.name));
-    presetRow->addWidget(presetBox, 1);
+    presetRow->setSpacing(4);
+    auto *pl = new QLabel(tr("Preset"), this);
+    pl->setObjectName("Hint");
+    presetRow->addWidget(pl);
+    m_presets = new QComboBox(this);
+    m_presets->setObjectName("EffectPresets");
+    m_presets->setMinimumWidth(210);
+    m_presets->setContextMenuPolicy(Qt::CustomContextMenu);
+    presetRow->addWidget(m_presets, 1);
+    auto *prev = new QPushButton(QStringLiteral("◀"), this);
+    auto *next = new QPushButton(QStringLiteral("▶"), this);
+    prev->setToolTip(tr("Previous preset"));
+    next->setToolTip(tr("Next preset"));
+    auto *save = new QPushButton(tr("Save…"), this);
+    save->setObjectName("EffectSavePreset");
+    save->setToolTip(tr("Save these settings as a preset of this effect"));
+    for (QPushButton *b : {prev, next})
+        b->setFixedWidth(28);
+    presetRow->addWidget(prev);
+    presetRow->addWidget(next);
+    presetRow->addWidget(save);
     v->addLayout(presetRow);
-    connect(presetBox, &QComboBox::activated, this, [this](int i) {
-        const QByteArray b = m_effect.toUtf8();
-        QList<float> vals;
-        if (i == 0) {
-            for (const af2::FxControl &c : af2::fx_controls(rs(b)))
-                vals << c.default_value;
-        } else {
-            const rust::Vec<af2::FxPreset> ps = af2::fx_presets(rs(b));
-            if (static_cast<size_t>(i - 1) < ps.size())
-                for (float x : ps[i - 1].values)
-                    vals << x;
-        }
-        if (vals.size() == m_values.size()) {
-            if (m_slot)
-                m_project->beginLive();
-            setValues(vals);
-            for (int k = 0; k < vals.size(); ++k)
-                changed(k, vals[k], false);
-            if (m_slot)
-                m_project->endGesture(tr("Effect preset"));
-        }
+    fillPresets();
+    connect(m_presets, &QComboBox::activated, this, &EffectDialog::pickPreset);
+    auto step = [this](int d) {
+        // The items that load (the separator is not one).
+        QList<int> items;
+        for (int i = 0; i < m_presets->count(); ++i)
+            if (!m_presets->itemData(i).isNull())
+                items << i;
+        if (items.isEmpty())
+            return;
+        const int at = items.indexOf(m_presets->currentIndex());
+        const int n = static_cast<int>(items.size());
+        const int to = at < 0 ? (d > 0 ? 0 : n - 1) : (at + d + n) % n;
+        pickPreset(items[to]);
+    };
+    connect(prev, &QPushButton::clicked, this, [step] { step(-1); });
+    connect(next, &QPushButton::clicked, this, [step] { step(1); });
+    connect(save, &QPushButton::clicked, this, &EffectDialog::savePreset);
+    connect(m_presets, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        const QStringList saved = savedPresets();
+        if (saved.isEmpty())
+            return;
+        QMenu menu(this);
+        for (const QString &n : saved)
+            menu.addAction(tr("Delete “%1”").arg(n), this, [this, n] {
+                QFile::remove(presetsDir(m_effect) + '/' + n + ".json");
+                if (m_loadedName == n)
+                    m_loadedName.clear();
+                fillPresets();
+            });
+        menu.exec(m_presets->mapToGlobal(pos));
     });
-    if (presets.empty())
-        presetBox->setEnabled(false);
 
-    // The controls, under their headings.
     // The response curve (Parametric EQ with its band nodes; the filters).
     {
-        std::vector<float> v(m_values.begin(), m_values.end());
+        std::vector<float> vals(m_model->values().begin(), m_model->values().end());
         const double probe = 1000.0;
-        if (!af2::fx_response(rs(idb), rust::Slice<const float>(v.data(), v.size()), 48000,
+        if (!af2::fx_response(rs(idb), rust::Slice<const float>(vals.data(), vals.size()), 48000,
                               rust::Slice<const double>(&probe, 1))
-                 .empty()) {
+                 .empty() &&
+            !Fx::hasOwnFace(m_effect)) {
             m_graph = new EqGraph(
-                m_effect, m_session->isLoaded() ? m_session->rate() : 48000, [this] { return m_values; },
-                [this](int k, float x, bool final) {
-                    changed(k, x, final);
-                    if (k >= 0 && k < m_setters.size())
-                        m_setters[k](x);
-                },
-                this);
-            static_cast<QVBoxLayout *>(layout())->addWidget(m_graph);
+                m_effect, m_model->rate, [this] { return m_model->values(); },
+                [this](int k, float x, bool final) { m_model->setAt(k, x, final); }, this);
+            v->addWidget(m_graph);
         }
     }
+
+    // The face.
     auto *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     auto *inner = new QWidget(scroll);
     auto *iv = new QVBoxLayout(inner);
-    QHash<QString, QFormLayout *> groups;
-    auto formFor = [&](const QString &g) {
-        if (QFormLayout *f = groups.value(g))
-            return f;
-        QFormLayout *f;
-        if (g.isEmpty()) {
-            auto *w = new QWidget(inner);
-            f = new QFormLayout(w);
-            f->setContentsMargins(0, 0, 0, 0);
-            iv->addWidget(w);
-        } else {
-            auto *box = new QGroupBox(g, inner);
-            f = new QFormLayout(box);
-            iv->addWidget(box);
-        }
-        groups.insert(g, f);
-        return f;
-    };
-    m_setters.clear();
-    for (size_t k = 0; k < controls.size(); ++k) {
-        const af2::FxControl c = controls[k];
-        const int ki = static_cast<int>(k);
-        if (c.hidden) {
-            m_setters << [](float) {};
-            continue;
-        }
-        QFormLayout *f = formFor(qs(c.group));
-        const QString label = qs(c.name);
-        if (c.toggle) {
-            auto *box = new QCheckBox(inner);
-            box->setChecked(m_values[ki] >= 0.5f);
-            connect(box, &QCheckBox::toggled, this, [this, ki](bool on) { changed(ki, on ? 1.0f : 0.0f, true); });
-            m_setters << [box](float x) {
-                const QSignalBlocker b(box);
-                box->setChecked(x >= 0.5f);
-            };
-            f->addRow(label, box);
-        } else if (!c.choices.empty()) {
-            auto *combo = new QComboBox(inner);
-            for (const rust::String &ch : c.choices)
-                combo->addItem(qs(ch));
-            combo->setCurrentIndex(std::clamp(static_cast<int>(std::lround(m_values[ki] - c.min)), 0,
-                                              combo->count() - 1));
-            connect(combo, &QComboBox::activated, this,
-                    [this, ki, c](int i) { changed(ki, std::min(c.min + float(i), c.max), true); });
-            m_setters << [combo, c](float x) {
-                const QSignalBlocker b(combo);
-                combo->setCurrentIndex(std::clamp(static_cast<int>(std::lround(x - c.min)), 0, combo->count() - 1));
-            };
-            f->addRow(label, combo);
-        } else {
-            auto *row = new QWidget(inner);
-            auto *h = new QHBoxLayout(row);
-            h->setContentsMargins(0, 0, 0, 0);
-            auto *slider = new QSlider(Qt::Horizontal, row);
-            slider->setRange(0, kSteps);
-            slider->setMinimumWidth(180);
-            auto *spin = new QDoubleSpinBox(row);
-            spin->setRange(c.min, c.max);
-            spin->setDecimals(decimalsFor(c));
-            spin->setSuffix(c.unit.empty() ? QString() : QStringLiteral(" ") + qs(c.unit));
-            spin->setKeyboardTracking(false);
-            spin->setMinimumWidth(96);
-            h->addWidget(slider, 1);
-            h->addWidget(spin);
-            auto show = [slider, spin, c](float x) {
-                const QSignalBlocker b1(slider), b2(spin);
-                slider->setValue(static_cast<int>(std::lround(toPos(c, x))));
-                spin->setValue(x);
-            };
-            show(m_values[ki]);
-            connect(slider, &QSlider::valueChanged, this, [this, ki, c, spin, slider](int p) {
-                const float x = static_cast<float>(fromPos(c, p));
-                {
-                    const QSignalBlocker b(spin);
-                    spin->setValue(x);
-                }
-                changed(ki, x, !slider->isSliderDown());
-            });
-            connect(slider, &QSlider::sliderReleased, this, [this, ki] { changed(ki, m_values[ki], true); });
-            connect(spin, &QDoubleSpinBox::valueChanged, this, [this, ki, c, slider](double x) {
-                {
-                    const QSignalBlocker b(slider);
-                    slider->setValue(static_cast<int>(std::lround(toPos(c, x))));
-                }
-                changed(ki, static_cast<float>(x), true);
-            });
-            // Double-click the label: back to the default.
-            auto *lab = new QLabel(label, inner);
-            lab->setToolTip(tr("Default: %1 %2").arg(c.default_value).arg(qs(c.unit)));
-            m_setters << show;
-            f->addRow(lab, row);
-        }
-    }
+    iv->setContentsMargins(0, 4, 0, 0);
+    QWidget *face = Fx::buildFace(m_model, inner);
+    iv->addWidget(face);
+
     // Effects that play a file: the Amp Model's capture and cabinet, the
     // Convolution Reverb's impulse response.
     const uint8_t fileKind = af2::fx_data_kind(rs(idb));
@@ -282,11 +229,14 @@ void EffectDialog::build() {
         iv->addWidget(box);
         setData(m_data);
     }
-    if (controls.empty() && !fileKind)
-        iv->addWidget(new QLabel(tr("This effect has no settings."), inner));
     iv->addStretch(1);
     scroll->setWidget(inner);
-    scroll->setMinimumSize(480, std::min(520, 80 + 34 * static_cast<int>(controls.size())));
+    // The window fits its face (up to most of the screen).
+    inner->ensurePolished();
+    const QSize want = inner->sizeHint().expandedTo(inner->minimumSizeHint()).expandedTo(face->minimumSize()) +
+                       QSize(4, 4);
+    const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1600, 1000);
+    scroll->setMinimumSize(std::min(want.width(), avail.width() - 80), std::min(want.height(), avail.height() - 220));
     v->addWidget(scroll, 1);
 
     auto *buttons = new QHBoxLayout;
@@ -297,7 +247,7 @@ void EffectDialog::build() {
             if (m_session->isPlaying())
                 m_session->stop();
             else
-                m_session->previewEffect(m_effect, m_values, m_data);
+                m_session->previewEffect(m_effect, m_model->values(), m_data);
         });
         connect(m_session, &Session::playingChanged, preview,
                 [preview](bool on) { preview->setText(on ? tr("■ Stop") : tr("▶ Preview")); });
@@ -310,10 +260,10 @@ void EffectDialog::build() {
         apply->setDefault(true);
         apply->setToolTip(tr("Change the selection (the whole file without one)"));
         connect(apply, &QPushButton::clicked, this, [this] {
-            remembered().insert(m_effect, m_values);
+            remembered().insert(m_effect, m_model->values());
             if (m_session->isPlaying())
                 m_session->stop();
-            if (m_session->applyEffect(m_effect, m_values, m_data))
+            if (m_session->applyEffect(m_effect, m_model->values(), m_data))
                 accept();
         });
         buttons->addWidget(apply);
@@ -344,20 +294,145 @@ void EffectDialog::build() {
     v->addLayout(buttons);
 }
 
-void EffectDialog::setValues(const QList<float> &vals) {
-    m_values = vals;
-    for (int k = 0; k < m_values.size() && k < m_setters.size(); ++k)
-        m_setters[k](m_values[k]);
+// ---------------------------------------------------------------- presets
+
+QStringList EffectDialog::savedPresets() const {
+    QStringList out;
+    for (const QString &f : QDir(presetsDir(m_effect)).entryList({"*.json"}, QDir::Files, QDir::Name))
+        out << QFileInfo(f).completeBaseName();
+    return out;
 }
 
-void EffectDialog::changed(int k, float v, bool final) {
-    if (k < 0 || k >= m_values.size())
+void EffectDialog::fillPresets() {
+    // Item data: 0 Default, 1 + i the effect's own preset i, a string a
+    // saved one; a separator has none.
+    m_presets->clear();
+    m_presets->addItem(tr("Default"), 0);
+    const QByteArray idb = m_effect.toUtf8();
+    const rust::Vec<af2::FxPreset> ps = af2::fx_presets(rs(idb));
+    for (size_t i = 0; i < ps.size(); ++i)
+        m_presets->addItem(qs(ps[i].name), static_cast<int>(i) + 1);
+    const QStringList saved = savedPresets();
+    if (!saved.isEmpty())
+        m_presets->insertSeparator(m_presets->count());
+    for (const QString &n : saved) {
+        m_presets->addItem(n, n);
+        m_presets->setItemData(m_presets->count() - 1, tr("Yours (right-click the list to delete)"), Qt::ToolTipRole);
+    }
+    syncPresetShown();
+}
+
+void EffectDialog::pickPreset(int item) {
+    const QVariant d = m_presets->itemData(item);
+    if (d.isNull())
         return;
-    m_values[k] = v;
+    QList<float> vals;
+    QString name = m_presets->itemText(item);
+    const QByteArray idb = m_effect.toUtf8();
+    const QList<FxCtl> &ctls = m_model->ctls();
+    if (d.typeId() == QMetaType::QString) {
+        QFile f(presetsDir(m_effect) + '/' + d.toString() + ".json");
+        if (!f.open(QIODevice::ReadOnly))
+            return;
+        const QJsonObject values = QJsonDocument::fromJson(f.readAll()).object().value("values").toObject();
+        vals = m_model->values();
+        for (int k = 0; k < ctls.size(); ++k)
+            if (values.contains(ctls[k].key))
+                vals[k] = static_cast<float>(
+                    std::clamp(values.value(ctls[k].key).toDouble(), std::min(ctls[k].min, ctls[k].max),
+                               std::max(ctls[k].min, ctls[k].max)));
+    } else if (d.toInt() == kDefaultItem) {
+        for (const FxCtl &c : ctls)
+            vals << static_cast<float>(c.def);
+    } else {
+        const rust::Vec<af2::FxPreset> ps = af2::fx_presets(rs(idb));
+        const size_t i = static_cast<size_t>(d.toInt() - 1);
+        if (i >= ps.size())
+            return;
+        for (float x : ps[i].values)
+            vals << x;
+    }
+    if (vals.size() != ctls.size())
+        return;
+    // Synced to the tempo: it keeps the session's.
+    const int sync = m_model->k("sync"), tempo = m_model->k("tempo");
+    if (sync >= 0 && tempo >= 0 && vals[sync] >= 0.5f)
+        vals[tempo] = static_cast<float>(m_model->tempo > 0 ? m_model->tempo : m_model->values()[tempo]);
+    m_loadedName = name;
+    m_settingPreset = true;
+    if (m_slot && m_kind != 3) {
+        m_project->beginLive();
+        m_gesture = true;
+    }
+    m_model->setAll(vals);
+    if (m_gesture) {
+        m_gesture = false;
+        m_project->endGesture(tr("Effect preset"));
+    }
+    m_settingPreset = false;
+    m_loadedVals = m_model->values();
+    syncPresetShown();
+}
+
+void EffectDialog::syncPresetShown() {
+    // The shown values: hidden controls don't count.
+    auto shown = [this](const QList<float> &v) {
+        QList<float> out;
+        for (int k = 0; k < v.size() && k < m_model->ctls().size(); ++k)
+            out << (m_model->ctls()[k].hidden ? 0.0f : v[k]);
+        return out;
+    };
+    const QList<float> now = shown(m_model->values());
+    int at = -1;
+    if (!m_loadedName.isEmpty() && shown(m_loadedVals) == now)
+        at = m_presets->findText(m_loadedName);
+    bool defaults = true;
+    for (int k = 0; k < m_model->ctls().size(); ++k) {
+        const FxCtl &c = m_model->ctls()[k];
+        if (!c.hidden && std::abs(m_model->values()[k] - c.def) > 1e-4 * (1 + std::abs(c.def)))
+            defaults = false;
+    }
+    if (at < 0 && m_loadedName.isEmpty() && defaults)
+        at = 0;
+    m_presets->setCurrentIndex(at);
+    if (at < 0)
+        m_presets->setPlaceholderText(!m_loadedName.isEmpty() ? tr("%1 (edited)").arg(m_loadedName) : tr("Custom"));
+}
+
+void EffectDialog::savePreset() {
+    const QStringList saved = savedPresets();
+    bool ok = false;
+    QString name = QInputDialog::getText(this, tr("Save Preset"), tr("Save preset as:"), QLineEdit::Normal,
+                                         saved.contains(m_loadedName) ? m_loadedName : QString(), &ok);
+    for (QChar &ch : name)
+        if (QStringLiteral(R"(\/:*?"<>|)").contains(ch))
+            ch = '_';
+    name = name.trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    QJsonObject values;
+    for (int k = 0; k < m_model->ctls().size(); ++k)
+        values.insert(m_model->ctls()[k].key, m_model->values()[k]);
+    QDir().mkpath(presetsDir(m_effect));
+    QFile f(presetsDir(m_effect) + '/' + name + ".json");
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(QJsonObject{{"effect", m_effect}, {"values", values}}).toJson());
+    f.close();
+    m_loadedName = name;
+    m_loadedVals = m_model->values();
+    fillPresets();
+}
+
+// ---------------------------------------------------------------- changes
+
+void EffectDialog::changed(int, bool final) {
     if (m_graph)
         m_graph->update();
+    if (!m_settingPreset)
+        syncPresetShown();
     if (!m_slot) {
-        remembered().insert(m_effect, m_values);
+        remembered().insert(m_effect, m_model->values());
         return;
     }
     // Slot mode: to the rack (and the playing mix) now; a gesture is one
@@ -368,7 +443,7 @@ void EffectDialog::changed(int k, float v, bool final) {
         m_gesture = true;
     }
     rust::Vec<float> vals;
-    for (float x : m_values)
+    for (float x : m_model->values())
         vals.push_back(x);
     m_session->editor().rack_set_values(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(m_index),
                                         rust::Slice<const float>(vals.data(), vals.size()));
@@ -376,7 +451,7 @@ void EffectDialog::changed(int k, float v, bool final) {
         m_project->notifyLive();
     else
         m_session->fileRackEdited();
-    if (final && m_gesture) {
+    if (final && m_gesture && !m_settingPreset) {
         m_gesture = false;
         m_project->endGesture(tr("Effect settings"));
     }
@@ -392,7 +467,8 @@ void EffectDialog::setData(const QString &data) {
     }
     if (changed && m_slot) {
         const QByteArray d = m_data.toUtf8();
-        if (m_session->editor().rack_set_slot_data(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(m_index), rs(d)) &&
+        if (m_session->editor().rack_set_slot_data(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(m_index),
+                                                   rs(d)) &&
             m_project && m_kind != 3)
             m_project->notifyEdited();
         else if (m_kind == 3)
@@ -415,8 +491,8 @@ bool EffectDialog::loadFilePath(int which, const QString &path, QString *error) 
 void EffectDialog::loadFile(int which) {
     const QString filter = which == 0 ? tr("Neural amp captures (*.nam)")
                                       : tr("Audio files (*.wav *.flac *.aif *.aiff *.mp3 *.ogg *.m4a)");
-    const QString path = QFileDialog::getOpenFileName(this, which == 0 ? tr("Load Capture") : tr("Load Impulse Response"),
-                                                      QString(), filter);
+    const QString path = QFileDialog::getOpenFileName(
+        this, which == 0 ? tr("Load Capture") : tr("Load Impulse Response"), QString(), filter);
     if (path.isEmpty())
         return;
     QString error;

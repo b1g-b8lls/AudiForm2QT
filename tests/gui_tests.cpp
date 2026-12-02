@@ -48,6 +48,8 @@
 
 #include "dialogs/ClipPropertiesDialog.h"
 #include "dialogs/EffectDialog.h"
+#include "fx/FxModel.h"
+#include "fx/FxWidgets.h"
 #include "dialogs/ExportDialog.h"
 #include "widgets/RackPanel.h"
 #include "multitrack/MixerPanel.h"
@@ -1066,10 +1068,11 @@ private Q_SLOTS:
         const double before = peakAt(0.5);
         s()->setSelection(0.0, 1.0);
         EffectDialog dlg(s(), "af.gain", m_win);
-        QDoubleSpinBox *gain = dlg.findChildren<QDoubleSpinBox *>().value(0);
+        // The dial columns: a dial per control, its value box in the unit.
+        auto *gain = dlg.findChild<Fx::Dial *>();
         QVERIFY(gain);
-        QCOMPARE(gain->suffix(), QStringLiteral(" dB"));
-        gain->setValue(-6.0);
+        QVERIFY(gain->objectName().startsWith("Dial:"));
+        Q_EMIT gain->edited(-6.0, true);
         dlg.findChild<QPushButton *>("ApplyEffect")->click();
         QCOMPARE(s()->undoLabel(), QStringLiteral("Gain"));
         QVERIFY2(std::abs(peakAt(0.5) / before - 0.501) < 0.02, qPrintable(QString::number(peakAt(0.5) / before)));
@@ -1081,6 +1084,18 @@ private Q_SLOTS:
         // A presets list, and effects with no settings go straight in.
         EffectDialog dyn(s(), "af.dynamics", m_win);
         QVERIFY(dyn.findChild<QComboBox *>("EffectPresets")->count() > 1);
+        // Every effect's window, for a look (only when shots are asked for).
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            QDir().mkpath(dir + "/fx");
+            for (const af2::FxCategory &cat : af2::fx_catalog())
+                for (const af2::FxEntry &e : cat.entries) {
+                    const QString id = QString::fromUtf8(e.id.data(), static_cast<qsizetype>(e.id.size()));
+                    EffectDialog w(s(), id, m_win);
+                    w.show();
+                    QApplication::processEvents();
+                    w.grab().save(dir + "/fx/" + QString(id).replace('/', '_') + ".png");
+                }
+        }
         if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
             dyn.show();
             dyn.grab().save(dir + "/effect-dialog.png");
@@ -1100,7 +1115,7 @@ private Q_SLOTS:
         QCOMPARE(rack->slotCount(), 1);
         // The slot's window: changes go to the rack at once.
         EffectDialog slot(s(), pr(), 3, 0, 0, m_win);
-        slot.findChildren<QDoubleSpinBox *>().value(0)->setValue(-12.0);
+        Q_EMIT slot.findChild<Fx::Dial *>()->edited(-12.0, true);
         QCOMPARE(s()->editor().rack_slots(3, 0)[0].values[0], -12.0f);
         QVERIFY(!s()->isDirty()); // heard live; the file is untouched
         const double before = peakAt(0.5);
@@ -1121,7 +1136,7 @@ private Q_SLOTS:
         QCOMPARE(rack->addEffect("af.gain", false), 0);
         QCOMPARE(s()->undoLabel(), QStringLiteral("Add effect"));
         EffectDialog slot(s(), pr(), 0, t0, 0, m_win);
-        slot.findChildren<QDoubleSpinBox *>().value(0)->setValue(-6.0);
+        Q_EMIT slot.findChild<Fx::Dial *>()->edited(-6.0, true);
         QCOMPARE(s()->undoLabel(), QStringLiteral("Effect settings"));
         // The mix goes through it.
         const QString mix = m_dir.filePath("racked.wav");

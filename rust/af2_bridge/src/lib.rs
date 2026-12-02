@@ -229,6 +229,8 @@ mod ffi {
 
     /// One control of an effect.
     struct FxControl {
+        /// The value's key (an Audiform effect's), or its name.
+        key: String,
         name: String,
         unit: String,
         min: f32,
