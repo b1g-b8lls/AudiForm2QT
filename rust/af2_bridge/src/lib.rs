@@ -57,7 +57,7 @@ use midi_in::midi_inputs;
 use af1::{af1_find, af1_find_in, af1_import_plugins, af1_settings};
 use space::{space_layouts, space_speakers, spatialize_modes};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
-use midi::{drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
+use midi::{drum_kit_blurbs, drum_kit_shorts, drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response, fx_ir_shape, fx_amp_summary, tube_meter};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
@@ -1388,6 +1388,16 @@ mod ffi {
         /// [level dB, tuning semitones].
         fn mt_drum_part(&self, track: u64, part: u32) -> Vec<f32>;
         fn mt_set_drum_part(&mut self, track: u64, part: u32, level_db: f32, tune: f32);
+        /// The kit preset's short names and descriptions (AF2 Drums).
+        fn drum_kit_shorts() -> Vec<String>;
+        fn drum_kit_blurbs() -> Vec<String>;
+        /// The kit drum part `part` comes from (-1: not a drum track).
+        fn mt_drum_source(&self, track: u64, part: u32) -> i32;
+        /// Part `part` from kit `kit`, one undo step ("Drum Pieces").
+        fn mt_set_drum_source(&mut self, track: u64, part: u32, kit: u32) -> bool;
+        /// Every piece from the kit at its own level and tuning, one undo
+        /// step ("Drum Pieces"); false when nothing was set.
+        fn mt_reset_drum_pieces(&mut self, track: u64) -> bool;
         /// The key drum part `part`'s pad plays (General MIDI; 0 for none).
         fn mt_drum_pad_key(&self, part: u32) -> u8;
         /// The keys `mt_audition_on` holds (sounding or not), in order.

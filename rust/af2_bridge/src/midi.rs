@@ -19,6 +19,14 @@ pub fn drum_kits() -> Vec<String> {
     af2_core::drums::DrumKit::ALL.iter().map(|k| k.name().to_string()).collect()
 }
 
+pub fn drum_kit_shorts() -> Vec<String> {
+    af2_core::drums::DrumKit::ALL.iter().map(|k| k.short().to_string()).collect()
+}
+
+pub fn drum_kit_blurbs() -> Vec<String> {
+    af2_core::drums::DrumKit::ALL.iter().map(|k| k.blurb().to_string()).collect()
+}
+
 pub fn midi_note_name(pitch: u8) -> String {
     note_name(pitch)
 }
@@ -443,6 +451,29 @@ impl Editor {
         };
         let (l, tu) = af2_appcore::synth_params::drum_part(&t.instrument.kit_mix, part as usize);
         vec![l, tu]
+    }
+
+    pub(crate) fn mt_drum_source(&self, track: u64, part: u32) -> i32 {
+        let Some(t) = self.multi.project.as_ref().and_then(|p| p.session.tracks.iter().find(|t| t.id == track)) else {
+            return -1;
+        };
+        t.instrument.kit.map_or(-1, |kit| af2_appcore::synth_params::drum_source(&t.instrument.kit_mix, kit, part as usize))
+    }
+
+    pub(crate) fn mt_set_drum_source(&mut self, track: u64, part: u32, kit: u32) -> bool {
+        let ok = self.multi.project.as_mut().is_some_and(|p| {
+            p.edit_drum_pieces(track, |mix, preset| af2_appcore::synth_params::set_drum_source(mix, preset, part as usize, kit as usize))
+        });
+        self.mt_edited(ok)
+    }
+
+    pub(crate) fn mt_reset_drum_pieces(&mut self, track: u64) -> bool {
+        let ok = self
+            .multi
+            .project
+            .as_mut()
+            .is_some_and(|p| p.edit_drum_pieces(track, |mix, _| *mix = af2_core::drums::DrumMix::default()));
+        self.mt_edited(ok)
     }
 
     /// Sets a drum part's level and tuning (inside a live gesture).

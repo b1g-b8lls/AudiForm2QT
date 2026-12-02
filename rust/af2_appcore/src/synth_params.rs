@@ -199,6 +199,23 @@ pub fn set_drum_part(mix: &mut DrumMix, part: usize, level_db: f32, tune: f32) {
     }
 }
 
+/// The kit (its index in `DrumKit::ALL`) part `part` comes from when the
+/// preset is `kit`; -1 for no such part.
+pub fn drum_source(mix: &DrumMix, kit: af2_core::drums::DrumKit, part: usize) -> i32 {
+    DrumPart::ALL.get(part).map_or(-1, |&p| {
+        let src = mix.source(p, kit);
+        af2_core::drums::DrumKit::ALL.iter().position(|k| *k == src).map_or(-1, |i| i as i32)
+    })
+}
+
+/// Part `part` from kit `source` (an index in `DrumKit::ALL`); the preset
+/// `kit` itself is kept as "from the kit" (upstream's drums window).
+pub fn set_drum_source(mix: &mut DrumMix, kit: af2_core::drums::DrumKit, part: usize, source: usize) {
+    if let (Some(&p), Some(&k)) = (DrumPart::ALL.get(part), af2_core::drums::DrumKit::ALL.get(source)) {
+        mix.part_mut(p).source = (k != kit).then_some(k);
+    }
+}
+
 /// The key part `part`'s pad plays (General MIDI drum map; upstream's
 /// drums_ui.rs `pad_key`), or 0 for no part.
 pub fn drum_pad_key(part: usize) -> u8 {

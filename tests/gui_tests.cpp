@@ -1966,6 +1966,57 @@ private Q_SLOTS:
         QVERIFY(!kick->isDown());
         QVERIFY(s()->editor().mt_audition_held().empty());
         QCOMPARE(s()->undoLabels(), before); // hearing a pad is no edit
+        // A piece from the other kit (upstream's FROM KIT): mixed, one
+        // step; Use whole kit takes them all from the kit again; Reset All
+        // Pieces puts every piece back.
+        {
+            auto *from = drums.findChild<Fx::Segmented *>("DrumFrom1");
+            auto *preset = drums.findChild<Fx::Segmented *>("DrumKitPreset");
+            auto *mixed = drums.findChild<QLabel *>("DrumKitMixed");
+            auto *whole = drums.findChild<QPushButton *>("DrumUseWholeKit");
+            auto *resetAll = drums.findChild<QPushButton *>("DrumResetAll");
+            QVERIFY(from && preset && mixed && whole && resetAll);
+            QCOMPARE(preset->current(), 0);
+            QCOMPARE(from->current(), 0);
+            QVERIFY(!mixed->isVisible() && !whole->isVisible());
+            QVERIFY(!resetAll->isEnabled());
+            QVERIFY(!drums.findChild<QLabel *>("DrumKitBlurb")->text().isEmpty());
+            QTest::mouseClick(from, Qt::LeftButton, {}, QPoint(from->width() * 3 / 4, from->height() / 2));
+            QCOMPARE(s()->editor().mt_drum_source(midi, 1), 1);
+            QCOMPARE(s()->editor().mt_drum_source(midi, 0), 0);
+            QCOMPARE(s()->undoLabel(), QStringLiteral("Drum Pieces"));
+            QCOMPARE(from->current(), 1);
+            QVERIFY(mixed->isVisible() && whole->isVisible());
+            QVERIFY(resetAll->isEnabled());
+            whole->click();
+            QCOMPARE(s()->editor().mt_drum_source(midi, 1), 0);
+            QCOMPARE(s()->undoLabel(), QStringLiteral("Drum Kit"));
+            QCOMPARE(from->current(), 0);
+            QVERIFY(!mixed->isVisible());
+            s()->undo(); // mixed again, and shown so
+            QCOMPARE(from->current(), 1);
+            QVERIFY(mixed->isVisible());
+            snare->setValue(-3);
+            resetAll->click();
+            QCOMPARE(s()->undoLabel(), QStringLiteral("Drum Pieces"));
+            QCOMPARE(s()->editor().mt_drum_source(midi, 1), 0);
+            QCOMPARE(snare->value(), 0.0);
+            QVERIFY(!resetAll->isEnabled());
+            // The other kit for the whole track: every piece from it.
+            QTest::mouseClick(preset, Qt::LeftButton, {}, QPoint(preset->width() * 3 / 4, preset->height() / 2));
+            QCOMPARE(s()->editor().mt_instrument(midi)[1], 1);
+            QCOMPARE(s()->editor().mt_drum_source(midi, 1), 1);
+            QCOMPARE(from->current(), 1);
+            QVERIFY(!mixed->isVisible());
+            s()->undo();
+            QCOMPARE(preset->current(), 0);
+            if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+                QTest::mouseClick(from, Qt::LeftButton, {}, QPoint(from->width() * 3 / 4, from->height() / 2));
+                QApplication::processEvents();
+                drums.grab().save(dir + "/instrument-drums-mixed.png");
+                s()->undo();
+            }
+        }
         // Let go by the window closing: the note stops too.
         auto *snarePad = drums.findChild<QAbstractButton *>("DrumPad1");
         QTest::mousePress(snarePad, Qt::LeftButton, {}, snarePad->rect().center());

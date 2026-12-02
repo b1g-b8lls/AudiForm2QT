@@ -121,10 +121,12 @@ Roughly by how much they'd matter to a user.
   stacked rather than upstream's three bands of dials; the waveform is
   rendered at once rather than on a worker thread (well under a
   millisecond), and the line's glow is drawn on any dark theme. Every
-  control follows undo, redo and edits from elsewhere. Not yet: the drum
-  window's per-piece "from kit" choice, its kit preset row ("mixed", Use
-  whole kit) and Reset All Pieces; level and tuning are spin boxes rather
-  than sliders
+  control follows undo, redo and edits from elsewhere. The drum window's kit
+  preset row (picking a kit takes every piece from it, levels and tuning
+  staying; "mixed" and Use whole kit when pieces come from other kits),
+  each piece's FROM KIT choice and Reset All Pieces, each one undo step as
+  upstream's ("Drum Kit", "Drum Pieces"); level and tuning are spin boxes
+  rather than sliders
 - ✅ **Tempo**: the tempo map (changes at bars, glides), a bars-and-beats
   ruler and clock
 - ✅ Clip automation lanes: volume, pan and the clip's own effect values,

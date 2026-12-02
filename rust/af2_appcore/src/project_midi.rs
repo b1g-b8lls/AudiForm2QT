@@ -316,9 +316,29 @@ impl Project {
     }
 
     /// A built-in drum kit plays the track's notes (None: back to the synth).
+    /// Plays a drum kit preset (None: the synth). As upstream's
+    /// instruments::choose_kit: a kit picked takes every piece group from
+    /// it again (levels and tunings stay, they are the mix's).
     pub fn set_drum_kit(&mut self, track: TrackId, k: Option<usize>) -> bool {
         let kit = k.and_then(|k| af2_core::drums::DrumKit::ALL.get(k).copied());
-        self.edit_track(track, "Instrument", |t| t.instrument.kit = kit)
+        self.edit_track(track, if kit.is_some() { "Drum Kit" } else { "Instrument" }, |t| {
+            if kit.is_some() {
+                for part in &mut t.instrument.kit_mix.parts {
+                    part.source = None;
+                }
+            }
+            t.instrument.kit = kit;
+        })
+    }
+
+    /// Changes a drum track's piece groups (the kit each comes from, its
+    /// level and tuning) as one undo step, "Drum Pieces".
+    pub fn edit_drum_pieces(&mut self, track: TrackId, f: impl FnOnce(&mut af2_core::drums::DrumMix, af2_core::drums::DrumKit)) -> bool {
+        self.edit_track(track, "Drum Pieces", |t| {
+            if let Some(kit) = t.instrument.kit {
+                f(&mut t.instrument.kit_mix, kit);
+            }
+        })
     }
 
     pub fn set_tempo(&mut self, bpm: f64, top: u32, unit: u32) -> bool {
@@ -449,6 +469,37 @@ mod tests {
         assert_eq!(p.midi_clip(c).unwrap().notes.len(), 1);
         p.undo();
         assert_eq!(p.midi_clip(c).unwrap().notes.len(), 2);
+    }
+
+    #[test]
+    fn drum_pieces_from_other_kits_mix_reset_and_undo() {
+        use crate::synth_params::{drum_source, set_drum_source};
+        use af2_core::drums::DrumKit;
+        let (mut p, t, _) = project();
+        assert!(p.set_drum_kit(t, Some(0)));
+        assert_eq!(p.undo_label(), Some("Drum Kit"));
+        let kit = || DrumKit::ALL[0];
+        // The snare (part 1) from the second kit: mixed, one step.
+        assert!(p.edit_drum_pieces(t, |m, k| set_drum_source(m, k, 1, 1)));
+        assert_eq!(p.undo_label(), Some("Drum Pieces"));
+        let mix = p.session.tracks[1].instrument.kit_mix;
+        assert_eq!(drum_source(&mix, kit(), 1), 1);
+        assert_eq!(drum_source(&mix, kit(), 0), 0);
+        // Its own kit again is "from the kit", not a source of its own.
+        assert!(p.edit_drum_pieces(t, |m, k| set_drum_source(m, k, 1, 0)));
+        assert!(p.session.tracks[1].instrument.kit_mix.is_default());
+        p.undo();
+        assert_eq!(drum_source(&p.session.tracks[1].instrument.kit_mix, kit(), 1), 1);
+        // Picking the kit preset takes every piece from it; levels stay.
+        p.edit_drum_pieces(t, |m, _| crate::synth_params::set_drum_part(m, 0, -6.0, 0.0));
+        assert!(p.set_drum_kit(t, Some(0)));
+        let mix = p.session.tracks[1].instrument.kit_mix;
+        assert_eq!(drum_source(&mix, kit(), 1), 0);
+        assert_eq!(crate::synth_params::drum_part(&mix, 0).0, -6.0);
+        // Reset All Pieces.
+        assert!(p.edit_drum_pieces(t, |m, _| *m = af2_core::drums::DrumMix::default()));
+        assert!(p.session.tracks[1].instrument.kit_mix.is_default());
+        assert!(!p.edit_drum_pieces(t, |m, _| *m = af2_core::drums::DrumMix::default()), "nothing to reset");
     }
 
     #[test]

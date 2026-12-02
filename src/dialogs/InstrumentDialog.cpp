@@ -190,14 +190,94 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
     const rust::Vec<int32_t> inst = ed.mt_instrument(track);
     const bool drums = inst.size() == 2 && inst[1] >= 0;
     if (drums) {
-        // A drum kit: a row per piece group with a pad to hear it, its
-        // level and its tuning (upstream's drums window).
-        auto *box = new QGroupBox(tr("Drum kit"), inner);
+        // A drum kit, as upstream's drums window: the kit preset, then a
+        // row per piece group with a pad to hear it, the kit it comes
+        // from, its level and its tuning.
+        QStringList kitNames, kitShorts, kitBlurbs;
+        for (const rust::String &k : af2::drum_kits())
+            kitNames << qs(k);
+        for (const rust::String &k : af2::drum_kit_shorts())
+            kitShorts << qs(k);
+        for (const rust::String &k : af2::drum_kit_blurbs())
+            kitBlurbs << qs(k);
+        auto *kitRow = new QHBoxLayout;
+        kitRow->setSpacing(8);
+        auto *caps = new QLabel(tr("KIT"), inner);
+        {
+            QFont f = caps->font();
+            f.setPixelSize(11);
+            f.setBold(true);
+            f.setLetterSpacing(QFont::AbsoluteSpacing, 1.5);
+            caps->setFont(f);
+            QPalette cp = caps->palette();
+            cp.setColor(QPalette::WindowText, cp.color(QPalette::Highlight));
+            caps->setPalette(cp);
+        }
+        kitRow->addWidget(caps);
+        QStringList presetTips;
+        for (const QString &b : kitBlurbs)
+            presetTips << tr("%1. Every piece comes from it (levels and tuning stay)").arg(b);
+        auto *preset = new Fx::Segmented(kitShorts, presetTips, inner);
+        preset->setObjectName("DrumKitPreset");
+        kitRow->addWidget(preset);
+        auto *mixed = new QLabel(tr("mixed"), inner);
+        mixed->setObjectName("DrumKitMixed");
+        {
+            QFont f = mixed->font();
+            f.setItalic(true);
+            mixed->setFont(f);
+            QPalette mp = mixed->palette();
+            mp.setColor(QPalette::WindowText, mp.color(QPalette::LinkVisited));
+            mixed->setPalette(mp);
+        }
+        mixed->setToolTip(tr("Some pieces come from another kit. Pick the kit again to take them all from it."));
+        kitRow->addWidget(mixed);
+        auto *whole = new QPushButton(tr("Use whole kit"), inner);
+        whole->setObjectName("DrumUseWholeKit");
+        kitRow->addWidget(whole);
+        kitRow->addStretch();
+        iv->addLayout(kitRow);
+        auto *blurb = new QLabel(inner);
+        blurb->setObjectName("DrumKitBlurb");
+        {
+            QFont f = blurb->font();
+            f.setPixelSize(11);
+            f.setItalic(true);
+            blurb->setFont(f);
+            blurb->setForegroundRole(QPalette::PlaceholderText);
+        }
+        iv->addWidget(blurb);
+        // The preset as the track has it, and whether pieces are mixed.
+        auto showKit = [this, preset, mixed, whole, blurb, kitNames, kitBlurbs] {
+            af2::Editor &e = m_project->session()->editor();
+            const rust::Vec<int32_t> in = e.mt_instrument(m_track);
+            const int k = in.size() == 2 ? in[1] : -1;
+            if (k < 0)
+                return; // not a kit any more
+            preset->setCurrent(k);
+            bool mix = false;
+            for (uint32_t p = 0; p < 6; ++p)
+                mix = mix || e.mt_drum_source(m_track, p) != k;
+            mixed->setVisible(mix);
+            whole->setVisible(mix);
+            whole->setToolTip(tr("Every piece from the %1").arg(kitNames.value(k)));
+            blurb->setText(kitBlurbs.value(k));
+        };
+        auto pickKit = [this](int k) {
+            af2::Editor &e = m_project->session()->editor();
+            if (e.mt_set_drum_kit(m_track, k))
+                m_project->notifyEdited();
+        };
+        connect(preset, &Fx::Segmented::picked, this, pickKit);
+        connect(whole, &QPushButton::clicked, this, [this, preset, pickKit] { pickKit(preset->current()); });
+        showKit();
+        m_reload.append(showKit);
+        auto *box = new QGroupBox(inner);
         auto *g = new QGridLayout(box);
         g->setHorizontalSpacing(14);
         g->setVerticalSpacing(6);
         g->setContentsMargins(10, 10, 10, 10);
-        const QStringList heads{tr("PIECE"), tr("LEVEL"), tr("TUNE")};
+        const QStringList heads{tr("PIECE"), tr("FROM KIT"), tr("LEVEL"), tr("TUNE")};
         for (int i = 0; i < heads.size(); ++i)
             g->addWidget(heading(heads[i], box), 0, i);
         int part = 0;
@@ -205,6 +285,16 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
             const QString name = qs(p);
             auto *pad = new DrumPad(project, track, ed.mt_drum_pad_key(static_cast<uint32_t>(part)), name, box);
             pad->setObjectName(QStringLiteral("DrumPad%1").arg(part));
+            QStringList fromTips;
+            for (const QString &k : kitNames)
+                fromTips << tr("%1 from the %2").arg(name, k);
+            auto *from = new Fx::Segmented(kitShorts, fromTips, box);
+            from->setObjectName(QStringLiteral("DrumFrom%1").arg(part));
+            connect(from, &Fx::Segmented::picked, this, [this, part](int k) {
+                if (m_project->session()->editor().mt_set_drum_source(m_track, static_cast<uint32_t>(part),
+                                                                       static_cast<uint32_t>(k)))
+                    m_project->notifyEdited();
+            });
             auto *level = new QDoubleSpinBox(box);
             level->setRange(-24, 12);
             level->setSingleStep(0.1);
@@ -226,7 +316,10 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
             reset->setToolTip(tr("Back to its own level and tuning"));
             reset->setFixedWidth(reset->fontMetrics().horizontalAdvance(QStringLiteral("\u21BA")) + 16);
             // Shows the part as the track has it (and on any change).
-            auto show = [this, part, level, tune, reset] {
+            auto show = [this, part, level, tune, reset, from] {
+                const int src = m_project->session()->editor().mt_drum_source(m_track, static_cast<uint32_t>(part));
+                if (src >= 0)
+                    from->setCurrent(src);
                 const rust::Vec<float> v = m_project->session()->editor().mt_drum_part(m_track, static_cast<uint32_t>(part));
                 const QSignalBlocker b1(level), b2(tune);
                 // Only what differs (leaves a box being typed in alone).
@@ -245,19 +338,43 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
             connect(tune, &QDoubleSpinBox::valueChanged, this, apply);
             connect(reset, &QPushButton::clicked, this, [this, part] { editDrum(part, 0, 0, true); });
             g->addWidget(pad, part + 1, 0);
-            g->addWidget(level, part + 1, 1);
-            g->addWidget(tune, part + 1, 2);
-            g->addWidget(reset, part + 1, 3);
+            g->addWidget(from, part + 1, 1);
+            g->addWidget(level, part + 1, 2);
+            g->addWidget(tune, part + 1, 3);
+            g->addWidget(reset, part + 1, 4);
             ++part;
         }
-        g->setColumnStretch(4, 1);
+        g->setColumnStretch(5, 1);
         iv->addWidget(box);
-        auto *hint = new QLabel(tr("Press a pad to hear it."), inner);
+        auto *foot = new QHBoxLayout;
+        auto *resetAll = new QPushButton(tr("Reset All Pieces"), inner);
+        resetAll->setObjectName("DrumResetAll");
+        resetAll->setToolTip(tr("Every piece from the kit, at its own level and tuning"));
+        connect(resetAll, &QPushButton::clicked, this, [this] {
+            if (m_project->session()->editor().mt_reset_drum_pieces(m_track))
+                m_project->notifyEdited();
+        });
+        auto showResetAll = [this, resetAll] {
+            af2::Editor &e = m_project->session()->editor();
+            const rust::Vec<int32_t> in = e.mt_instrument(m_track);
+            const int k = in.size() == 2 ? in[1] : -1;
+            bool set = false;
+            for (uint32_t p = 0; p < 6 && k >= 0; ++p) {
+                const rust::Vec<float> v = e.mt_drum_part(m_track, p);
+                set = set || e.mt_drum_source(m_track, p) != k || v[0] != 0.0f || v[1] != 0.0f;
+            }
+            resetAll->setEnabled(set);
+        };
+        showResetAll();
+        m_reload.append(showResetAll);
+        foot->addWidget(resetAll);
+        auto *hint = new QLabel(tr("Press a pad to hear it. Each piece group can come from any kit."), inner);
         QFont hf = hint->font();
         hf.setPixelSize(11);
         hint->setFont(hf);
         hint->setForegroundRole(QPalette::PlaceholderText);
-        iv->addWidget(hint);
+        foot->addWidget(hint, 1);
+        iv->addLayout(foot);
         iv->addWidget(new QLabel(tr("The synth's settings below are kept for when the track goes back to it."), inner));
     }
     // The synth, section by section.
