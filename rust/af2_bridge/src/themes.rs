@@ -75,6 +75,11 @@ pub fn theme_apply(data: &str, name: &str) -> ThemeColors {
     }
 }
 
+/// Theme `name` whole, as its theme file's JSON ("" for none).
+pub fn theme_json(data: &str, name: &str) -> String {
+    find(data, name).and_then(|t| serde_json::to_string(&t).ok()).unwrap_or_default()
+}
+
 /// A theme file's own icon, as upstream's app_icon `theme_file_icon` and
 /// pictures `theme_file` find it: a plain file name with a picture
 /// extension, carried in the theme file's `"assets"` (a `data:` URI or

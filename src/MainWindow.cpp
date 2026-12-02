@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "MainWindow.h"
+#include "chrome/ChromeFx.h"
 #include "Brand.h"
 
 #include <QAction>
@@ -510,6 +511,9 @@ void MainWindow::buildViewMenu() {
             QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
         });
     });
+    // The theme chrome's clock hears the output (its beat flash).
+    connect(m_session, &Session::levels, ChromeFx::instance(),
+            [](float l, float r) { ChromeFx::instance()->feed(std::max(l, r)); });
     connect(Theme::instance(), &Theme::changed, this, [this] {
         // Views with cached pictures redraw in the new colours.
         for (QWidget *w : findChildren<QWidget *>())

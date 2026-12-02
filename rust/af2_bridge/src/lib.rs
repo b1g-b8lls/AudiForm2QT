@@ -56,7 +56,7 @@ use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use midi_in::midi_inputs;
 use af1::{af1_find, af1_find_in, af1_import_plugins, af1_settings};
 use space::{space_layouts, space_speakers, spatialize_modes};
-use themes::{theme_apply, theme_import, theme_list, theme_save_as};
+use themes::{theme_apply, theme_import, theme_json, theme_list, theme_save_as};
 use midi::{drum_kit_blurbs, drum_kit_shorts, drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response, fx_ir_shape, fx_amp_summary, tube_meter};
 use spec::{hz_to_u, u_to_hz, SpecState};
@@ -1323,6 +1323,10 @@ mod ffi {
         fn theme_list(data: &str) -> Vec<ThemeEntry>;
         /// The theme's colours; the spectral display takes its spectrum.
         fn theme_apply(data: &str, name: &str) -> ThemeColors;
+        /// Theme `name` whole, as upstream's theme file JSON (every field:
+        /// the chrome's backdrop, glass, pictures, title, splash...); "" for
+        /// no such theme.
+        fn theme_json(data: &str, name: &str) -> String;
         fn theme_save_as(data: &str, name: &str, as_name: &str) -> Result<String>;
         fn theme_import(data: &str, path: &str) -> Result<String>;
 

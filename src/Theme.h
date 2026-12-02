@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QColor>
+#include <QJsonObject>
 #include <QList>
 #include <QObject>
 #include <QPalette>
@@ -36,6 +37,16 @@ public:
     // The widget style under the style sheet (Fusion for a drawn theme).
     QString styleName() const { return m_styleName; }
     const Colors &colors() const { return m_colors; }
+    // The current theme whole, as upstream's theme file JSON (every field
+    // the chrome draws from: backdrop, glass, pictures, title...). Empty
+    // for the System theme, which draws no chrome of its own.
+    const QJsonObject &look() const { return m_look; }
+    // A field of it: a colour ([r, g, b]; invalid when absent or null), a
+    // number, a string, a flag.
+    QColor lookColor(const char *key) const;
+    double lookNumber(const char *key, double fallback = 0) const;
+    QString lookString(const char *key) const;
+    bool lookFlag(const char *key) const;
     // Applies theme `name` (and remembers it). False when there is none.
     bool apply(const QString &name);
     void applySaved(); // the remembered theme, or System
@@ -52,6 +63,7 @@ private:
     Theme();
     QString m_name;
     Colors m_colors;
+    QJsonObject m_look;
     QPalette m_systemPalette;
     QString m_systemStyle;
     QString m_styleName;

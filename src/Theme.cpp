@@ -2,6 +2,8 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "Theme.h"
 #include "Brand.h"
+#include <QJsonDocument>
+#include <QJsonArray>
 #include "widgets/Chrome.h"
 
 #include "rust/cxx.h"
@@ -125,6 +127,11 @@ bool Theme::apply(const QString &name) {
         c.quiet = t.spectrum.empty() ? QColor(3, 5, 12) : rgb(t.spectrum[0]);
     }
     m_colors = c;
+    m_look = {};
+    if (!t.system) {
+        const rust::String j = af2::theme_json(Utf8(dataDir()), Utf8(name));
+        m_look = QJsonDocument::fromJson(QByteArray(j.data(), static_cast<qsizetype>(j.size()))).object();
+    }
     qApp->setStyleSheet(Chrome::styleSheet(c.system));
     // The window's icon in the theme's colours, as upstream's app_icon.
     {
@@ -143,6 +150,19 @@ bool Theme::apply(const QString &name) {
     Q_EMIT changed();
     return true;
 }
+
+QColor Theme::lookColor(const char *key) const {
+    const QJsonArray a = m_look.value(QLatin1String(key)).toArray();
+    return a.size() >= 3 ? QColor(a[0].toInt(), a[1].toInt(), a[2].toInt()) : QColor();
+}
+
+double Theme::lookNumber(const char *key, double fallback) const {
+    return m_look.value(QLatin1String(key)).toDouble(fallback);
+}
+
+QString Theme::lookString(const char *key) const { return m_look.value(QLatin1String(key)).toString(); }
+
+bool Theme::lookFlag(const char *key) const { return m_look.value(QLatin1String(key)).toBool(); }
 
 void Theme::applySaved() {
     const QString saved = QSettings().value("theme/name", QStringLiteral("Analog")).toString();
