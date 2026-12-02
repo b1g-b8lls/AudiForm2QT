@@ -74,6 +74,8 @@ private:
     void request(const Key &key);
     void finished(const Key &key, const QImage &image);
     void drawScale(QPainter &p, double top, double h);
+    // Over the frequency scale's column (the tools leave it alone).
+    bool overScale(QPointF pos) const;
 
     // --- The spectral selection ---
     struct Edges {

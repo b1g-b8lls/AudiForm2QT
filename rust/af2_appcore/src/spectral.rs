@@ -90,6 +90,84 @@ impl FreqScale {
         }
         start + (top - start) * (a * pos).exp_m1() / a.exp_m1()
     }
+
+    /// Scale labels for a scale `px` pixels tall: (frequency, label), at
+    /// least `gap` pixels apart, lowest first, chosen as Audiform 1
+    /// chooses them (upstream's SpecView::ticks, in Hertz).
+    pub fn ticks(&self, ny: f64, px: f32, gap: f32) -> Vec<(f64, String)> {
+        let (lo, hi) = self.bounds(ny);
+        let y_of = |f: f64| (self.pos(f, ny) as f32) * px;
+        let mut kept: Vec<(f64, f32)> = Vec::new();
+        if self.log_step == 0 {
+            // A straight scale: evenly stepped marks.
+            let span = hi - lo;
+            let want = ((px / (gap * 2.0)).floor() as f64).max(2.0);
+            let raw = span / want;
+            let p = 10f64.powf(raw.log10().floor());
+            let step = [1.0, 2.0, 5.0, 10.0]
+                .iter()
+                .map(|m| m * p)
+                .find(|s| *s >= raw)
+                .unwrap_or(raw);
+            let mut f = (lo / step).ceil() * step;
+            while f <= hi && kept.len() < 400 {
+                let fr = (f * 1000.0).round() / 1000.0;
+                let y = y_of(fr);
+                if fr > lo && fr < hi && kept.last().is_none_or(|k| (k.1 - y).abs() >= gap) {
+                    kept.push((fr, y));
+                }
+                f += step;
+            }
+        } else {
+            // Bent or log: round steps from coarse to fine, each adding the
+            // marks that still fit, only where the whole step fits so the
+            // marks stay evenly stepped.
+            let span = hi - lo;
+            let mut e = hi.max(1.0).log10().ceil() as i32;
+            while e >= -2 {
+                for m in [5.0, 2.0, 1.0] {
+                    let step = m * 10f64.powi(e);
+                    if step > hi || span / step > 4000.0 {
+                        continue;
+                    }
+                    let mut i = (lo / step).floor() + 1.0;
+                    while i * step < hi {
+                        let f = (i * step * 1000.0).round() / 1000.0;
+                        i += 1.0;
+                        if f <= lo || kept.iter().any(|k| k.0 == f) {
+                            continue;
+                        }
+                        let y = y_of(f);
+                        let room = (y_of(f - step) - y).abs().min((y - y_of(f + step)).abs());
+                        if room >= gap && kept.iter().all(|k| (k.1 - y).abs() >= gap) {
+                            kept.push((f, y));
+                        }
+                    }
+                }
+                e -= 1;
+            }
+            kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        kept.into_iter().map(|(f, _)| (f, hz_label(f))).collect()
+    }
+}
+
+/// A scale label as Audiform 1 writes it: "1.25k", "12k", "500", "62.5".
+pub fn hz_label(f: f64) -> String {
+    let trim = |s: String| {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s
+        }
+    };
+    if f >= 1000.0 {
+        format!("{}k", trim(format!("{:.2}", f / 1000.0)))
+    } else if f < 100.0 {
+        trim(format!("{:.1}", f))
+    } else {
+        format!("{:.0}", f)
+    }
 }
 
 /// The default theme's spectrum colours, quietest first.
@@ -201,6 +279,22 @@ pub fn render(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ticks_are_ordered_apart_and_labelled() {
+        for log_step in 0..=super::LOG_STEPS {
+            let s = super::FreqScale { log_step };
+            let t = s.ticks(22_050.0, 300.0, 16.0);
+            assert!(t.len() >= 3, "{log_step}: {t:?}");
+            assert!(t.windows(2).all(|w| w[0].0 < w[1].0));
+            let ys: Vec<f64> = t.iter().map(|x| s.pos(x.0, 22_050.0) * 300.0).collect();
+            assert!(ys.windows(2).all(|w| w[1] - w[0] >= 16.0 - 1e-3), "{log_step}: {t:?}");
+        }
+        assert_eq!(super::hz_label(1250.0), "1.25k");
+        assert_eq!(super::hz_label(12000.0), "12k");
+        assert_eq!(super::hz_label(500.0), "500");
+        assert_eq!(super::hz_label(62.5), "62.5");
+    }
+
     use super::*;
 
     #[test]

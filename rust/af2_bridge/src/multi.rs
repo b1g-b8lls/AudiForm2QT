@@ -39,6 +39,10 @@ pub struct Multi {
     /// Preferences for sessions: overlaps crossfade, crossfade halves bend together.
     pub auto_crossfade: bool,
     pub link_crossfades: bool,
+    /// Pre-rendered tracks' renders.
+    pub prerender: crate::prerender::Prerender,
+    /// Input monitoring's feedback guard and the headers' live states.
+    pub live: crate::monitor::Live,
 }
 
 impl Default for Multi {
@@ -53,6 +57,8 @@ impl Default for Multi {
             parked: Vec::new(),
             auto_crossfade: true,
             link_crossfades: true,
+            prerender: Default::default(),
+            live: Default::default(),
         }
     }
 }
@@ -87,6 +93,10 @@ fn mix_view(s: &Session) -> Session {
         t.mute = false;
         t.solo = false;
         t.armed = false;
+        // Monitoring goes to the engine apart; pre-render plays through
+        // the session playback hears (its renders' version is in the key).
+        t.monitor = false;
+        t.prerender = false;
         for snd in &mut t.sends {
             snd.level_db = 0.0;
             snd.pan = 0.0;
@@ -136,6 +146,7 @@ impl Editor {
             .collect();
         docs.sort();
         docs.hash(&mut h);
+        self.multi.prerender.version.hash(&mut h);
         ProgramKey::Mix(h.finish())
     }
 
@@ -143,8 +154,9 @@ impl Editor {
     pub(crate) fn mix_program(&mut self) -> af2_engine::Program {
         let rate = self.engine.as_ref().map_or(48_000, |e| e.rate);
         self.refresh_media();
-        let session = self.project().map(|p| p.session.clone()).unwrap_or_default();
-        let p = af2_engine::mix_program(&session, &|m| self.media_buffer(m), rate);
+        // Pre-rendered tracks play their renders (see `prerender`).
+        let session = self.heard_session();
+        let p = af2_engine::mix_program(&session, &|m| self.heard_media(m), rate);
         if let af2_engine::Program::Mix(m) = &p {
             self.multi.meters = m.tracks.iter().map(|t| t.meter.clone()).collect();
         }
@@ -175,7 +187,7 @@ impl Editor {
 
     /// Sends every track's fader, pan, sends and audibility, and the
     /// master, to the playing mix (no rebuild, so nothing restarts).
-    fn live_strips(&mut self) {
+    pub(crate) fn live_strips(&mut self) {
         if self.program != Some(self.mix_key()) {
             return; // a new mix is coming, built with these settings
         }
@@ -1048,8 +1060,9 @@ impl Editor {
             return Err("There is nothing to mix down (the session has no clips).".into());
         }
         let rate = p.session.rate;
-        let session = p.session.clone();
-        let program = af2_engine::mix_program(&session, &|m| self.media_buffer(m), rate);
+        // As playback hears it: pre-rendered tracks play their renders.
+        let session = self.heard_session();
+        let program = af2_engine::mix_program(&session, &|m| self.heard_media(m), rate);
         let buf = af2_engine::render(program, rate, from, to);
         let path = Path::new(path);
         let container = Container::from_path(path)

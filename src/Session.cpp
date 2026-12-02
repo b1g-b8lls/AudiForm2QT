@@ -41,6 +41,9 @@ Session::Session(QObject *parent)
     const QByteArray dir =
         (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/recordings").toUtf8();
     m_editor->rec_set_dir(rust::Str(dir.constData(), static_cast<size_t>(dir.size())));
+    const QByteArray cache =
+        (QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/prerender").toUtf8();
+    m_editor->mt_set_prerender_dir(rust::Str(cache.constData(), static_cast<size_t>(cache.size())));
 }
 
 // --- Open documents ------------------------------------------------------------
@@ -779,6 +782,17 @@ void Session::tick() {
         Q_EMIT multitrackEdited();
         Q_EMIT historyChanged();
     }
+    // Input monitoring (the inputs heard, the feedback guard) and the
+    // pre-renders (finished ones play, changed tracks render again).
+    const af2::LivePoll live = m_editor->mt_poll_live();
+    if (live.session_changed) {
+        Q_EMIT multitrackEdited();
+        Q_EMIT historyChanged();
+    }
+    if (live.changed)
+        Q_EMIT trackLiveChanged();
+    if (!live.message.empty())
+        Q_EMIT message(toQString(live.message));
     const float progress = m_editor->spec_progress();
     if (progress >= 0.0f) {
         m_wasBusy = true;

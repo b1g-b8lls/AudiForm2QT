@@ -427,6 +427,22 @@ private Q_SLOTS:
         QVERIFY2(brightest(half, img.height()) < 40, "the silent channel (R) stays dark");
         shot("spectral");
 
+        // The frequency scale: a column of its own at the right, in the
+        // panel colour (upstream's), with each band's "Hz" heading; the
+        // marks come from upstream's picker.
+        {
+            const QImage g = sv->grab().toImage();
+            const QColor panel = sv->palette().color(QPalette::Window);
+            const int x = static_cast<int>((g.width() - 3) * g.devicePixelRatio());
+            int same = 0;
+            for (int y = 0; y < g.height(); y += 4)
+                same += QColor(g.pixel(x, y)) == panel;
+            QVERIFY2(same > g.height() / 4 * 0.9, "the scale's column is the panel colour");
+            const auto ticks = af2::spectral_ticks(24000.0, 1, 200.0f, 16.0f);
+            QVERIFY(ticks.size() >= 3);
+            QVERIFY(std::any_of(ticks.begin(), ticks.end(), [](const af2::SpecTick &t) { return t.label == "1k"; }));
+        }
+
         // An edit renders again, from the new audio.
         const int before = spy.count();
         s()->setSelection(0.0, 1.0);
@@ -1742,6 +1758,28 @@ private Q_SLOTS:
         // One step back: the octave as it was.
         s()->undo();
         QCOMPARE(s()->editor().mt_synth_get(midi, "o1oct"), rust::String("0"));
+        // The drawings: the live waveform, the filter curve and the
+        // envelopes, each following its controls.
+        QVERIFY(dlg.waveform() && dlg.filterCurve() && dlg.envelopes());
+        QVERIFY(!dlg.preview().isEmpty());
+        const QVector<float> wave = dlg.preview();
+        const double at2k = dlg.filterDb(2000);
+        dlg.setControl("cut", "300");
+        QVERIFY(dlg.preview() != wave);           // the sound itself, darker
+        QVERIFY(dlg.filterDb(2000) < at2k - 6.0); // the curve falls sooner
+        const double decayEnd = dlg.envelopePath(false)[2].x();
+        dlg.setControl("ad", "3");
+        QVERIFY(dlg.envelopePath(false)[2].x() > decayEnd);
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            dlg.setControl("res", "0.7");
+            dlg.setControl("fenv", "2");
+            dlg.resize(640, 1500);
+            dlg.show();
+            QApplication::processEvents();
+            dlg.grab().save(dir + "/instrument-window.png");
+            dlg.envelopes()->grab().save(dir + "/instrument-envelopes.png");
+            dlg.hide();
+        }
         // A drum kit: each part's level.
         QVERIFY(s()->editor().mt_set_drum_kit(midi, 0));
         InstrumentDialog drums(pr(), midi, m_win);
@@ -2009,6 +2047,89 @@ private Q_SLOTS:
             QVERIFY(msg.last().value(0).toString().contains("audio device"));
             QVERIFY(!m_win->findChild<QAction *>("Record")->isChecked());
         }
+    }
+
+    void monitorInputKey() {
+        multitrackWithClip();
+        pr()->addMidiTrack();
+        TrackHeaders *heads = m_win->multitrack()->headers();
+        TrackHeader *h = heads->header(0);
+        const quint64 id = pr()->tracks()[0].id;
+        QToolButton *mon = h->monitorButton();
+        QVERIFY(mon->isVisible());
+        QVERIFY(mon->toolTip().contains("Monitor input: off"));
+        QVERIFY(mon->toolTip().contains("Ctrl+Shift"));
+        // On: it waits for the arm (outlined, not lit), warning once about feedback.
+        QSignalSpy msg(s(), &Session::message);
+        mon->click();
+        QVERIFY(s()->editor().mt_track_live(id).monitor);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Monitor Input On"));
+        QVERIFY(!mon->isChecked());
+        QVERIFY(mon->toolTip().contains("once the track is armed"));
+        QCOMPARE(msg.size(), 1);
+        QVERIFY(msg.last().value(0).toString().contains("headphones"));
+        // Armed: heard (lit).
+        h->armButton()->click();
+        QVERIFY(mon->isChecked());
+        QVERIFY(mon->toolTip().contains("heard through the track's effects"));
+        shot("monitor-lit");
+        // Undo the arm and the monitor: off again, as one step each.
+        s()->undo();
+        s()->undo();
+        QVERIFY(!s()->editor().mt_track_live(id).monitor);
+        QVERIFY(mon->toolTip().contains("Monitor input: off"));
+        // Ctrl+Shift+click: every audio track, one step; MIDI tracks keep theirs.
+        QTest::mouseClick(mon, Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier);
+        int audio = 0;
+        for (const MtTrack &t : pr()->tracks()) {
+            QCOMPARE(s()->editor().mt_track_live(t.id).monitor, !t.isMidi() && !t.isBus());
+            audio += !t.isMidi() && !t.isBus();
+        }
+        QVERIFY(audio >= 2);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Monitor Input On"));
+        QCOMPARE(msg.size(), 1); // the warning came once
+        s()->undo();
+        for (const MtTrack &t : pr()->tracks())
+            QVERIFY(!s()->editor().mt_track_live(t.id).monitor);
+        // A MIDI track has no monitor key (no audio input), but pre-render.
+        TrackHeader *midi = heads->header(pr()->tracks().size() - 1);
+        QVERIFY(midi->monitorButton()->isHidden());
+        QVERIFY(!midi->prerenderButton()->isHidden());
+    }
+
+    void prerenderKey() {
+        multitrackWithClip();
+        TrackHeader *h = m_win->multitrack()->headers()->header(0);
+        const quint64 id = pr()->tracks()[0].id;
+        QToolButton *pre = h->prerenderButton();
+        QVERIFY(pre->isVisible());
+        QVERIFY(pre->toolTip().contains("render this track's clips and effects ahead"));
+        pre->click();
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Pre-render"));
+        af2::TrackLive l = s()->editor().mt_track_live(id);
+        QVERIFY(l.prerender);
+        QVERIFY(pre->toolTip().contains("Click to stop pre-rendering."));
+        // The render runs in the background and then plays.
+        QTRY_VERIFY_WITH_TIMEOUT(s()->editor().mt_track_live(id).status == 1, 20000);
+        QTRY_VERIFY(pre->isChecked());
+        QVERIFY(pre->toolTip().startsWith("Pre-rendered: playback uses the rendered track"));
+        shot("prerender-ready");
+        // A change to the sound: rendered again (the Rust tests follow it
+        // going stale in between; a cached render may be found at once).
+        pr()->split(pr()->clips()[0].id, 2.0);
+        QTest::qWait(40);
+        QTRY_VERIFY_WITH_TIMEOUT(s()->editor().mt_track_live(id).status == 1, 20000);
+        // Undo: the split, then pre-render off.
+        s()->undo();
+        s()->undo();
+        l = s()->editor().mt_track_live(id);
+        QVERIFY(!l.prerender);
+        QCOMPARE(int(l.status), 0);
+        QVERIFY(!pre->isChecked());
+        QVERIFY(pre->toolTip().startsWith("Pre-render: render this track's"));
+        // The words while it renders.
+        QVERIFY(TrackHeader::prerenderTip(2, 0.42f).contains("rendering, 42% done"));
+        QVERIFY(TrackHeader::prerenderTip(3, -1).contains("waiting"));
     }
 
     void loadFailureKeepsTheFile() {

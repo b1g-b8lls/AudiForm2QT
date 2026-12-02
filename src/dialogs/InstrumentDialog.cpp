@@ -4,6 +4,7 @@
 
 #include "Project.h"
 #include "Session.h"
+#include "fx/FxWidgets.h"
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -15,12 +16,16 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
+#include <QPainterPath>
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
+#include <complex>
 
 namespace {
 QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
@@ -38,6 +43,57 @@ double toPos(double v, double lo, double hi, bool log) {
 double fromPos(int p, double lo, double hi, bool log) {
     const double f = p / double(kSteps);
     return log && lo > 0 ? lo * std::pow(hi / lo, f) : lo + f * (hi - lo);
+}
+
+// A picture drawn by a function (the waveform, the filter curve, the
+// envelopes), a fixed height and as wide as it is given.
+class Drawing : public QWidget {
+public:
+    using Paint = std::function<void(QPainter &, const QRectF &)>;
+    Drawing(QSize hint, Paint paint, QWidget *parent) : QWidget(parent), m_hint(hint), m_paint(std::move(paint)) {
+        setMinimumSize(hint.width() / 2, hint.height());
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+    QSize sizeHint() const override { return m_hint; }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        m_paint(p, QRectF(rect()));
+    }
+
+private:
+    QSize m_hint;
+    Paint m_paint;
+};
+
+// The drawings' height (upstream's two dial rows and the gap between)
+// and the filter curve's width.
+constexpr int kDrawH = 150, kCurveW = 138;
+
+void setPx(QPainter &p, double px) {
+    QFont f = p.font();
+    f.setPixelSize(static_cast<int>(px));
+    p.setFont(f);
+}
+
+// The drawing's frame: a dark screen with a faint grid (synth_ui.rs `screen`).
+void drawScreen(QPainter &p, const QRectF &r, const Fx::Colors &c) {
+    p.setPen(QPen(Fx::alpha(c.border, 200), 1));
+    p.setBrush(c.well);
+    p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+    p.setPen(QPen(Fx::alpha(c.dim, 28), 1));
+    for (int k = 1; k < 4; ++k) {
+        const double y = r.top() + r.height() * k / 4.0;
+        p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
+    }
+    p.setBrush(Qt::NoBrush);
+}
+
+void label(QPainter &p, const QRectF &r, Qt::Alignment a, const QString &t, const QColor &col) {
+    p.setPen(col);
+    p.drawText(r.adjusted(6, 4, -6, -4), static_cast<int>(a), t);
 }
 } // namespace
 
@@ -185,6 +241,45 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
         }
         }
     }
+    // The drawings, where upstream has them: the Waveform after the
+    // source's sections, the filter's curve beside its controls, the two
+    // envelopes on one drawing after theirs.
+    auto boxOf = [&sections](const char *sec) -> QWidget * {
+        QGridLayout *g = sections.value(QString::fromLatin1(sec));
+        return g ? g->parentWidget() : nullptr;
+    };
+    auto after = [iv](QWidget *w, QWidget *box) {
+        const int at = w ? iv->indexOf(w) : -1;
+        iv->insertWidget(at < 0 ? iv->count() : at + 1, box);
+    };
+    {
+        auto *box = new QGroupBox(tr("Waveform"), inner);
+        auto *l = new QVBoxLayout(box);
+        m_wave = new Drawing(QSize(440, kDrawH), [this](QPainter &p, const QRectF &r) { paintWave(p, r); }, box);
+        m_wave->setObjectName(QStringLiteral("SynthWaveform"));
+        m_wave->setToolTip(tr("The synth's sound for a held A3 at sustain, and the sound before the filter"));
+        l->addWidget(m_wave);
+        after(boxOf("Tone"), box);
+    }
+    if (QGridLayout *g = sections.value(QStringLiteral("Filter"))) {
+        m_filter = new Drawing(QSize(kCurveW, kDrawH), [this](QPainter &p, const QRectF &r) { paintFilter(p, r); },
+                               g->parentWidget());
+        m_filter->setObjectName(QStringLiteral("SynthFilterCurve"));
+        m_filter->setFixedWidth(kCurveW);
+        m_filter->setToolTip(tr("The filter's response, 20 Hz to 20 kHz"));
+        g->addWidget(m_filter, 0, 3, g->rowCount(), 1, Qt::AlignTop);
+    }
+    {
+        auto *box = new QGroupBox(tr("Envelopes"), inner);
+        auto *l = new QVBoxLayout(box);
+        m_env = new Drawing(QSize(440, 110), [this](QPainter &p, const QRectF &r) { paintEnv(p, r); }, box);
+        m_env->setObjectName(QStringLiteral("SynthEnvelopes"));
+        m_env->setToolTip(tr("The amp envelope, and the filter envelope (dashed) when it moves the filter or the sync sweep"));
+        l->addWidget(m_env);
+        after(boxOf("Filter Envelope"), box);
+    }
+    refreshDrawings();
+    connect(project, &Project::changed, this, &InstrumentDialog::refreshDrawings);
     iv->addStretch();
     auto *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
@@ -194,7 +289,7 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
     auto *v = new QVBoxLayout(this);
     v->addWidget(scroll, 1);
     v->addWidget(buttons);
-    resize(520, 640);
+    resize(640, 720);
 }
 
 void InstrumentDialog::edit(const QString &key, const QString &value, bool final) {
@@ -205,6 +300,7 @@ void InstrumentDialog::edit(const QString &key, const QString &value, bool final
     }
     ed.mt_synth_set(m_track, Utf8(key), Utf8(value));
     m_project->notifyLive();
+    refreshDrawings();
     if (final) {
         m_gesture = false;
         if (ed.mt_end_drag("Synth settings"))
@@ -231,4 +327,208 @@ void InstrumentDialog::setControl(const QString &key, const QString &value) {
     const rust::String now = m_project->session()->editor().mt_synth_get(m_track, Utf8(key));
     if (auto f = m_show.value(key))
         f(qs(now));
+}
+
+// ---- The drawings (upstream's synth_ui.rs)
+
+void InstrumentDialog::refreshDrawings() {
+    const rust::Vec<float> v = m_project->session()->editor().mt_synth_preview(m_track);
+    m_preview = QVector<float>(v.begin(), v.end());
+    for (QWidget *w : {m_wave, m_filter, m_env})
+        if (w)
+            w->update();
+}
+
+double InstrumentDialog::num(const char *key) const {
+    return qs(m_project->session()->editor().mt_synth_get(m_track, key)).toDouble();
+}
+
+QString InstrumentDialog::text(const char *key) const {
+    return qs(m_project->session()->editor().mt_synth_get(m_track, key));
+}
+
+// The waveform screen: the output, and the filter's effect as a ghost of
+// the sound before it (`scope`).
+void InstrumentDialog::paintWave(QPainter &p, const QRectF &rect) {
+    const Fx::Colors c = Fx::Colors::of(palette());
+    drawScreen(p, rect, c);
+    const double mid = rect.center().y();
+    p.setPen(QPen(Fx::alpha(c.dim, 60), 1));
+    p.drawLine(QPointF(rect.left(), mid), QPointF(rect.right(), mid));
+    const qsizetype n = m_preview.size() / 2;
+    const float *out = m_preview.constData(), *open = out + n;
+    float peak = 1e-4f;
+    for (float v : m_preview)
+        peak = std::max(peak, std::abs(v));
+    const QRectF inner = rect.adjusted(6, 18, -6, -18);
+    auto trace = [&](const float *v) {
+        QPainterPath path;
+        const qsizetype cnt = std::max<qsizetype>(n, 2);
+        // At most about two points per pixel.
+        const double step = std::max(1.0, cnt / (inner.width() * 2.0));
+        for (double i = 0; static_cast<qsizetype>(i) < n; i += step) {
+            const auto k = static_cast<qsizetype>(i);
+            const QPointF pt(inner.left() + inner.width() * k / double(cnt - 1), mid - v[k] / peak * inner.height() * 0.5);
+            if (k == 0)
+                path.moveTo(pt);
+            else
+                path.lineTo(pt);
+        }
+        return path;
+    };
+    bool any = false;
+    for (qsizetype i = 0; i < n; ++i)
+        any = any || std::abs(out[i]) > 1e-5f;
+    p.setBrush(Qt::NoBrush);
+    if (n > 0) {
+        p.setPen(QPen(Fx::alpha(c.dim, 110), 1));
+        p.drawPath(trace(open));
+    }
+    setPx(p, 11);
+    if (any) {
+        const QPainterPath path = trace(out);
+        if (c.dark) {
+            // The theme's glow (upstream's default strength).
+            p.setPen(QPen(Fx::alpha(c.accent, 40), 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            p.drawPath(path);
+        }
+        p.setPen(QPen(c.accent, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPath(path);
+    } else {
+        p.setPen(c.dim);
+        p.drawText(rect, Qt::AlignCenter, n == 0 ? QStringLiteral("…") : tr("silent at sustain"));
+    }
+    setPx(p, 10);
+    label(p, rect, Qt::AlignLeft | Qt::AlignTop, tr("A3 held"), c.dim);
+    label(p, rect, Qt::AlignRight | Qt::AlignTop, tr("out"), c.accent);
+    label(p, rect, Qt::AlignRight | Qt::AlignBottom, tr("before filter"), Fx::alpha(c.dim, 200));
+}
+
+// |H| of the filter at `f` Hz (analog prototypes of the two filters) and
+// the low cut's one pole (`response`, `low_cut`), in dB.
+double InstrumentDialog::filterDb(double f) const {
+    using C = std::complex<double>;
+    const double w = f / std::max(1.0, num("cut"));
+    const double res = std::clamp(num("res"), 0.0, 1.0);
+    const QString type = text("ftype");
+    const C s(0.0, w);
+    double mag;
+    if (text("fkind") != QLatin1String("Ladder")) {
+        const double k = 2.0 - 1.9 * res;
+        const C den(1.0 - w * w, k * w);
+        const C nu = type == QLatin1String("BandPass") ? s : type == QLatin1String("HighPass") ? s * s : C(1.0);
+        mag = std::abs(nu / den);
+    } else {
+        const double k = 3.96 * res;
+        const C g = 1.0 / C(1.0, w); // one stage
+        const C g2 = g * g, g4 = g2 * g2;
+        const C den = 1.0 + k * g4;
+        C nu;
+        if (type == QLatin1String("BandPass"))
+            nu = 4.0 * (g2 - 2.0 * g2 * g + g4);
+        else if (type == QLatin1String("HighPass"))
+            nu = (1.0 - g) * (1.0 - g) * (1.0 - g) * (1.0 - g);
+        else
+            nu = g4;
+        mag = std::abs(nu / den) * (1.0 + 0.6 * k);
+    }
+    if (const double fc = num("lowcut"); fc > 0) {
+        const double x = f / fc;
+        mag *= x / std::sqrt(1.0 + x * x);
+    }
+    return 20.0 * std::log10(std::max(mag, 1e-6));
+}
+
+// The filter's curve: +24 to -48 dB over 20 Hz to 20 kHz, the 0 dB line
+// and the cutoff marked, a soft wash under the curve (`filter_curve`).
+void InstrumentDialog::paintFilter(QPainter &p, const QRectF &rect) {
+    const Fx::Colors c = Fx::Colors::of(palette());
+    drawScreen(p, rect, c);
+    const double lo = std::log(20.0), hi = std::log(20000.0), top = 24.0, bot = -48.0;
+    auto yOf = [&](double db) {
+        const double t = std::clamp((db - top) / (bot - top), 0.0, 1.0);
+        return rect.top() + 4.0 + t * (rect.height() - 8.0);
+    };
+    p.setPen(QPen(Fx::alpha(c.dim, 70), 1));
+    p.drawLine(QPointF(rect.left(), yOf(0)), QPointF(rect.right(), yOf(0)));
+    const double cut = num("cut");
+    const double fx = rect.left() + rect.width() * (std::log(std::max(cut, 20.0)) - lo) / (hi - lo);
+    p.setPen(QPen(Fx::alpha(c.accent, 60), 1));
+    p.drawLine(QPointF(fx, rect.top()), QPointF(fx, rect.bottom()));
+    constexpr int n = 96;
+    QPainterPath line, wash;
+    wash.moveTo(rect.left(), rect.bottom());
+    for (int k = 0; k <= n; ++k) {
+        const double u = k / double(n);
+        const QPointF pt(rect.left() + rect.width() * u, yOf(filterDb(std::exp(lo + (hi - lo) * u))));
+        if (k == 0)
+            line.moveTo(pt);
+        else
+            line.lineTo(pt);
+        wash.lineTo(pt);
+    }
+    wash.lineTo(rect.right(), rect.bottom());
+    wash.closeSubpath();
+    p.save();
+    p.setClipRect(rect.adjusted(1, 1, -1, -1));
+    p.fillPath(wash, Fx::alpha(c.accent, 26));
+    p.setPen(QPen(c.accent, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(line);
+    p.restore();
+    setPx(p, 10);
+    label(p, rect, Qt::AlignLeft | Qt::AlignTop, Fx::fmtUnit(cut, QStringLiteral("Hz")), c.dim);
+}
+
+// An envelope as upstream draws it: attack, decay to sustain, held, then
+// the release; both envelopes on one time scale (the longer attack +
+// decay + release, plus a quarter for the hold). Points in 0..1; the
+// first point's x after the path is where the note lets go.
+QList<QPointF> InstrumentDialog::envelopePath(bool filter) const {
+    const double amp[4] = {num("aa"), num("ad"), num("as"), num("ar")};
+    const double filt[4] = {num("fa"), num("fd"), num("fs"), num("fr")};
+    const double hold = 0.25;
+    auto span = [](const double *e) { return e[0] + e[1] + e[3]; };
+    const double total = std::max(std::max(span(amp), span(filt)) * (1.0 + hold), 0.05);
+    const double held = std::max(amp[0] + amp[1], filt[0] + filt[1]) + total * hold / (1.0 + hold);
+    const double *e = filter ? filt : amp;
+    const double a = std::max(e[0], 0.0005), d = std::max(e[1], 0.001), s = e[2], r = std::max(e[3], 0.001);
+    auto lvl = [&](double t) { return t < a ? t / a : t < a + d ? 1.0 - (1.0 - s) * (t - a) / d : s; };
+    auto to = [&](double t, double v) { return QPointF(std::min(t / total, 1.0), std::clamp(v, 0.0, 1.0)); };
+    return {to(0, 0),
+            to(std::min(a, held), lvl(std::min(a, held))),
+            to(std::min(a + d, held), lvl(std::min(a + d, held))),
+            to(held, lvl(held)),
+            to(held + r, 0),
+            to(held, 0)};
+}
+
+// Both envelopes: the amp's lit, the filter's dashed in the second accent
+// when it moves something (`env_drawing`).
+void InstrumentDialog::paintEnv(QPainter &p, const QRectF &rect) {
+    const Fx::Colors c = Fx::Colors::of(palette());
+    drawScreen(p, rect, c);
+    auto map = [&](const QPointF &u) {
+        return QPointF(rect.left() + 4.0 + (rect.width() - 8.0) * u.x(), rect.bottom() - 6.0 - (rect.height() - 14.0) * u.y());
+    };
+    auto path = [&](bool filter) {
+        QList<QPointF> pts = envelopePath(filter);
+        pts.removeLast(); // the let-go mark
+        QPainterPath pp(map(pts[0]));
+        for (qsizetype i = 1; i < pts.size(); ++i)
+            pp.lineTo(map(pts[i]));
+        return pp;
+    };
+    const double x = map(envelopePath(false).last()).x();
+    p.setPen(QPen(Fx::alpha(c.dim, 50), 1));
+    p.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
+    if (num("fenv") != 0.0 || num("sweep") != 0.0) {
+        QPen dash(c.accentAlt, 1.2);
+        dash.setDashPattern({4.0 / 1.2, 3.0 / 1.2});
+        p.setPen(dash);
+        p.drawPath(path(true));
+    }
+    p.setPen(QPen(c.accent, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPath(path(false));
+    setPx(p, 10);
+    label(p, rect, Qt::AlignRight | Qt::AlignTop, tr("amp / filter"), c.dim);
 }

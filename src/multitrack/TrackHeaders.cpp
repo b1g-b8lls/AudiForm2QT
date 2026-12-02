@@ -3,6 +3,7 @@
 #include "multitrack/TrackHeaders.h"
 
 #include "Prefs.h"
+#include "Theme.h"
 #include "dialogs/InstrumentDialog.h"
 
 #include <QActionGroup>
@@ -81,6 +82,125 @@ QFont smallFont(const QFont &f) {
     s.setPointSizeF(std::max(7.0, f.pointSizeF() * 0.82));
     return s;
 }
+
+// Monitor Input's and Pre-render's keys: the header key, styled as the
+// rest, with their state painted over it as upstream's (monitor_key,
+// prerender_key): Monitor lit in the meters' green when the input is
+// heard, outlined in it while it waits for the arm; Pre-render's "R"
+// grey while waiting, filling with amber as it renders, green once the
+// render plays.
+class LiveKey : public QToolButton {
+public:
+    enum Kind { Monitor, Prerender };
+    LiveKey(Kind kind, QWidget *parent) : QToolButton(parent), m_kind(kind) {
+        setObjectName("HeadKey");
+        setFixedSize(kKey, kKey);
+        setCheckable(true);
+        setFocusPolicy(Qt::NoFocus);
+        if (kind == Monitor) {
+            setIcon(Chrome::icon(Chrome::Glyph::Monitor));
+            setIconSize(QSize(13, 13));
+        }
+    }
+    // Monitor: `on` and `armed`. Pre-render: `status` 0 off, 1 rendered,
+    // 2 rendering (`progress` 0..1), 3 waiting.
+    void setLive(bool on, bool armed, int status, float progress) {
+        m_on = on;
+        m_armed = armed;
+        m_status = status;
+        m_progress = progress;
+        setChecked(m_kind == Monitor ? on && armed : status == 1);
+        update();
+    }
+    // The modifiers of the click that just happened (or held now).
+    Qt::KeyboardModifiers clickModifiers() const { return m_mods | QGuiApplication::keyboardModifiers(); }
+
+protected:
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        m_mods = e->modifiers();
+        QToolButton::mouseReleaseEvent(e);
+        m_mods = {};
+    }
+    void paintEvent(QPaintEvent *e) override {
+        QToolButton::paintEvent(e);
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const QColor bg = palette().color(QPalette::Window);
+        const QColor text = palette().color(QPalette::WindowText);
+        const bool hot = underMouse();
+        if (m_kind == Monitor) {
+            const Theme::Colors &tc = Theme::instance()->colors();
+            const QColor col = tc.meterLow.isValid() ? tc.meterLow : QColor(80, 200, 100);
+            if (!m_on)
+                return; // the plain key
+            if (m_armed) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(col);
+                p.drawRoundedRect(r, 2, 2);
+            } else {
+                p.setPen(QPen(col, 1.5));
+                p.setBrush(Qt::NoBrush);
+                p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 2, 2);
+            }
+            const qreal dpr = devicePixelRatioF();
+            QPixmap pm = Chrome::icon(Chrome::Glyph::Monitor).pixmap(iconSize(), dpr);
+            {
+                QPainter t(&pm);
+                t.setCompositionMode(QPainter::CompositionMode_SourceIn);
+                t.fillRect(pm.rect(), m_armed ? bg : col);
+            }
+            const QSizeF sz = QSizeF(pm.size()) / pm.devicePixelRatio();
+            p.drawPixmap(QPointF((width() - sz.width()) / 2, (height() - sz.height()) / 2), pm);
+            return;
+        }
+        static const QColor ready(90, 210, 120), rendering(240, 175, 55), waiting(170, 170, 170);
+        QColor ink = hot ? text : palette().color(QPalette::PlaceholderText);
+        switch (m_status) {
+        case 1:
+            p.setPen(Qt::NoPen);
+            p.setBrush(ready);
+            p.drawRoundedRect(r, 2, 2);
+            ink = bg;
+            break;
+        case 2: {
+            QColor fill = rendering;
+            fill.setAlpha(170);
+            QRectF f = r;
+            f.setWidth(r.width() * std::clamp(double(m_progress), 0.0, 1.0));
+            p.setPen(Qt::NoPen);
+            p.setBrush(fill);
+            p.drawRoundedRect(f, 2, 2);
+            p.setPen(rendering);
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r, 2, 2);
+            ink = hot ? text : rendering;
+            break;
+        }
+        case 3:
+            p.setPen(waiting);
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r, 2, 2);
+            ink = waiting;
+            break;
+        default:
+            break;
+        }
+        QFont f = font();
+        f.setPixelSize(10);
+        f.setBold(true);
+        p.setFont(f);
+        p.setPen(ink);
+        p.drawText(rect(), Qt::AlignCenter, QStringLiteral("R"));
+    }
+
+private:
+    Kind m_kind;
+    bool m_on = false, m_armed = false;
+    int m_status = 0;
+    float m_progress = -1;
+    Qt::KeyboardModifiers m_mods;
+};
 
 QWidget *row(QWidget *parent, QHBoxLayout **h) {
     auto *w = new QWidget(parent);
@@ -176,9 +296,37 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     m_input->setFont(small);
     m_input->setToolTip(tr("Where it records from"));
     m_polarity = key(m_inRow, Chrome::Glyph::Polarity, tr("Invert polarity"));
+    // Monitor Input beside the input it listens to, then Pre-render, then
+    // polarity (upstream's order; a MIDI track has Pre-render alone).
+    m_monitor = new LiveKey(LiveKey::Monitor, m_inRow);
+    m_prerender = new LiveKey(LiveKey::Prerender, m_inRow);
     h->addWidget(glyphLabel(m_inRow, Chrome::Glyph::In, tr("Input")));
     h->addWidget(m_input, 1);
+    h->addWidget(m_monitor);
+    h->addWidget(m_prerender);
     h->addWidget(m_polarity);
+    connect(m_monitor, &QToolButton::clicked, this, [this] {
+        const Qt::KeyboardModifiers mods = static_cast<LiveKey *>(m_monitor)->clickModifiers();
+        const bool all = (mods & Qt::ControlModifier) && (mods & Qt::ShiftModifier);
+        const bool on = !m_monitorOn;
+        if (m_project->session()->editor().mt_set_monitor(m_track.id, on, all)) {
+            m_project->notifyEdited();
+            // Once a run: speakers feed back into the microphone.
+            static bool warned = false;
+            if (on && !warned) {
+                warned = true;
+                Q_EMIT m_project->session()->message(
+                    tr("Monitoring plays the input straight back out: use headphones, and keep them away from the "
+                       "microphone (it can still howl). If it feeds back, monitoring turns itself off."));
+            }
+        }
+        refreshLive();
+    });
+    connect(m_prerender, &QToolButton::clicked, this, [this] {
+        if (m_project->session()->editor().mt_set_prerender(m_track.id, !m_prerenderOn))
+            m_project->notifyEdited();
+        refreshLive();
+    });
     input->fill = [this] {
         const QSignalBlocker b(m_input);
         const QString cur = m_input->currentData().toString();
@@ -365,6 +513,8 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     m_mono->setChecked(o.mono);
     m_polarity->setChecked(o.polarity);
     m_polarity->setVisible(!t.isMidi());
+    m_monitor->setVisible(!t.isMidi());
+    refreshLive();
     if (!m_volume->isSliderDown())
         m_volume->setValue(t.volumeDb <= -60 ? -600 : static_cast<int>(std::lround(t.volumeDb * 10)));
     if (!m_pan->isSliderDown())
@@ -417,6 +567,41 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     fitRows();
     QWidget::show();
     update();
+}
+
+void TrackHeader::refreshLive() {
+    const af2::TrackLive l = m_project->session()->editor().mt_track_live(m_track.id);
+    m_monitorOn = l.monitor;
+    m_prerenderOn = l.prerender;
+    const QSignalBlocker b1(m_monitor), b2(m_prerender);
+    static_cast<LiveKey *>(m_monitor)->setLive(l.monitor, l.armed, 0, -1);
+    static_cast<LiveKey *>(m_prerender)->setLive(l.prerender, false, l.status, l.progress);
+    m_monitor->setToolTip(
+        !l.monitor ? tr("Monitor input: off. Click to hear this track's input live through its effects, fader and pan "
+                        "while it is armed (R). Recordings stay dry. Use headphones: speakers feed back into the "
+                        "microphone. (Ctrl+Shift: every audio track)")
+        : l.armed  ? tr("Monitor input: on, heard through the track's effects. Click to turn it off.")
+                   : tr("Monitor input: on, heard once the track is armed (R). Click to turn it off."));
+    m_prerender->setToolTip(prerenderTip(l.status, l.progress));
+}
+
+QString TrackHeader::prerenderTip(int status, float progress) {
+    const QString stop = tr("Click to stop pre-rendering.");
+    switch (status) {
+    case 1:
+        return tr("Pre-rendered: playback uses the rendered track, so its effects rest.") + ' ' + stop;
+    case 2:
+        if (progress >= 0)
+            return tr("Pre-render: rendering, %1% done. The live track plays until it is ready.")
+                       .arg(std::lround(progress * 100)) +
+                   ' ' + stop;
+        return tr("Rendering the track's clips and effects. The live track plays until it is ready.") + ' ' + stop;
+    case 3:
+        return tr("Pre-render is on and waiting to render.") + ' ' + stop;
+    default:
+        return tr("Pre-render: render this track's clips and effects ahead, so heavy plug-ins rest during playback. "
+                  "Renders again after any change.");
+    }
 }
 
 void TrackHeader::resizeEvent(QResizeEvent *) { fitRows(); }
@@ -809,6 +994,11 @@ TrackHeaders::TrackHeaders(Project *project, QWidget *parent) : QWidget(parent),
     setFixedWidth(kWidth);
     connect(project, &Project::changed, this, &TrackHeaders::reload);
     connect(project, &Project::loaded, this, &TrackHeaders::reload);
+    // A render's progress, a render ready: just those keys.
+    connect(project->session(), &Session::trackLiveChanged, this, [this] {
+        for (TrackHeader *h : std::as_const(m_headers))
+            h->refreshLive();
+    });
     reload();
 }
 

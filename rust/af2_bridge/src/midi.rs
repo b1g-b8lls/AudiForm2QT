@@ -428,6 +428,17 @@ impl Editor {
         self.mt_edited(true);
     }
 
+    /// The Instrument window's waveform (`synth_preview`): the sound and
+    /// the sound before the filter, one after the other.
+    pub(crate) fn mt_synth_preview(&self, track: u64) -> Vec<f32> {
+        let Some(t) = self.multi.project.as_ref().and_then(|p| p.session.tracks.iter().find(|t| t.id == track)) else {
+            return Vec::new();
+        };
+        let (mut out, open) = synth_preview(&t.instrument);
+        out.extend(open);
+        out
+    }
+
     pub(crate) fn mt_set_metronome(&mut self, on: bool) -> bool {
         let ok = self.multi.project.as_mut().is_some_and(|p| p.set_metronome(on));
         self.mt_edited(ok)
@@ -459,8 +470,105 @@ impl Editor {
     }
 }
 
+/// The preview's note (A3) and sample rate.
+const PREVIEW_PITCH: u8 = 57;
+const PREVIEW_RATE: u32 = 48_000;
+
+/// The voice's sound for a held A3 once its envelopes have settled, and
+/// the same with the filter wide open (the ghost), from the same sample
+/// (upstream's synth_ui.rs `render_preview`): rendered with the synth's own
+/// engine, the LFO, chorus and echo left out so the shape holds still.
+/// Two cycles of its lowest part, from a rising zero.
+pub(crate) fn synth_preview(inst: &af2_core::midi::Instrument) -> (Vec<f32>, Vec<f32>) {
+    use af2_core::synth_model::{FilterKind, FilterType};
+    use af2_engine::synth::{note, Synth};
+    let mut still = *inst;
+    still.ext.lfo_depth = 0.0;
+    still.ext.chorus = 0.0;
+    still.ext.echo = 0.0;
+    still.ext.glide = 0.0;
+    let mut open = still;
+    open.cutoff = 18_000.0;
+    open.resonance = 0.0;
+    open.ext.filter_type = FilterType::LowPass;
+    open.ext.filter_kind = FilterKind::Classic;
+    open.ext.drive = 0.0;
+    open.ext.filter_env = 0.0;
+    open.ext.key_track = 0.0;
+    open.ext.vel_filter = 0.0;
+    open.ext.lfo_filter = 0.0;
+    open.ext.accent = 0.0;
+
+    let n = note(0.0, 1.0e4, PREVIEW_PITCH, 100, 0.0);
+    let x = inst.ext;
+    let semis = |o: i8, s: i8, cents: f32| 2f32.powf((f32::from(o) * 12.0 + f32::from(s) + cents / 100.0) / 12.0);
+    let r1 = semis(x.osc1_octave, x.osc1_semi, x.osc1_fine);
+    let r2 = semis(x.osc2_octave, x.osc2_semi, 0.0);
+    let mut lo = r1;
+    if x.osc2_level > 0.0 && !x.sync {
+        lo = lo.min(r2);
+    }
+    if x.sub > 0.0 {
+        lo = lo.min(r1 * 0.5);
+    }
+    let rate = PREVIEW_RATE as f32;
+    let period = (rate / (n.freq * lo).max(10.0)).clamp(8.0, 6000.0);
+    let span = (2.0 * period).round() as usize;
+    // Past the attacks and decays, so both envelopes sit at sustain.
+    let settle = f64::from((inst.attack + inst.decay).max(x.f_attack + x.f_decay).clamp(0.0, 20.0)) + 0.05;
+    let warm = (0.03 * rate) as usize;
+    let len = warm + period.ceil() as usize + span + 4;
+    let run = |i: af2_core::midi::Instrument| -> Vec<f32> {
+        let mut s = Synth::new(i, vec![n], PREVIEW_RATE);
+        let mut l = vec![0.0f32; len];
+        let mut r = vec![0.0f32; len];
+        s.render(settle, 1.0 / f64::from(PREVIEW_RATE), &mut l, &mut r);
+        l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect()
+    };
+    let out = run(still);
+    let dry = run(open);
+    // Start on the steepest rising crossing of the middle within a cycle.
+    let p = period.ceil() as usize;
+    let mid = out[warm..warm + p].iter().sum::<f32>() / p as f32;
+    let mut start = warm;
+    let mut best = f32::MIN;
+    for i in warm.max(1)..warm + p {
+        if out[i - 1] < mid && out[i] >= mid {
+            let slope = out[i] - out[i - 1];
+            if slope > best {
+                best = slope;
+                start = i;
+            }
+        }
+    }
+    let end = (start + span).min(len);
+    (out[start..end].iter().map(|v| v - mid).collect(), dry[start..end].to_vec())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_synth_preview_holds_two_cycles_and_follows_the_filter() {
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        let t = e.mt_add_midi_track();
+        let v = e.mt_synth_preview(t);
+        assert!(!v.is_empty() && v.len().is_multiple_of(2));
+        let peak = v.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(peak > 1e-3 && peak.is_finite(), "peak {peak}");
+        for m in af2_core::synth_model::SynthModel::ALL {
+            let t0 = std::time::Instant::now();
+            let (out, open) = super::synth_preview(&m.preset());
+            assert!(!out.is_empty() && out.len() == open.len(), "{m:?}");
+            assert!(t0.elapsed().as_millis() < 500, "{m:?} is quick enough to redo on a change");
+        }
+        e.mt_begin_live();
+        assert!(e.mt_synth_set(t, "cut", "200"));
+        e.mt_end_drag("Synth settings");
+        assert_ne!(e.mt_synth_preview(t), v, "a lower cutoff changes the sound");
+        assert!(e.mt_synth_preview(99_999).is_empty());
+    }
+
     #[test]
     fn a_midi_track_clip_and_notes() {
         let mut e = crate::new_editor_for_tests();

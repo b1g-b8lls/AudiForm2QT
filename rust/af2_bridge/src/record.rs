@@ -182,7 +182,7 @@ impl Editor {
             .is_some_and(|p| p.edit_track(track, "Track input", |t| t.record_from = value))
     }
 
-    fn source_for(&self, track: TrackId) -> RecordSource {
+    pub(crate) fn source_for(&self, track: TrackId) -> RecordSource {
         parse_source(&self.rec_track_line(track))
             .filter(|_| !self.rec_track_line(track).is_empty())
             .unwrap_or_else(|| self.default_source())

@@ -30,15 +30,14 @@ constexpr int kDefaultFft = 2048;
 constexpr int kMaxChannels = 16;  // upstream's SPEC_MAX_CH
 // Pictures larger than this are drawn scaled up (cost grows with width).
 constexpr int kMaxCols = 4096, kMaxRows = 1024;
-constexpr double kLabelHz[] = {20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000};
+// The frequency scale's column at the right (upstream's SCALE_W).
+constexpr double kScaleW = 46.0;
 // How near an outline edge the pointer must be to take it (upstream's GRAB).
 constexpr double kGrab = 5.0;
 // A press must move this far to start a shape.
 constexpr double kDragThreshold = 3.0;
 
-QString hzLabel(double hz) {
-    return hz >= 1000 ? QStringLiteral("%1k").arg(hz / 1000.0, 0, 'g', 3) : QString::number(hz, 'g', 3);
-}
+QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
 // Upstream's action bar: (label, tooltip, action, undo name).
 struct BarAction {
@@ -189,30 +188,38 @@ void SpectralView::drawContent(QPainter &p, qreal dpr) {
     }
 }
 
+// The frequency scale, as upstream (and Audiform 1) draws it: a column of
+// its own at the right, a short mark off its left edge with the label
+// beside it, and a heading at the top of each band.
 void SpectralView::drawScale(QPainter &p, double top, double h) {
-    const double ny = nyquist();
+    const QPalette &pal = palette();
+    const double x = width() - kScaleW;
+    p.fillRect(QRectF(x, top, kScaleW, h), pal.color(QPalette::Window));
     QFont f = font();
-    f.setPointSizeF(std::max(6.0, f.pointSizeF() - 1.5));
+    f.setPixelSize(10);
     p.setFont(f);
-    const QFontMetricsF fm(f);
-    p.setPen(palette().color(QPalette::WindowText));
-    double lastY = 1e9;
-    for (double hz : kLabelHz) {
-        if (hz >= ny)
-            break;
-        const double pos = af2::spectral_pos(hz, ny, static_cast<uint8_t>(m_logStep));
-        if (pos < 0.02 || pos > 0.98)
-            continue;
-        const double y = top + (1.0 - pos) * h;
-        if (lastY - y < fm.height() + 2)
-            continue; // too close to the label below
-        p.drawLine(QPointF(kLabelWidth - 4, y), QPointF(kLabelWidth, y));
-        p.drawText(QRectF(0, y - fm.height() / 2, kLabelWidth - 5, fm.height()), Qt::AlignRight | Qt::AlignVCenter,
-                   hzLabel(hz));
-        lastY = y;
+    QColor head = pal.color(QPalette::Highlight);
+    head.setAlpha(220);
+    p.setPen(head);
+    p.drawText(QRectF(x + 7, top + 2, kScaleW - 7, 14), Qt::AlignLeft | Qt::AlignTop, tr("Hz"));
+    const QColor dim = pal.color(QPalette::PlaceholderText);
+    const bool labels = h >= 40;
+    const double ny = nyquist();
+    for (const af2::SpecTick &t :
+         af2::spectral_ticks(ny, static_cast<uint8_t>(m_logStep), static_cast<float>(h), 16.0f)) {
+        const double y = top + h - af2::spectral_pos(t.hz, ny, static_cast<uint8_t>(m_logStep)) * h;
+        const double fromTop = y - top;
+        if (fromTop < 18 || fromTop > h - 6)
+            continue; // clear of the heading and of the band's foot
+        p.setPen(dim);
+        p.drawLine(QPointF(x, y), QPointF(x + 4, y));
+        if (labels)
+            p.drawText(QRectF(x + 7, y - 7, kScaleW - 7, 14), Qt::AlignLeft | Qt::AlignVCenter, qs(t.label));
     }
     p.setFont(font());
 }
+
+bool SpectralView::overScale(QPointF pos) const { return pos.x() >= width() - kScaleW; }
 
 void SpectralView::request(const Key &key) {
     if (m_busy || !m_session->isLoaded())
@@ -404,7 +411,7 @@ void SpectralView::paintOverlay(QPainter &p) {
     }
     // The brush under the pointer.
     const auto tool = m_tools->tool();
-    if ((tool == SpectralTools::BrushSelect || tool == SpectralTools::SpotRepair) && m_hover.x() > kLabelWidth) {
+    if ((tool == SpectralTools::BrushSelect || tool == SpectralTools::SpotRepair) && m_hover.x() > kLabelWidth && !overScale(m_hover)) {
         p.setPen(QPen(sel, 1));
         p.setBrush(Qt::NoBrush);
         const double r = m_tools->brushPx() / 2.0;
@@ -425,7 +432,7 @@ void SpectralView::placeBar() {
     // At the selection's top right, kept inside the view.
     const QPointF tr = toScreen(0, b.t1, b.u1);
     const int x = std::clamp(static_cast<int>(tr.x()) - s.width(), int(kLabelWidth),
-                             std::max(int(kLabelWidth), width() - s.width()));
+                             std::max(int(kLabelWidth), width() - int(kScaleW) - 4 - s.width()));
     const int y = std::clamp(static_cast<int>(tr.y()) - s.height() - 4, 0, std::max(0, height() - s.height()));
     m_bar->move(x, y);
     m_bar->show();
@@ -443,7 +450,8 @@ void SpectralView::resizeEvent(QResizeEvent *e) {
 // --- Pointer -----------------------------------------------------------------------
 
 void SpectralView::mousePressEvent(QMouseEvent *e) {
-    if (!m_tools->isSpectral() || !m_session->isLoaded() || e->position().x() < kLabelWidth) {
+    if (!m_tools->isSpectral() || !m_session->isLoaded() || e->position().x() < kLabelWidth ||
+        overScale(e->position())) {
         TimeLaneView::mousePressEvent(e);
         return;
     }
@@ -474,7 +482,7 @@ void SpectralView::mouseMoveEvent(QMouseEvent *e) {
     switch (m_gesture) {
     case Gesture::None: {
         const Edges ed = (e->modifiers() & Qt::ShiftModifier) ? Edges{} : edgeAt(pp);
-        setCursor(ed.any() ? edgeCursor(ed) : (pp.x() < kLabelWidth ? Qt::ArrowCursor : Qt::CrossCursor));
+        setCursor(ed.any() ? edgeCursor(ed) : (pp.x() < kLabelWidth || overScale(pp) ? Qt::ArrowCursor : Qt::CrossCursor));
         update();
         return;
     }

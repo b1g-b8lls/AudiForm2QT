@@ -99,12 +99,40 @@ Roughly by how much they'd matter to a user.
     the first armed track's instrument plays what is heard, and Record turns
     what each heard into a bar-aligned clip (untested here: no MIDI device)
 - ✅ **Instrument window**: every control of the built-in synth (upstream's
-  sections and ranges) and each drum part's level and tuning; upstream's
-  live waveform picture and drawn filter/envelope curves are not drawn
+  sections and ranges) and each drum part's level and tuning, with
+  upstream's drawings: the live Waveform (the synth engine's own sound for
+  a held A3 at sustain, two cycles, the sound before the filter as a
+  ghost), the filter's response beside its controls (cutoff marked, low
+  cut included) and both envelopes on one time scale (the filter's dashed
+  when it moves something), redrawn as controls change. The sections stay
+  stacked rather than upstream's three bands of dials; the waveform is
+  rendered at once rather than on a worker thread (well under a
+  millisecond), and the line's glow is drawn on any dark theme
 - ✅ **Tempo**: the tempo map (changes at bars, glides), a bars-and-beats
   ruler and clock
 - ✅ Clip automation lanes: volume, pan and the clip's own effect values,
   drawn over the clip (right-click > Clip Automation), moving with it
+- ✅ **Input monitoring** (the header's dot-with-waves key, beside the
+  input): an armed audio track with it on hears its input live through its
+  effects, fader and pan, stopped, playing or recording (takes stay dry);
+  lit when heard, outlined while it waits for the arm; Ctrl+Shift+click
+  switches every audio track as one step; a one-time warning about
+  speakers feeding back; the feedback guard (full scale or a ringing tone
+  for half a second) turns monitoring off as an undo step. Untested by ear
+  here (no working audio output on the dev machine); the engine side is
+  upstream's own. Upstream's `'I'` is the header's internal click code, not
+  a keyboard shortcut, so there is none here either
+- ✅ **Pre-render** (the header's "R" by polarity; a MIDI track's alone on
+  its input row): renders the track's clips or notes through its
+  instrument and effects in the background, cached on disk by fingerprint
+  (24-bit chunked FLAC, streamed while playing); playback and mixdowns
+  use the render while it is current, fader, pan, sends and output staying
+  live; any change to the sound goes back to the live track until the new
+  render is ready, and undo finds the earlier render in the cache. Grey
+  waiting, filling amber while rendering (the tooltip gives the
+  percentage), green once it plays; switching it is one undo step
+  ("Pre-render"). Not yet: upstream's "Rendered" / "Rendering…" label on
+  the track's lane, and its Pre-render entry in the track menu
 
 ### Recording and setup
 - ✅ **Preferences**: audio devices, autosave with recovery, backups,

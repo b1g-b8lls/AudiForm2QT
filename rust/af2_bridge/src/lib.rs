@@ -38,6 +38,8 @@ mod space;
 mod media;
 mod repair;
 mod spec;
+mod prerender;
+mod monitor;
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
 use extras::{
@@ -242,6 +244,12 @@ mod ffi {
         toggle: bool,
         hidden: bool,
         group: String,
+    }
+
+    /// A mark on the spectral display's frequency scale.
+    struct SpecTick {
+        hz: f64,
+        label: String,
     }
 
     /// An impulse response file's shape, for the Convolution Reverb's
@@ -1370,6 +1378,10 @@ mod ffi {
         /// [level dB, tuning semitones].
         fn mt_drum_part(&self, track: u64, part: u32) -> Vec<f32>;
         fn mt_set_drum_part(&mut self, track: u64, part: u32, level_db: f32, tune: f32);
+        /// The Instrument window's waveform: the synth's sound for a held
+        /// A3 at sustain (two cycles of its lowest part), then the same
+        /// with the filter wide open, each half the vector.
+        fn mt_synth_preview(&self, track: u64) -> Vec<f32>;
         fn mt_tempo_changes(&self) -> Vec<TempoChangeInfo>;
         fn mt_tempo_add_change(&mut self, bar: u32) -> i32;
         /// Change `i` (-1: the start).
@@ -1446,6 +1458,45 @@ mod ffi {
         /// The frequency scale: Hz at height `pos` (0 bottom, 1 top), and back.
         fn spectral_freq_at(pos: f64, nyquist: f64, log_step: u8) -> f64;
         fn spectral_pos(hz: f64, nyquist: f64, log_step: u8) -> f64;
+        /// The scale's marks for a band `px` tall, at least `gap` apart.
+        fn spectral_ticks(nyquist: f64, log_step: u8, px: f32, gap: f32) -> Vec<SpecTick>;
+    }
+
+    // --- Input monitoring and pre-render (the track headers) ---
+
+    /// A track's Monitor Input and Pre-render states.
+    #[derive(Default)]
+    struct TrackLive {
+        monitor: bool,
+        armed: bool,
+        prerender: bool,
+        /// 0 off, 1 rendered (the render plays), 2 rendering, 3 waiting.
+        status: u8,
+        /// 0..1 while rendering, else -1.
+        progress: f32,
+    }
+
+    /// What a tick of the live states brought.
+    #[derive(Default)]
+    struct LivePoll {
+        /// A header's monitor or pre-render state shows differently.
+        changed: bool,
+        /// The session changed (the feedback guard turned monitoring off).
+        session_changed: bool,
+        /// What to tell the user ("" for nothing).
+        message: String,
+    }
+
+    extern "Rust" {
+        fn mt_track_live(self: &Editor, track: u64) -> TrackLive;
+        /// Monitor Input on or off (`all`: every audio track), one undo step.
+        fn mt_set_monitor(self: &mut Editor, track: u64, on: bool, all: bool) -> bool;
+        /// Pre-render on or off, one undo step ("Pre-render").
+        fn mt_set_prerender(self: &mut Editor, track: u64, on: bool) -> bool;
+        /// Where renders are cached.
+        fn mt_set_prerender_dir(self: &mut Editor, dir: &str);
+        /// Every tick: the inputs to monitor, the feedback guard, renders.
+        fn mt_poll_live(self: &mut Editor) -> LivePoll;
     }
 }
 
@@ -2033,6 +2084,7 @@ impl Editor {
 
     fn take_peaks(&self) -> Peaks {
         let (left, right) = self.engine.as_ref().map_or((0.0, 0.0), |e| e.take_peaks());
+        self.howl_meter(left, right);
         Peaks { left, right }
     }
 
@@ -2130,6 +2182,14 @@ fn spectral_freq_at(pos: f64, nyquist: f64, log_step: u8) -> f64 {
 
 fn spectral_pos(hz: f64, nyquist: f64, log_step: u8) -> f64 {
     spectral::FreqScale { log_step }.pos(hz, nyquist)
+}
+
+fn spectral_ticks(nyquist: f64, log_step: u8, px: f32, gap: f32) -> Vec<ffi::SpecTick> {
+    spectral::FreqScale { log_step }
+        .ticks(nyquist, px, gap)
+        .into_iter()
+        .map(|(hz, label)| ffi::SpecTick { hz, label })
+        .collect()
 }
 
 /// (min, max) per column, flattened. Each column spans `per_column`

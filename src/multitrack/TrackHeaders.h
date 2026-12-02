@@ -50,7 +50,9 @@ private:
     int m_scroll = 0;
 };
 
-// One track's header.
+// One track's header. On its input row, as upstream's: Monitor Input (a dot
+// with sound waves; Ctrl+Shift+click: every audio track), Pre-render ("R",
+// its colour and fill saying how the render stands) and polarity.
 class TrackHeader : public QWidget {
     Q_OBJECT
 public:
@@ -60,6 +62,14 @@ public:
     QToolButton *muteButton() const { return m_mute; }
     QToolButton *soloButton() const { return m_solo; }
     QToolButton *armButton() const { return m_arm; }
+    // Monitor Input (audio tracks) and Pre-render, on the input row.
+    QToolButton *monitorButton() const { return m_monitor; }
+    QToolButton *prerenderButton() const { return m_prerender; }
+    // Monitor Input's and Pre-render's states, from the session now.
+    void refreshLive();
+    // Pre-render's tooltip for `status` (0 off, 1 rendered, 2 rendering,
+    // 3 waiting) and a render's `progress` (0..1, or negative).
+    static QString prerenderTip(int status, float progress);
     Knob *volume() const { return m_volume; }
     Knob *pan() const { return m_pan; }
     QComboBox *outputBox() const { return m_output; }
@@ -85,6 +95,8 @@ private:
     QLineEdit *m_name;
     QLabel *m_kindIcon;
     QToolButton *m_mute, *m_solo, *m_arm, *m_mono, *m_polarity, *m_lanes, *m_lanesMenu, *m_send;
+    QToolButton *m_monitor, *m_prerender;
+    bool m_monitorOn = false, m_prerenderOn = false;
     Knob *m_volume, *m_pan;
     QLabel *m_volumeText, *m_panText, *m_fxList;
     QComboBox *m_input, *m_output, *m_auto;

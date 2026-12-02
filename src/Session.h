@@ -238,6 +238,9 @@ Q_SIGNALS:
     // Per track, while in the Multitrack: its rack's input and output peaks
     // (two values each, before the fader).
     void rackLevels(const QList<float> &peaks);
+    // A track header's Monitor Input or Pre-render state shows differently
+    // (a render's progress, a render ready).
+    void trackLiveChanged();
 
 private:
     void mtEdited(bool changed);
