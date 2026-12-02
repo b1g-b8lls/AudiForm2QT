@@ -113,6 +113,7 @@ protected:
 
 private:
     QRectF dialRect() const;
+    int topPad() const;
     double m_lo, m_hi, m_def, m_v;
     bool m_log;
     int m_size;

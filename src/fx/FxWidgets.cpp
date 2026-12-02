@@ -301,15 +301,22 @@ Dial *Dial::bound(FxModel *model, const QString &key, int size, const QString &l
     return d;
 }
 
-QSize Dial::sizeHint() const {
-    const int label = QFontMetrics(sized(font(), m_size >= 80 ? 11.5 : 10.5)).horizontalAdvance(m_label) + 4;
-    return {std::max({m_size, 66, label}), m_size + kSpace + kLabelH + kSpace + 18};
+// Room above the dial for the numbers round a small one (they sit
+// outside its square).
+int Dial::topPad() const {
+    return m_marks.isEmpty() ? 0 : std::max(0, static_cast<int>(std::ceil(21 - 0.19 * m_size)));
 }
 
-QRectF Dial::dialRect() const { return QRectF((width() - m_size) / 2.0, 0, m_size, m_size); }
+QSize Dial::sizeHint() const {
+    const int label = QFontMetrics(sized(font(), m_size >= 80 ? 11.5 : 10.5)).horizontalAdvance(m_label) + 4;
+    const int marks = m_marks.isEmpty() ? 0 : static_cast<int>(2 * (0.31 * m_size + 22));
+    return {std::max({m_size, 66, label, marks}), topPad() + m_size + kSpace + kLabelH + kSpace + 18};
+}
+
+QRectF Dial::dialRect() const { return QRectF((width() - m_size) / 2.0, topPad(), m_size, m_size); }
 
 void Dial::resizeEvent(QResizeEvent *) {
-    m_box->move((width() - m_box->width()) / 2, m_size + kSpace + kLabelH + kSpace);
+    m_box->move((width() - m_box->width()) / 2, topPad() + m_size + kSpace + kLabelH + kSpace);
 }
 
 void Dial::setValue(double v) {
@@ -381,7 +388,7 @@ void Dial::paintEvent(QPaintEvent *) {
     // The name.
     p.setFont(sized(font(), big ? 11.5 : 10.5));
     p.setPen(c.text);
-    p.drawText(QRectF(0, m_size + kSpace, width(), kLabelH), Qt::AlignCenter, m_label);
+    p.drawText(QRectF(0, topPad() + m_size + kSpace, width(), kLabelH), Qt::AlignCenter, m_label);
 }
 
 void Dial::mousePressEvent(QMouseEvent *e) {

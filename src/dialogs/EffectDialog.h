@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QHash>
 #include <QList>
+#include <functional>
 
 class FxModel;
 class Project;
@@ -41,6 +42,9 @@ public:
     // Loads a file into the effect (tests; the buttons ask for one).
     bool loadFilePath(int which, const QString &path, QString *error = nullptr);
 
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;
+
 private:
     void build(const QList<float> &start);
     void changed(int k, bool final);
@@ -68,4 +72,6 @@ private:
     QString m_loadedName;       // the preset last loaded
     QList<float> m_loadedVals;  // and its values, to tell "(edited)"
     bool m_settingPreset = false;
+    QWidget *m_face = nullptr;
+    std::function<void()> m_fitFace;
 };

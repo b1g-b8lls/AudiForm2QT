@@ -1594,15 +1594,27 @@ private Q_SLOTS:
         EffectDialog eq(s(), "af.parametric_eq", m_win);
         eq.show();
         QVERIFY(QTest::qWaitForWindowExposed(&eq));
-        auto *graph = eq.findChild<EqGraph *>();
+        // (The graph is the face's own, inside its file: reached by name.)
+        auto *graph = eq.findChild<QWidget *>("EqGraph");
         QVERIFY(graph);
-        QCOMPARE(graph->bandCount(), 9);
-        const QPoint from = graph->nodePos(2).toPoint();
-        const QPoint to(static_cast<int>(graph->xAt(2000)), static_cast<int>(graph->yAt(6)));
+        auto call = [graph]<typename R, typename A>(const char *name, A arg) {
+            R r{};
+            QMetaObject::invokeMethod(graph, name, qReturnArg(r), arg);
+            return r;
+        };
+        int bands = 0;
+        QMetaObject::invokeMethod(graph, "bandCount", qReturnArg(bands));
+        QCOMPARE(bands, 9);
+        auto nodePos = [&](int b) { return call.operator()<QPointF>("nodePos", b); };
+        auto xAt = [&](double hz) { return call.operator()<double>("xAt", hz); };
+        auto yAt = [&](double db) { return call.operator()<double>("yAt", db); };
+        auto freqAt = [&](double x) { return call.operator()<double>("freqAt", x); };
+        const QPoint from = nodePos(2).toPoint();
+        const QPoint to(static_cast<int>(xAt(2000)), static_cast<int>(yAt(6)));
         drag(graph, from, to);
-        const QPointF now = graph->nodePos(2);
-        QVERIFY2(std::abs(graph->freqAt(now.x()) - 2000) < 200, qPrintable(QString::number(graph->freqAt(now.x()))));
-        QVERIFY(std::abs(now.y() - graph->yAt(6)) < 3);
+        const QPointF now = nodePos(2);
+        QVERIFY2(std::abs(freqAt(now.x()) - 2000) < 200, qPrintable(QString::number(freqAt(now.x()))));
+        QVERIFY(std::abs(now.y() - yAt(6)) < 3);
         // The Convolution Reverb takes an impulse response from a file.
         EffectDialog rev(s(), "af.convolution_reverb", m_win);
         auto *label = rev.findChild<QLabel *>("EffectFile");

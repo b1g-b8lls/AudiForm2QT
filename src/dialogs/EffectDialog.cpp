@@ -25,6 +25,7 @@
 #include <QScrollArea>
 #include <QScreen>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <cmath>
 
@@ -233,11 +234,24 @@ void EffectDialog::build(const QList<float> &start) {
     iv->addStretch(1);
     scroll->setWidget(inner);
     // The window fits its face (up to most of the screen).
-    inner->ensurePolished();
-    const QSize want = inner->sizeHint().expandedTo(inner->minimumSizeHint()).expandedTo(face->minimumSize()) +
-                       QSize(4, 4);
-    const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1600, 1000);
-    scroll->setMinimumSize(std::min(want.width(), avail.width() - 80), std::min(want.height(), avail.height() - 220));
+    // The window fits its face (up to most of the screen), and grows when
+    // the face does (the Band EQ's 30 bands, a reverb kind's page).
+    auto fit = [this, scroll, inner, face] {
+        inner->ensurePolished();
+        const QSize want =
+            inner->sizeHint().expandedTo(inner->minimumSizeHint()).expandedTo(face->minimumSize()) + QSize(4, 4);
+        const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1600, 1000);
+        const QSize min(std::min(want.width(), avail.width() - 80), std::min(want.height(), avail.height() - 220));
+        if (min.width() > scroll->minimumWidth() || min.height() > scroll->minimumHeight()) {
+            scroll->setMinimumSize(min.expandedTo(scroll->minimumSize()));
+            if (isVisible())
+                adjustSize();
+        }
+    };
+    fit();
+    m_fitFace = fit;
+    face->installEventFilter(this);
+    m_face = face;
     v->addWidget(scroll, 1);
 
     auto *buttons = new QHBoxLayout;
@@ -293,6 +307,12 @@ void EffectDialog::build(const QList<float> &start) {
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     buttons->addWidget(close);
     v->addLayout(buttons);
+}
+
+bool EffectDialog::eventFilter(QObject *o, QEvent *e) {
+    if (o == m_face && e->type() == QEvent::LayoutRequest && m_fitFace)
+        QTimer::singleShot(0, this, [this] { m_fitFace(); });
+    return QDialog::eventFilter(o, e);
 }
 
 // ---------------------------------------------------------------- presets

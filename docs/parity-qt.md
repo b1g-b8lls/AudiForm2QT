@@ -66,8 +66,16 @@ Roughly by how much they'd matter to a user.
   wheel or Alt-drag for Q, double-click to switch a band), response curves
   for the filters, file inputs for the Amp Model (.nam capture, cabinet IR)
   and Convolution Reverb (impulse response), in Apply and in racks
-- 🟡 Upstream's other custom windows (dynamics, delay, modulation, width
-  and so on) are the generic controls window here
+- ✅ Upstream's effect faces: the dial columns for every effect, and the
+  faces of their own (Vox Strip, Opto Leveler, Tube Preamp, Amp Model,
+  Limiter, Reverb with its kinds, Convolution Reverb, Studio Reverb,
+  Delay and Echo, Modulation, Curve EQ, Precision Filter, Notch, Hum Cut,
+  Band EQ, Phase Curve, Center Extractor, Channel Mixer, Stereo Width,
+  Tube Master, the Parametric EQ editor), with upstream's presets row.
+  Not yet: the Reverb's switch to an impulse response (and back) from its
+  tabs; the Convolution Reverb's and Amp Model's faces reading the loaded
+  file; the Parametric EQ's spectrum behind the curve; Tube Master's own
+  meter readings (its meters estimate from the rack's levels)
 - ✅ Generic controls window for plug-ins without a window of their own
   (or when it can't open)
 
