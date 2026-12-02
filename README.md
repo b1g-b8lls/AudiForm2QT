@@ -2,236 +2,195 @@
 
 [![CI](https://github.com/b1g-b8lls/AudiForm2QT/actions/workflows/ci.yml/badge.svg)](https://github.com/b1g-b8lls/AudiForm2QT/actions/workflows/ci.yml)
 
-> **Work in progress.** This port is incomplete and not ready for everyday
-> use. Expect missing features, rough edges and breaking changes.
-> [docs/parity-qt.md](docs/parity-qt.md) lists what works and what's still
-> missing compared with AudiForm 2. Plug-ins load only on Windows so far
-> (a limit of upstream's plug-in host).
+**AudiForm 2, rebuilt with a native Qt interface.**
 
-A Qt 6 (Widgets) frontend for [AudiForm 2](https://github.com/AudiFormer/AudiForm2).
+[AudiForm 2](https://github.com/AudiFormer/AudiForm2) is a free audio editor
+for recording, editing, mixing and repairing sound. AudiForm2QT keeps its
+engine and effects as they are and gives it a new interface built with
+[Qt](https://www.qt.io), the toolkit behind many desktop apps.
 
-AudiForm 2's engine, DSP, effects and file I/O are kept as-is: they are
-egui-free Rust crates, used in place from the `upstream/` submodule.
-Only the UI is rewritten, in C++ with Qt Widgets, and it talks to the Rust core
-through a small [cxx](https://cxx.rs) bridge (`rust/af2_bridge`).
+> **Work in progress.** AudiForm2QT does nearly everything AudiForm 2 does,
+> but it's young and not yet battle-tested. Expect rough edges, and keep
+> backups of anything important. [What's not finished](#whats-not-finished)
+> lists the known gaps, and [docs/parity-qt.md](docs/parity-qt.md) compares
+> it with AudiForm 2 feature by feature.
 
-```
-upstream/            AudiForm 2 (git submodule): core crates used in place
-rust/af2_appcore/    UI-free editor model (Doc, edits, undo, spectrogram),
-                     adapted from upstream's app crate, with unit tests
-rust/af2_bridge/     cxx bridge: the C++ side's view of the core
-src/                 Qt Widgets frontend
-  Session            owns the Rust editor; polled state -> Qt signals
-  views/             TimeView (zoom/scroll), ruler, waveform, spectrogram
-  widgets/           meters, dock panels (File Info, History)
-tests/               GUI tests (QtTest, offscreen)
-```
+---
 
-## Build
+## What you can do with it
 
-Needs Qt ≥ 6.7, CMake ≥ 3.22, Ninja, a Rust toolchain (≥ 1.80) and, on
-Linux, the ALSA headers. [Corrosion](https://github.com/corrosion-rs/corrosion)
-is fetched at configure time.
+**Edit audio**
+- Open WAV, FLAC, MP3 and every other format AudiForm 2 reads; save as WAV,
+  FLAC or MP3.
+- Cut, copy, paste, trim, fade, silence and undo any step.
+- A spectral view under the waveform to see sounds and paint them away: clicks,
+  coughs, hums.
+- Markers, several files open at once, and a full undo history.
+
+**Mix in a multitrack session**
+- Tracks, buses, sends, faders and a mixer.
+- Clips you can move, trim, fade, split and crossfade.
+- Automation for volume, pan and any effect setting.
+- Export a mixdown or separate track stems, with loudness targets for
+  streaming or broadcast.
+
+**Record**
+- Record into a file or onto several tracks at once, each with its own input.
+- Monitor your input live through the track's effects.
+
+**Effects and repair**
+- All 35 of AudiForm 2's effects, each with its own window and presets: EQs,
+  compressors, reverbs, delays, an amp model, tube tools and more.
+- An effects rack on every clip, track and the master.
+- Diagnostics that find clicks, clipped peaks and dead air, plus noise
+  reduction from a noise print.
+- Spoken-word tools: auto ducking, speaker balance, strip silence and podcast
+  chapters.
+- AI stem separation (vocals, instruments, denoise), run on your own computer.
+
+**MIDI and instruments**
+- MIDI tracks with a piano roll, a built-in synth (14 models) and drum kits.
+- Tempo maps, a metronome, MIDI keyboard input, and MIDI file import and
+  export.
+
+**Surround and 3D**
+- 3D Space sessions from stereo up to 7.1.4, with headphone (binaural)
+  monitoring and export.
+
+**Analysis**
+- Loudness, level statistics, phase wheel, spectrum and level meters.
+
+**Make it yours**
+- All of AudiForm 2's themes, with their full look: Zero Point's glass panels
+  and moving grid, Mall Pastel '95's neon and marble (it even follows the
+  sunset), Grey Desktop '95's classic windows and more.
+- Start-up splash screens and jingles, themed mouse pointers.
+- Your own theme files, workspaces, favorite effects and keyboard shortcuts.
+
+---
+
+## Getting it
+
+There are no ready-made downloads yet, so for now you build it from source (see
+below). It's developed and tested on Linux.
+
+### Building from source
+
+You'll need:
+
+- **Qt 6.7 or newer**
+- **CMake 3.22 or newer** and **Ninja**
+- **Rust 1.80 or newer** ([rustup.rs](https://rustup.rs))
+- On Linux, the **ALSA development headers** (`libasound2-dev` on
+  Debian/Ubuntu, `alsa-lib` on Arch)
+
+Then:
 
 ```bash
 git clone --recursive https://github.com/b1g-b8lls/AudiForm2QT.git
-cd AudiForm2QT   # or, in an existing clone: git submodule update --init
-cmake -S . -B build -G Ninja
+cd AudiForm2QT
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-./build/audiform2qt [file]
+./build/audiform2qt
 ```
 
-On Linux with PipeWire, audio output goes through ALSA, so you need the
-`pipewire-alsa` package. Without it the device won't open: "No audio output" in
-the status bar.
+You can also pass audio files to open: `./build/audiform2qt song.wav`.
 
-Tests: `cargo test -p af2_appcore -p af2_bridge` (model) and
-`ctest --test-dir build` (GUI, offscreen; `AF2QT_TEST_SHOTS=<dir>` saves
-pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
+> **No sound on Linux?** If the status bar says "No audio output" and your
+> system uses PipeWire, install the `pipewire-alsa` package and restart the
+> app.
 
-## Status
+---
 
-**Phase 1 (skeleton):** done.
+## What's not finished
 
-**Phase 2 (Waveform editor):** done.
-- Zoom and scroll (keys, Ctrl+wheel at the pointer, scrollbar, zoom to selection,
-  stops at 32 px/sample) and an amplitude zoom
-- Time ruler; click to set the cursor, drag to select, Shift+click to extend
-- Cut, copy, paste (matched to the file's rate and channels), delete, crop,
-  silence, insert silence
-- Undo/redo, plus a History panel that jumps to any step
-- Save / Save As to WAV, FLAC or MP3 (16/24-bit, 32-bit float), with markers;
-  unsaved-changes prompts
-- Spectral display under the waveform: stacked per channel, rendered off the UI
-  thread, upstream's frequency scale (right-click for scale and FFT size)
-- Spectral selections: Box, Lasso and Brush Select (Shift adds), Harmonics,
-  stretching by the outline's edges, Spot Repair; Reduce 12/24 dB, Remove and
-  Repair run in the background as one undo step; Play Selected Area plays only
-  the selected sounds
-- Markers: M or right-click the ruler to add, a Markers panel to rename, retime,
-  change kind or remove; they move with edits, undo with them, and are read
-  from and saved to the file
-- Channel switches: click a channel's name to switch it off (silent, and edits
-  pass it by), Ctrl+click to solo it
-- Effects > Generate > Noise / Tones, with upstream's presets (and your own),
-  Replace / Insert / Overlap, per-channel, Preview
-- Several files open at once: a Files panel, File > New Audio File, Close; each
-  file keeps its own view, selection, markers and history
-- Play the selection, Loop Playback
+All of AudiForm 2's features are in, but a few details still differ:
 
-**Phase 3 (Multitrack):** done.
-- Waveform / Multitrack switch (Alt+1 / Alt+2); several sessions open at once
-  (Files panel: the one in front, then those set aside), their clips playing
-  the files open in the editor (an edit in the Waveform editor is heard in the
-  session)
-- Tracks and buses: add, delete, duplicate, reorder, rename, colour, resize,
-  Delete Empty Tracks; mute, solo (routing-aware), solo safe, mono, polarity,
-  volume, pan; outputs to buses and pre/post-fader sends, with loops refused;
-  Swap Stereo Channels / Split Stereo to Center Mono
-- Clips: drag files from the Files panel (or the desktop) onto a track; Move
-  (in time and across tracks, Alt for a copy, several at once), trim, fade
-  handles with curve bending, gain handle, Razor, Split at Playhead (Ctrl+K),
-  Trim Start / End to Playhead, quick fades, copy / cut / paste / duplicate
-  (Ctrl+D) / delete, ripple delete (clips, the time selection on one or every
-  track, a gap), nudge (Alt+, / Alt+. ; with Shift five times as far);
-  snapping to clip edges, the cursor, markers and ruler marks; overlapping
-  clips stack and crossfade as upstream's
-- Clip Properties (Alt+Enter): name, colour, gain, mute, lock, reverse,
-  polarity, fade lengths / curves / S-curves, stretch and pitch, Source Channels
-- Automation: volume and pan lanes over a track's clips, and the master's volume
-  in a row of its own; click the line to add a point, drag to move it,
-  double-click to delete, right-click for its curve (linear, hold, smooth);
-  Read / Write / Latch / Touch record the faders while playing, landing as one
-  undo step when play stops
-- Mixer dock: a strip per track and bus plus the master (pan, mono, polarity),
-  meters, faders on upstream's desk curve, pan, output and sends; moves go to
-  the playing mix without rebuilding it, one undo step per gesture
-- Sessions: saved as `.audfrm` (Audiform's format, read back losslessly);
-  `.sesx`, `.aup3` and `.otio` open too; their files open alongside
-- Export Mixdown (whole session or the time selection), Mixdown Session to New
-  File, Export Track Stems, Bounce Track to New Track
-- The session's own undo history and markers in the History and Markers panels
+- **Plug-ins (VST3 / VST 2) load on Windows only.** This limit comes from
+  AudiForm 2's own plug-in host. On Linux and macOS the plug-in manager says
+  so.
+- **No installers or packages yet**, only building from source.
+- **The Instrument window** lays its controls out in a simple column instead of
+  AudiForm 2's panels of dials.
+- **Small visual differences:**
+  - some effect windows and theme effects are close approximations;
+  - on themes with a background picture, a few panels still paint a solid
+    background over it;
+  - Japanese text in the Mall themes needs a Japanese font installed.
+- **Less tested:** live input monitoring, MIDI keyboards, and jingles haven't
+  been checked by ear on real hardware yet.
+- **Not in AudiForm 2 either:** pitch shift and time stretch, punch-in recording,
+  batch processing, macros, a metadata editor, OMF/AAF, CLAP plug-ins and
+  latency compensation.
 
-**Phase 4 (everything else):** done.
-- Effects: every effect upstream offers, built-in and Audiform's (35 in all),
-  in the Effects menu's categories with Invert, Reverse, Silence and Match
-  Loudness at the top. In the Waveform editor an effect opens a window built
-  from its controls (with its own presets): Preview plays the selection as it
-  would sound, Apply changes it as one undo step, on the channels switched on
-- Effects racks, laid out as upstream's Effects panel: Clip Effects / Track
-  Effects / Master (Multitrack), presets (built in and your own; save,
-  delete), sixteen rows that keep their place (gaps allowed) with a power
-  switch, the effect's name (double-click opens it, drag moves it) and an
-  arrow menu to add or replace an effect; a MIDI track's instrument heading
-  its rack; input and output dials with meters, dry/wet mix and the rack's
-  power along the bottom. The open file's rack is heard live in the
-  Waveform editor until Apply; in the Multitrack each track's, bus's, the
-  master's and each clip's. Audiform effects take new settings while
-  playing, without rebuilding the mix
-- Automation lanes on any effect value of a track's rack
-- The export dialog for Save Audio As, Save Selection As, Export Multitrack
-  Mixdown (whole session, time selection or selected clips) and Track Stems:
-  WAV / FLAC / MP3, sample rate, channels, bit depth with TPDF dither, MP3
-  CBR bitrate or VBR quality, FLAC compression, loudness targets (EBU R128,
-  ATSC A/85, ... or your own) with a true-peak ceiling, a summary with the
-  size; settings remembered per format; written in the background with
-  progress and Cancel, checked by reading back; mixdowns and stems ring out
-  past the last clip and the mixdown opens to listen to
-- Recording (Shift+Space): into the open file at the cursor (a new file when
-  none is open), or in the Multitrack onto every armed track (R) while the
-  session plays, each track from its own input or the default (Transport >
-  Record Source: the default input, an input device whole or by channel,
-  system audio or one application where the system can capture those); the
-  takes are kept as files and land as one undo step
-- MIDI tracks: Add MIDI Track; double-click empty space on one for a clip on
-  the bar (MIDI clips move and trim on whole beats); Instrument picks one of
-  upstream's 14 built-in synth models or a drum kit; Tempo and Time
-  Signature, Metronome; Import / Export MIDI File
-- Piano Roll tab (double-click a MIDI clip): Draw and Select tools, move and
-  stretch notes on the grid (Alt leaves it), box select, right-click or Delete
-  to remove, Quantize (Q), a velocity lane; every gesture one undo step
-- Upstream's window layout: one tools bar (Waveform | Multitrack, the tools,
-  the workspace, the name); the editor, Mixer and Piano Roll as tabs in the
-  middle with the transport bar under the editor (clock and its format, bars
-  and beats, tempo, metre, Stop / Play / Pause / Start / Rewind / Forward /
-  End / Record / Loop, amplitude and time zoom); Files and Markers, Effects
-  and Properties, History down the left; Phase, Loudness, Spectrum,
-  Statistics and 3D Space, AI Stems down the right; Levels and Range along
-  the bottom. Every panel is headed by its own closable tab.
-- Upstream's track headers: rows come as a track grows (H+ / H- in the
-  transport): level and pan dials, instrument, input and polarity, output,
-  mono, automation mode and Lanes, sends; the strip over them switches Mix,
-  Routing and Effects views and has Metronome and Snapping; a Master header
-  with its dials under them. The Waveform editor has the file's overview
-  strip over the ruler and dB marks down the waveform's right edge.
-- View > Theme: upstream's built-in themes (Zero Point, Studio Lite, the Neon,
-  Legacy and Aesthetics groups) and your own `.af2theme` files, applied as the
-  app's palette with the theme's waveform, playhead, marker, meter and
-  spectrogram colours; Analog (the default) gives upstream's dark and amber
-  panel look, System keeps the desktop's; Save
-  Current Theme As, Import Theme, Open Themes Folder. (Upstream's animated
-  backdrops, pictures and glass are egui drawing and are not carried over.)
+The full, detailed list is in [docs/parity-qt.md](docs/parity-qt.md). Bug
+reports and feedback are welcome in
+[Issues](https://github.com/b1g-b8lls/AudiForm2QT/issues).
 
-- VST3 / VST 2 plug-ins through AudiForm 2's plug-in host: the app starts
-  itself again as a host process per maker (`--plugin-host`) and reads each
-  bundle in a scan process (`--plugin-scan`), so a crashing plug-in never
-  takes the app down. Effects > Audio Plug-in Manager (the plug-ins found,
-  on/off, your folders, Scan / Rescan All / Stop, what could not be read);
-  plug-ins in every rack's Add Effect > Plug-ins, opening their own window;
-  instrument plug-ins on MIDI tracks; their settings saved with the session.
-  **Note:** upstream's host loads plug-ins on Windows only so far, so on
-  Linux and macOS the manager says so and bundles are listed as unreadable.
-- AI Stems dock (Effects > AI Stems): AudiForm 2's separation models in
-  Vocals, Instruments and Denoise tabs with their published scores and sizes;
-  the separation engine and each model download only when you ask (with
-  upstream's notice), and separation runs on this computer (graphics card or
-  processor, overlap); Separate works on the file in front (its selection,
-  the channels switched on) or the selected clip, the stems open in the Files
-  panel, and for a clip new tracks playing them can be added under its track
+---
 
-**Analysis panels** (View menu): Loudness (momentary, short-term, integrated,
-range, true peak against a delivery target, the last minute as a line),
-Level Statistics (scan the selection, file or mix), Phase Wheel with
-correlation, Spectrum, Range (selection and view, editable) and Levels.
+## For developers
 
-**Repair and spoken word**: Diagnostics dock (pauses and dead air, clicks,
-clipped peaks, Mark Sound; review, then fix picked or all as one step);
-Effects > Capture Noise Print and Reduce Noise with Print; Multitrack >
-Spoken Word: Auto Duck, Speaker Balance, Strip Silence, Add Podcast Tracks;
-File > Export Chapters (timestamps, CSV or podcast chapters JSON).
+### How it's put together
 
-**Preferences** (Edit > Preferences, upstream's pages with settings that do
-something here): start-up editor; theme; audio devices (output, input,
-sample rate, buffer size, the stereo mix's outputs); autosave of sessions
-with recovery at the next start, asking before Save overwrites the original
-file, and session backups; exclusive solo and clip-effect tails; automatic
-and linked crossfades; model and data folders; what Stop does, following
-the playhead, stopping at the selection's end, the time and frequency
-beside the mouse; the clock's time format (also on the clock's right-click).
+AudiForm 2's engine, DSP, effects and file handling are Rust crates that don't
+depend on its egui interface. AudiForm2QT uses them **as they are**, from the
+`upstream/` git submodule, and replaces only the interface. That way fixes to
+AudiForm 2's engine carry straight over.
 
-**Effects, MIDI and the Multitrack, continued**: the Parametric EQ's graph
-(drag band nodes; filters show their curve); file inputs for the Amp Model
-(.nam capture, cabinet) and Convolution Reverb (impulse response); generic
-controls for plug-ins without a window; the instrument window (every synth
-control, drum parts); Piano Roll pan, tuning and controller lanes, drum
-names, notes heard as drawn, cut / copy / paste / duplicate and note tools;
-MIDI keyboard input on armed MIDI tracks; the tempo map with glides, a
-bars-and-beats ruler, the overview strip; clip automation lanes.
+```
+upstream/            AudiForm 2 (git submodule): the Rust core, used in place
+rust/af2_appcore/    UI-free editor model (documents, edits, undo, themes,
+                     the sun for live themes), adapted from upstream's app crate
+rust/af2_bridge/     cxx bridge: everything the C++ side calls into Rust
+src/                 the Qt Widgets interface (C++)
+  Session, Project   own the Rust editor; turn its state into Qt signals
+  views/             Waveform editor: time view, ruler, waveform, spectral
+  multitrack/        Multitrack: lanes, track headers, mixer, piano roll
+  fx/                effect windows (one face per effect under fx/panels/)
+  dialogs/           export, preferences, instruments, plug-ins...
+  widgets/           panels, meters, the window chrome and style sheet
+  chrome/            theme drawing: glass HUD, skins, retro, splash, pointers
+tests/               GUI tests (QtTest, run offscreen)
+docs/parity-qt.md    feature-by-feature comparison with AudiForm 2
+```
 
-**3D Space**: layouts 2.0 to 7.1.4, headphones / stereo fold / speakers
-monitoring, the room panel, 3D buses, bed and binaural export, Channel
-Routing, and Spatialize to Surround in the Waveform editor.
+The C++ side talks to Rust through a [cxx](https://cxx.rs) bridge
+(`rust/af2_bridge/src/lib.rs`), built into the app with
+[Corrosion](https://github.com/corrosion-rs/corrosion), which CMake fetches at
+configure time.
 
-**Sessions and setup**: one-file sessions (`.audpack`), audio written into
-the session's media folder on save, Collect Session Media; workspaces,
-favorite effects, keyboard shortcuts; Audiform 1 import.
+### Tests
 
-**Phase 5 (parity check):** done, and the gaps it found are filled:
-[docs/parity-qt.md](docs/parity-qt.md) lists what matches upstream and the
-little that's still partial (upstream's custom-drawn windows for some
-effects use the generic controls window here).
+```bash
+# Rust: the model and the bridge
+cargo test -p af2_appcore -p af2_bridge
+cargo clippy --all-targets -- -D warnings
+
+# GUI tests, offscreen
+ctest --test-dir build --output-on-failure
+```
+
+Useful extras:
+
+- `AF2QT_TEST_SHOTS=<dir>` makes the GUI tests save screenshots.
+- `audiform2qt --screenshot out.png file.wav` saves a picture of the window
+  and quits.
+- `AF2_NO_BOOT=1` skips the start-up splash.
+
+CI builds and tests every push on Ubuntu with Qt 6.8, so please avoid Qt
+APIs newer than 6.8.
+
+### Contributing
+
+Pull requests are welcome. Keep the Rust core untouched where you can: changes
+to AudiForm 2's engine belong upstream. The interface should match AudiForm
+2's behaviour; [docs/parity-qt.md](docs/parity-qt.md) says where it does and
+doesn't yet.
+
+---
 
 ## License
 
-GPL-3.0-or-later (see `COPYING`), the same as AudiForm 2, whose core crates
-this links. © The AudiForm 2 contributors for everything under `upstream/`.
+GPL-3.0-or-later (see [COPYING](COPYING)), the same as AudiForm 2, whose core
+it uses. Everything under `upstream/` is © The AudiForm 2 contributors.
