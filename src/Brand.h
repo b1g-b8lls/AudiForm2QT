@@ -20,13 +20,24 @@ namespace Brand {
 struct Look {
     bool system = true; // the desktop's own colours: upstream's own icon
     QString icon;       // a theme's own icon picture ("solar", ...), or ""
+    QByteArray iconData; // a theme file's own icon picture's bytes, or empty
     QColor background, panel, text, accent, accentAlt;
 };
 
 // Paints the mark into the square `r` in `accent` and `accentAlt`.
-void paintMark(QPainter &p, const QRectF &r, const QColor &accent, const QColor &accentAlt);
+// `pulse` (0..1, upstream's Fx::pulse) jolts the slices on a beat.
+void paintMark(QPainter &p, const QRectF &r, const QColor &accent, const QColor &accentAlt, double pulse = 0.0);
 // The mark, `px` square, at device pixel ratio `dpr`.
 QPixmap mark(int px, const QColor &accent, const QColor &accentAlt, qreal dpr = 1.0);
+
+// Upstream's Fx level follower (hud.rs Fx::update): the output level
+// smoothed, and `pulse` jumping to 1 on a transient, then decaying.
+struct Beat {
+    double level = 0, avg = 0, since = 0, pulse = 0;
+    // Advances `dt` seconds with the output's louder side at `peak`
+    // (linear), reacting by the theme's `reactive` (0 = not at all).
+    void step(double dt, double peak, double reactive);
+};
 
 // The window's icon for a theme, at every size upstream draws: the
 // theme's own picture, else the masks painted in its colours (the System

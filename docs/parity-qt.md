@@ -51,7 +51,10 @@ built, for example). Checked 2026-12-01 at commit `c11cbcf`.
   the window's icon in the theme's colours (`app_icon.rs`: the
   `assets/icon` masks painted in its palette, or the theme's own icon
   picture; the System theme gets the Zero Point icon), built in from the
-  submodule. Not yet: a theme file naming an icon picture of its own
+  submodule; a theme file's own icon picture (carried in its `assets` or
+  beside it) is used as upstream uses it. The wordmark moves as upstream's:
+  the mark's slices jolt on a beat in the output (by the theme's
+  reactive) and light passes across AUDIFORM (by its motion)
 
 ## Gaps: upstream has these, the Qt port doesn't yet
 
@@ -106,7 +109,10 @@ Roughly by how much they'd matter to a user.
     the first armed track's instrument plays what is heard, and Record turns
     what each heard into a bar-aligned clip (untested here: no MIDI device)
 - ✅ **Instrument window**: every control of the built-in synth (upstream's
-  sections and ranges) and each drum part's level and tuning, with
+  sections and ranges) and, for a drum kit, upstream's row per piece
+  group: a pad to hear it (its name beside a little light, lit while held;
+  pressing plays the part's General MIDI key through the kit at velocity
+  110 until let go), its level and tuning and a reset to its own; with
   upstream's drawings: the live Waveform (the synth engine's own sound for
   a held A3 at sustain, two cycles, the sound before the filter as a
   ghost), the filter's response beside its controls (cutoff marked, low
@@ -114,7 +120,11 @@ Roughly by how much they'd matter to a user.
   when it moves something), redrawn as controls change. The sections stay
   stacked rather than upstream's three bands of dials; the waveform is
   rendered at once rather than on a worker thread (well under a
-  millisecond), and the line's glow is drawn on any dark theme
+  millisecond), and the line's glow is drawn on any dark theme. Every
+  control follows undo, redo and edits from elsewhere. Not yet: the drum
+  window's per-piece "from kit" choice, its kit preset row ("mixed", Use
+  whole kit) and Reset All Pieces; level and tuning are spin boxes rather
+  than sliders
 - ✅ **Tempo**: the tempo map (changes at bars, glides), a bars-and-beats
   ruler and clock
 - ✅ Clip automation lanes: volume, pan and the clip's own effect values,
@@ -138,8 +148,10 @@ Roughly by how much they'd matter to a user.
   render is ready, and undo finds the earlier render in the cache. Grey
   waiting, filling amber while rendering (the tooltip gives the
   percentage), green once it plays; switching it is one undo step
-  ("Pre-render"). Not yet: upstream's "Rendered" / "Rendering…" label on
-  the track's lane, and its Pre-render entry in the track menu
+  ("Pre-render"). The lane says so too (upstream's chip at its top left, "Rendered" /
+  "Rendering…" / "Pre-render waiting", and a line along its top with a
+  light running while it renders), and Track Options has it as upstream's
+  track menu does
 
 ### Recording and setup
 - ✅ **Preferences**: audio devices, autosave with recovery, backups,

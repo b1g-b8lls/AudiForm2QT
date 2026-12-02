@@ -9,6 +9,8 @@
 #include <cmath>
 
 #include "Brand.h"
+#include "Theme.h"
+#include <QElapsedTimer>
 
 #include "Session.h"
 #include "widgets/Chrome.h"
@@ -100,66 +102,126 @@ const QList<Layout> &workspaces() {
 }
 
 // The AudiForm 2 wordmark in the corner of the tools bar, as upstream's
-// (hud::wordmark): upstream's mark in the theme's accents,
-// AUDIFORM spaced out in monospace, and a raised 2 split into the two
-// accents.
+// (hud::wordmark): upstream's mark in the theme's accents, its slices
+// jolting on a beat in the output (Fx::pulse, by the theme's reactive),
+// AUDIFORM spaced out in monospace with light passing across it (by the
+// theme's motion), and a raised 2 split into the two accents.
 class Logo : public QWidget {
 public:
-    explicit Logo(QWidget *parent) : QWidget(parent) {
+    Logo(Session *session, QWidget *parent) : QWidget(parent) {
         setObjectName("Logo");
         setToolTip(QStringLiteral("AudiForm 2 \u00b7 AudiForm2QT " AF2QT_VERSION));
         m_font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         m_font.setPixelSize(14);
         m_two = m_font;
         m_two.setPixelSize(18);
+        m_tick.setInterval(33);
+        connect(&m_tick, &QTimer::timeout, this, [this] { step(); });
+        connect(session, &Session::levels, this, [this](float l, float r) {
+            m_peak = std::max(l, r);
+            m_heard.restart();
+            wake();
+        });
+        connect(Theme::instance(), &Theme::changed, this, [this] { wake(); });
+        m_clock.start();
+        m_heard.start();
+        wake();
     }
-    // Width of one letter cell (upstream: an M plus 4 px).
     double cell() const { return QFontMetricsF(m_font).horizontalAdvance(QLatin1Char('M')) + 4.0; }
     QSize sizeHint() const override { return {static_cast<int>(std::ceil(cell() * 8 + 58)), 26}; }
+    double pulse() const { return m_pulse; }
 
 protected:
     void changeEvent(QEvent *e) override {
         if (e->type() == QEvent::PaletteChange)
-            m_mark = {};
+            update();
         QWidget::changeEvent(e);
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         const QPalette &pal = palette();
-        const qreal dpr = devicePixelRatioF();
-        if (m_mark.isNull() || m_mark.devicePixelRatio() != dpr)
-            m_mark = Brand::mark(28, pal.color(QPalette::Highlight), pal.color(QPalette::LinkVisited), dpr);
-        p.drawPixmap(QPointF(0, -1), m_mark);
-        // AUDIFORM, one letter to a cell, a little lighter than the text.
+        const QColor accent = pal.color(QPalette::Highlight), alt = pal.color(QPalette::LinkVisited);
+        p.save();
+        p.setClipRect(rect());
+        Brand::paintMark(p, QRectF(0, -1, 28, 28), accent, alt, m_pulse);
+        p.restore();
+        // AUDIFORM, one letter to a cell, with light passing across it.
+        const Theme::Colors &th = Theme::instance()->colors();
         const QColor text = pal.color(QPalette::WindowText);
-        const QColor base(text.red() + (255 - text.red()) / 5, text.green() + (255 - text.green()) / 5,
-                          text.blue() + (255 - text.blue()) / 5);
-        p.setFont(m_font);
+        auto lerp = [](const QColor &a, const QColor &b, double t) {
+            return QColor(int(a.red() + (b.red() - a.red()) * t), int(a.green() + (b.green() - a.green()) * t),
+                          int(a.blue() + (b.blue() - a.blue()) * t));
+        };
+        const QColor base = lerp(text, Qt::white, 0.2);
         const QFontMetricsF fm(m_font);
         const double cw = cell(), x0 = 34, mid = height() / 2.0;
-        const double base_y = mid + (fm.ascent() - fm.descent()) / 2.0;
-        p.setPen(base);
+        const double baseY = mid + (fm.ascent() - fm.descent()) / 2.0;
         const QString name = QStringLiteral("AUDIFORM");
-        for (int i = 0; i < name.size(); ++i)
-            p.drawText(QPointF(x0 + i * cw, base_y), QString(name[i]));
+        const double sweep = std::fmod(m_t * 0.35, 1.0) * 1.8 - 0.4;
+        for (int i = 0; i < name.size(); ++i) {
+            const double f = double(i) / name.size();
+            const double shine = th.motion > 0 ? std::max(0.0, 1.0 - std::abs(f - sweep) * 6.0) : 0.0;
+            const QPointF at(x0 + i * cw, baseY);
+            if (th.glow > 0 && shine > 0) {
+                QFont g = m_font;
+                g.setPixelSize(15);
+                p.setFont(g);
+                p.setCompositionMode(QPainter::CompositionMode_Plus);
+                const double k = std::clamp(0.4 * th.glow * shine, 0.0, 1.0);
+                p.setPen(QColor(int(accent.red() * k), int(accent.green() * k), int(accent.blue() * k)));
+                p.drawText(at, QString(name[i]));
+                p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            }
+            p.setFont(m_font);
+            p.setPen(lerp(base, Qt::white, shine));
+            p.drawText(at, QString(name[i]));
+        }
         // The 2: the second accent behind, the accent in front.
         p.setFont(m_two);
         const QFontMetricsF tm(m_two);
         const QPointF two(x0 + cw * name.size() + 2, mid - 4 + (tm.ascent() - tm.descent()) / 2.0);
-        auto faded = [](QColor c) {
-            c.setAlphaF(0.9);
-            return c;
-        };
-        p.setPen(faded(pal.color(QPalette::LinkVisited)));
+        p.setCompositionMode(QPainter::CompositionMode_Plus); // upstream's light()
+        auto lit = [](const QColor &c, double k) { return QColor(int(c.red() * k), int(c.green() * k), int(c.blue() * k)); };
+        p.setPen(lit(alt, 0.9));
         p.drawText(two + QPointF(1.5, 1.0), QStringLiteral("2"));
-        p.setPen(faded(pal.color(QPalette::Highlight)));
+        p.setPen(lit(accent, 0.9));
         p.drawText(two - QPointF(1.0, 0.5), QStringLiteral("2"));
     }
 
 private:
+    // Keeps the clock running while anything moves.
+    void wake() {
+        if (!m_tick.isActive()) {
+            m_last = m_clock.elapsed();
+            m_tick.start();
+        }
+    }
+    // Upstream's Fx::update: the smoothed output level, a beat flash on a
+    // transient, and the theme's own clock.
+    void step() {
+        const qint64 now = m_clock.elapsed();
+        const double dt = std::clamp((now - m_last) / 1000.0, 0.0, 0.1);
+        m_last = now;
+        const Theme::Colors &th = Theme::instance()->colors();
+        m_t += dt * std::max(0.0, th.motion);
+        // Levels stop coming when playback stops: the level falls away.
+        const float peak = m_heard.elapsed() > 250 ? 0.0f : m_peak;
+        m_beat.step(dt, peak, th.reactive);
+        m_pulse = m_beat.pulse;
+        update();
+        const bool moving = th.motion > 0 || m_pulse > 0 || m_beat.level > 1e-3 || m_heard.elapsed() < 500;
+        if (!moving)
+            m_tick.stop();
+    }
+
     QFont m_font, m_two;
-    QPixmap m_mark;
+    QTimer m_tick;
+    QElapsedTimer m_clock, m_heard;
+    qint64 m_last = 0;
+    float m_peak = 0;
+    double m_t = 0, m_pulse = 0;
+    Brand::Beat m_beat;
 };
 
 // An action's key in the saved shortcuts: its object name, else its menu
@@ -197,7 +259,7 @@ void MainWindow::buildWorkspaceMenu() {
     auto *gap = new QWidget(m_toolsBar);
     gap->setFixedWidth(16);
     m_toolsBar->addWidget(gap);
-    m_toolsBar->addWidget(new Logo(m_toolsBar));
+    m_toolsBar->addWidget(new Logo(m_session, m_toolsBar));
     syncWorkspaceBox();
 
     QMenu *m = m_viewMenu->addMenu(tr("&Workspace"));

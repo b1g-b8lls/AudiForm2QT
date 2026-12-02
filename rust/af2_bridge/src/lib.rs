@@ -734,6 +734,14 @@ mod ffi {
         font_scale: f32,
         /// The theme's own window-icon picture ("solar", ...), or "".
         icon: String,
+        /// A theme file's own icon picture (a file it carries or one beside
+        /// it, `"my-icon.png"`): the file's bytes; empty for none.
+        icon_data: Vec<u8>,
+        /// Animation speed (0: nothing moves on its own), how strongly the
+        /// chrome reacts to the music, and the glow (each 0 = off).
+        motion: f32,
+        reactive: f32,
+        glow: f32,
     }
 
     /// A control of the built-in synth: kind 0 number (min, max, def, log),
@@ -1380,6 +1388,10 @@ mod ffi {
         /// [level dB, tuning semitones].
         fn mt_drum_part(&self, track: u64, part: u32) -> Vec<f32>;
         fn mt_set_drum_part(&mut self, track: u64, part: u32, level_db: f32, tune: f32);
+        /// The key drum part `part`'s pad plays (General MIDI; 0 for none).
+        fn mt_drum_pad_key(&self, part: u32) -> u8;
+        /// The keys `mt_audition_on` holds (sounding or not), in order.
+        fn mt_audition_held(&self) -> Vec<u8>;
         /// The Instrument window's waveform: the synth's sound for a held
         /// A3 at sustain (two cycles of its lowest part), then the same
         /// with the filter wide open, each half the vector.

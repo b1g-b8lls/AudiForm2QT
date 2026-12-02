@@ -24,6 +24,8 @@ public:
         QColor meterLow, meterMid, meterHigh;
         QColor quiet; // the spectrum's quietest colour
         QList<QColor> trackColors;
+        // Animation speed, reaction to the music, glow (0 = off each).
+        double motion = 0, reactive = 0, glow = 0;
     };
 
     static Theme *instance();

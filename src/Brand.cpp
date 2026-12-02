@@ -26,7 +26,7 @@ QColor light(const QColor &c, double k) {
 
 } // namespace
 
-void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QColor &accentAlt) {
+void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QColor &accentAlt, double pulse) {
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
     const double s = rect.width() / 512.0;
@@ -92,14 +92,15 @@ void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QCol
                          at(cl(footY) - half + dx, footY)};
     };
     const std::array<double, 8> offsets{0, 10, -7, 18, -12, 4, 26, -4};
+    const double jolt = pulse * 14.0;
     auto slices = [&](double dx) {
         QList<QPolygonF> out;
         double y = apexY + 14;
-        for (double off : offsets) {
+        for (size_t k = 0; k < offsets.size(); ++k) {
             if (y >= footY)
                 break;
             const double y0 = y, y1 = std::min(y + 31, footY);
-            const double o = off + dx;
+            const double o = offsets[k] + dx + (k % 2 == 0 ? jolt : -jolt);
             out << QPolygonF{at(cr(y0) - half + o, y0), at(cr(y0) + half + o, y0), at(cr(y1) + half + o, y1),
                              at(cr(y1) - half + o, y1)};
             y += 37;
@@ -122,7 +123,7 @@ void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QCol
     // The laser crossbar fires out through the frame.
     const double reach = 476.0;
     lightOn(p);
-    p.setPen(pen(light(accentAlt, 0.25), 14.0 * s));
+    p.setPen(pen(light(accentAlt, 0.25 * (1.0 + pulse * 0.6)), 14.0 * s));
     p.drawLine(at(24, barY), at(reach, barY));
     p.setCompositionMode(QPainter::CompositionMode_SourceOver);
     p.setPen(pen(accentAlt, 5.0 * s));
@@ -134,6 +135,19 @@ void paintMark(QPainter &p, const QRectF &rect, const QColor &accent, const QCol
     p.setBrush(accentAlt);
     p.drawPolygon(QPolygonF{at(reach + 12, barY), at(reach, barY - d), at(reach - 12, barY), at(reach, barY + d)});
     p.restore();
+}
+
+void Beat::step(double dt, double peak, double reactive) {
+    const double target = std::clamp(std::log10(std::max(peak, 1e-6)) * 20.0 + 48.0, 0.0, 48.0) / 48.0 * reactive;
+    const double k = target > level ? 0.5 : std::min(dt * 3.0, 1.0);
+    level += (target - level) * k;
+    avg += (level - avg) * std::min(dt * 1.5, 1.0);
+    since += dt;
+    if (level > 0.25 && level > avg * 1.25 + 0.04 && since > 0.18) {
+        pulse = 1.0;
+        since = 0.0;
+    }
+    pulse = std::max(0.0, pulse - dt * 2.5);
 }
 
 QPixmap mark(int px, const QColor &accent, const QColor &accentAlt, qreal dpr) {
@@ -273,6 +287,11 @@ QImage appIconImage(const Look &look, int size) {
     QImage img;
     if (look.system) {
         img = QImage(QStringLiteral(":/af2/icon/audiform2-%1.png").arg(src));
+    } else if (QImage own; !look.iconData.isEmpty() && own.loadFromData(look.iconData)) {
+        // A theme file's own picture: its middle square, scaled to each size.
+        const int side = std::min(own.width(), own.height());
+        img = own.copy((own.width() - side) / 2, (own.height() - side) / 2, side, side)
+                  .convertToFormat(QImage::Format_RGBA8888);
     } else if (std::any_of(std::begin(kPictures), std::end(kPictures),
                            [&](const char *n) { return look.icon == QLatin1String(n); })) {
         img = QImage(QStringLiteral(":/af2/icon/pictures/%1-%2.png").arg(look.icon).arg(src));

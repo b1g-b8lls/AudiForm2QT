@@ -4,6 +4,7 @@
 // gestures and the wheel), © The Audiform2 contributors, GPL-3.0-or-later.
 #include "multitrack/MultitrackView.h"
 
+#include <QDateTime>
 #include <QContextMenuEvent>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -74,6 +75,9 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     connect(&m_heightRest, &QTimer::timeout, this, [this] { m_project->endGesture(tr("Track height")); });
 
     connect(project, &Project::changed, this, &MultitrackView::reload);
+    m_prerenderTick.setInterval(33);
+    connect(&m_prerenderTick, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    connect(project->session(), &Session::trackLiveChanged, this, qOverload<>(&QWidget::update));
     connect(project, &Project::loaded, this, &MultitrackView::reload);
     connect(project, &Project::cursorChanged, this, qOverload<>(&QWidget::update));
     connect(project, &Project::selectionChanged, this, qOverload<>(&QWidget::update));
@@ -482,6 +486,8 @@ void MultitrackView::paintEvent(QPaintEvent *) {
         }
     }
 
+    drawPrerender(p);
+
     // Time selection.
     if (m_project->hasSelection()) {
         const double a = timeToX(m_project->selectionStart()), b = timeToX(m_project->selectionEnd());
@@ -523,6 +529,75 @@ void MultitrackView::paintEvent(QPaintEvent *) {
         p.drawText(rect(), Qt::AlignCenter,
                    tr("Drag files here from the Files panel or the file manager, or open a .sesx / .audfrm / .af2 session"));
     }
+}
+
+// Pre-render states on the lanes, as upstream's: a line along the lane's
+// top (green when the render plays, amber with a light running along it
+// while rendering, grey while waiting) and a label at its top left on a
+// dark chip.
+void MultitrackView::drawPrerender(QPainter &p) {
+    af2::Editor &ed = m_project->session()->editor();
+    const double t = QDateTime::currentMSecsSinceEpoch() / 1000.0;
+    bool animating = false;
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        const MtTrack &trk = m_tracks[i];
+        if (trk.isBus())
+            continue;
+        const af2::TrackLive l = ed.mt_track_live(trk.id);
+        if (l.status == 0)
+            continue;
+        const QRectF row(0, rowTop(i), width(), trk.height);
+        if (row.bottom() < 0 || row.top() > height())
+            continue;
+        // (upstream's status_rgb and status_label)
+        const QColor col = l.status == 1 ? QColor(90, 210, 120) : l.status == 2 ? QColor(240, 175, 55)
+                                                                                : QColor(170, 170, 170);
+        const QString text = l.status == 1 ? tr("Rendered") : l.status == 2 ? tr("Rendering\u2026")
+                                                                             : tr("Pre-render waiting");
+        auto alpha = [](QColor c, int a) {
+            c.setAlpha(a);
+            return c;
+        };
+        const QRectF top(row.left(), row.top(), row.width(), 2.0);
+        if (l.status == 2) {
+            animating = true;
+            p.fillRect(top, alpha(col, 70));
+            // A bright run sweeping left to right, about a second a pass.
+            const double w = std::clamp(top.width() * 0.18, 40.0, 220.0);
+            const double x = top.left() - w + std::fmod(t * 0.9, 1.0) * (top.width() + w);
+            p.fillRect(QRectF(x, top.top(), w, top.height()).intersected(top), col);
+        } else {
+            p.fillRect(top, l.status == 1 ? col : alpha(col, 120));
+        }
+        QFont f = font();
+        f.setPixelSize(10);
+        const QFontMetricsF fm(f);
+        const QSizeF pad(5, 2);
+        const QRectF chip(row.left() + 6, row.top() + 5, fm.horizontalAdvance(text) + pad.width() * 2 + 9,
+                          fm.height() + pad.height() * 2);
+        if (chip.bottom() > row.bottom())
+            continue;
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, 170));
+        p.drawRoundedRect(chip, 3, 3);
+        const QPointF dot(chip.left() + pad.width() + 3, chip.center().y());
+        QColor dc = col;
+        if (l.status == 2) // a pulsing dot while it works
+            dc.setAlphaF(0.45 + 0.55 * std::abs(std::sin(t * 4.0)));
+        p.setBrush(dc);
+        p.drawEllipse(dot, 3, 3);
+        p.setFont(f);
+        p.setPen(col);
+        p.drawText(QRectF(dot.x() + 6, chip.top(), chip.right() - dot.x() - 6, chip.height()),
+                   Qt::AlignLeft | Qt::AlignVCenter, text);
+        p.restore();
+    }
+    if (animating && !m_prerenderTick.isActive())
+        m_prerenderTick.start();
+    else if (!animating && m_prerenderTick.isActive())
+        m_prerenderTick.stop();
 }
 
 // --- Hit testing ------------------------------------------------------------------------

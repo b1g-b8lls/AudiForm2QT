@@ -133,4 +133,7 @@ private:
     double m_hoverX = -1;
     // Alt+wheel on a track height: one undo step once the wheel rests.
     QTimer m_heightRest;
+    // Redraws the pre-render labels while a track renders (their light runs).
+    QTimer m_prerenderTick;
+    void drawPrerender(QPainter &p);
 };

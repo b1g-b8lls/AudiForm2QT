@@ -199,6 +199,19 @@ pub fn set_drum_part(mix: &mut DrumMix, part: usize, level_db: f32, tune: f32) {
     }
 }
 
+/// The key part `part`'s pad plays (General MIDI drum map; upstream's
+/// drums_ui.rs `pad_key`), or 0 for no part.
+pub fn drum_pad_key(part: usize) -> u8 {
+    DrumPart::ALL.get(part).map_or(0, |p| match p {
+        DrumPart::Kick => 36,
+        DrumPart::Snare => 38,
+        DrumPart::HiHats => 42,
+        DrumPart::Toms => 45,
+        DrumPart::Cymbals => 49,
+        DrumPart::Percussion => 54,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,5 +241,13 @@ mod tests {
         set_drum_part(&mut mix, 1, -6.0, 2.0);
         assert_eq!(drum_part(&mix, 1), (-6.0, 2.0));
         assert_eq!(drum_parts().len(), 6);
+    }
+
+    #[test]
+    fn every_pad_plays_a_key_of_its_own_part() {
+        for (i, p) in DrumPart::ALL.iter().enumerate() {
+            assert_eq!(DrumPart::of(drum_pad_key(i)), Some(*p), "{}", p.name());
+        }
+        assert_eq!(drum_pad_key(DrumPart::ALL.len()), 0);
     }
 }

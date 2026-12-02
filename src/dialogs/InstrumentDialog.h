@@ -17,7 +17,8 @@ class QWidget;
 // A MIDI track's built-in instrument (after AudiForm 2's synth window):
 // the synth's controls in sections, in the order a sound is built
 // (oscillators, tone, filter, amp, envelopes, LFO, voice, effects); for a
-// drum kit, each part's level and tuning. Like upstream's synth window it
+// drum kit, a row per part with a pad to hear it (lit while held), its
+// level and its tuning. Every control follows the track (undo, redo). Like upstream's synth window it
 // draws the sound: the live Waveform (the synth's own output for a held
 // A3, the sound before the filter as a ghost), the filter's response
 // beside its controls and both envelopes on one time scale. Edits go to
@@ -45,6 +46,7 @@ private:
     void edit(const QString &key, const QString &value, bool final);
     void editDrum(int part, float level, float tune, bool final);
     void refreshDrawings();
+    void reloadControls();
     double num(const char *key) const;
     QString text(const char *key) const;
     void paintWave(QPainter &p, const QRectF &r);
@@ -55,6 +57,7 @@ private:
     quint64 m_track;
     bool m_gesture = false;
     QHash<QString, std::function<void(const QString &)>> m_show;
+    QList<std::function<void()>> m_reload; // the drum parts' rows
     QWidget *m_wave = nullptr, *m_filter = nullptr, *m_env = nullptr;
     QVector<float> m_preview;
 };

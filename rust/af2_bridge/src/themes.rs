@@ -68,7 +68,51 @@ pub fn theme_apply(data: &str, name: &str) -> ThemeColors {
         track_colors: t.track_colors.iter().copied().map(rgb).collect(),
         font_scale: t.font_scale,
         icon: t.icon.clone(),
+        icon_data: icon_file(data, &t),
+        motion: t.motion,
+        reactive: t.reactive,
+        glow: t.glow,
     }
+}
+
+/// A theme file's own icon, as upstream's app_icon `theme_file_icon` and
+/// pictures `theme_file` find it: a plain file name with a picture
+/// extension, carried in the theme file's `"assets"` (a `data:` URI or
+/// plain base64) or a file beside it in the themes folder.
+fn icon_file(data: &str, t: &Theme) -> Vec<u8> {
+    let name = t.icon.as_str();
+    let lower = name.to_ascii_lowercase();
+    let plain = !name.is_empty()
+        && !name.contains(['/', '\\', ':'])
+        && !name.starts_with('.')
+        && [".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| lower.ends_with(e));
+    if !plain {
+        return Vec::new();
+    }
+    let dir = user_dir(Path::new(data));
+    // Carried in the theme's own file.
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for p in rd.flatten().map(|e| e.path()) {
+            if !p.extension().is_some_and(|e| e == "af2theme" || e == "af27theme") {
+                continue;
+            }
+            let Some(v) = std::fs::read_to_string(&p).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            else {
+                continue;
+            };
+            if v.get("name").and_then(|n| n.as_str()) != Some(t.name.as_str()) {
+                continue;
+            }
+            if let Some(text) = v.get("assets").and_then(|a| a.get(name)).and_then(|x| x.as_str()) {
+                let b64 = text.split_once(";base64,").map_or(text, |(_, d)| d);
+                if let Some(bytes) = af2_vst3::protocol::base64_decode(b64.trim()) {
+                    return bytes;
+                }
+            }
+        }
+    }
+    // Beside it in the themes folder.
+    std::fs::read(dir.join(name)).unwrap_or_default()
 }
 
 /// Writes theme `name` as `<data>/themes/<as_name>.af2theme` under that

@@ -803,6 +803,20 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
     }
     // Switches.
     QMenu *opts = menu.addMenu(QObject::tr("Track Options"));
+    if (!t.isBus()) {
+        // Pre-render, as upstream's track menu has it (the header's "R" too).
+        const bool pre = p->session()->editor().mt_track_live(id).prerender;
+        QAction *a = opts->addAction(QObject::tr("Pre-render"), parent, [p, id, pre] {
+            if (p->session()->editor().mt_set_prerender(id, !pre))
+                p->notifyEdited();
+        });
+        a->setObjectName("TrackPrerender");
+        a->setCheckable(true);
+        a->setChecked(pre);
+        a->setToolTip(QObject::tr("Render the track's clips and effects ahead in the background; playback uses the "
+                                  "render so its plug-ins rest. Fader, pan, sends and output stay live."));
+        opts->addSeparator();
+    }
     const QStringList flags = {QObject::tr("Mono"), QObject::tr("Polarity Flipped"), QObject::tr("Solo Safe")};
     const QStringList flagTips = {QObject::tr("Left and right folded to one centred signal before the fader"),
                                   QObject::tr("The track's sound upside down (times -1)"),

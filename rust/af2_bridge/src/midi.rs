@@ -44,6 +44,12 @@ pub fn drum_parts() -> Vec<String> {
     af2_appcore::synth_params::drum_parts().into_iter().map(String::from).collect()
 }
 
+thread_local! {
+    /// The keys held by `mt_audition_on` and not yet let go, kept whether
+    /// or not a device sounds them (the Instrument window's pads, tests).
+    static AUDITION_HELD: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// A key's General MIDI drum name ("" for none).
 pub fn gm_drum_name(key: u8) -> String {
     af2_core::drums::gm_drum_name(key).to_string()
@@ -209,6 +215,14 @@ impl Editor {
     /// Starts a note on track `track`'s built-in instrument (the Piano Roll
     /// sounding what is drawn and the keys clicked).
     pub(crate) fn mt_audition_on(&mut self, track: u64, pitch: u8, velocity: u8, pan: f32) {
+        if self.multi.project.as_ref().is_some_and(|p| p.session.tracks.iter().any(|t| t.id == track)) {
+            AUDITION_HELD.with(|h| {
+                let mut h = h.borrow_mut();
+                if !h.contains(&pitch) {
+                    h.push(pitch);
+                }
+            });
+        }
         if self.mt_audition_prepare(track) {
             if let Some(e) = self.engine.as_mut() {
                 e.note_on(pitch, velocity, pan);
@@ -233,6 +247,7 @@ impl Editor {
     }
 
     pub(crate) fn mt_audition_off(&mut self, pitch: u8) {
+        AUDITION_HELD.with(|h| h.borrow_mut().retain(|&k| pitch != 255 && k != pitch));
         if let Some(e) = self.engine.as_mut() {
             if pitch == 255 {
                 e.all_notes_off();
@@ -240,6 +255,16 @@ impl Editor {
                 e.note_off(pitch);
             }
         }
+    }
+
+    /// The key drum part `part`'s pad plays (0 for none).
+    pub(crate) fn mt_drum_pad_key(&self, part: u32) -> u8 {
+        af2_appcore::synth_params::drum_pad_key(part as usize)
+    }
+
+    /// The keys auditioned and still held, in the order pressed.
+    pub(crate) fn mt_audition_held(&self) -> Vec<u8> {
+        AUDITION_HELD.with(|h| h.borrow().clone())
     }
 
     /// Copies the notes `idx` (all when empty) for Paste.
@@ -669,7 +694,10 @@ mod tests {
         assert!(!super::gm_drum_name(36).is_empty());
         assert!(super::midi_controllers().len() >= 8);
         e.mt_audition_on(t, 60, 100, 0.0); // no device here: nothing, no panic
+        assert_eq!(e.mt_audition_held(), vec![60], "held all the same");
         e.mt_audition_off(255);
+        assert!(e.mt_audition_held().is_empty());
+        assert_eq!(e.mt_drum_pad_key(0), 36);
     }
 
     #[test]

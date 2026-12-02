@@ -39,6 +39,9 @@
 #include <QStackedWidget>
 
 #include "Brand.h"
+#include <QPainter>
+#include <QJsonDocument>
+#include <QBuffer>
 #include "MainWindow.h"
 #include "Project.h"
 #include "Session.h"
@@ -449,6 +452,64 @@ private Q_SLOTS:
             }
         QVERIFY2(orange, "the painted icon takes the theme's accent");
         QVERIFY(Brand::appIcon(look).availableSizes().contains(QSize(256, 256)));
+        // A theme file's own icon picture, carried in its "assets".
+        {
+            QImage pic(40, 30, QImage::Format_RGB32);
+            pic.fill(QColor(10, 200, 30));
+            QByteArray png;
+            QBuffer buf(&png);
+            buf.open(QIODevice::WriteOnly);
+            pic.save(&buf, "PNG");
+            const QString dirT = Theme::dataDir() + "/themes";
+            QDir().mkpath(dirT);
+            QFile f(dirT + "/icon-test.af2theme");
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QJsonDocument(QJsonObject{{"name", "Icon Test"},
+                                              {"icon", "mine.png"},
+                                              {"assets", QJsonObject{{"mine.png", QString::fromLatin1(
+                                                                                     "data:image/png;base64," +
+                                                                                     png.toBase64())}}}})
+                        .toJson());
+            f.close();
+            const QString before = Theme::instance()->current();
+            QVERIFY(Theme::instance()->apply(QStringLiteral("Icon Test")));
+            const QImage ic = QApplication::windowIcon().pixmap(32, 32).toImage();
+            QCOMPARE(ic.pixelColor(16, 16).green(), 200);
+            QVERIFY(Theme::instance()->apply(before));
+            QFile::remove(dirT + "/icon-test.af2theme");
+        }
+        // The wordmark's slices jolt on a beat in the output (upstream's
+        // Fx::update): a flash on a transient, then fading; none when the
+        // theme doesn't react, nor for a steady level.
+        {
+            Brand::Beat b;
+            for (int i = 0; i < 30; ++i)
+                b.step(1.0 / 30, 0.001, 0.8);
+            QCOMPARE(b.pulse, 0.0);
+            double most = 0;
+            for (int i = 0; i < 6; ++i) {
+                b.step(1.0 / 30, 1.0, 0.8);
+                most = std::max(most, b.pulse);
+            }
+            QVERIFY2(most > 0.8, "a beat flash");
+            for (int i = 0; i < 60; ++i)
+                b.step(1.0 / 30, 1.0, 0.8);
+            QCOMPARE(b.pulse, 0.0); // a steady level: no more flashes
+            Brand::Beat still;
+            for (int i = 0; i < 30; ++i)
+                still.step(1.0 / 30, i < 15 ? 0.001 : 1.0, 0.0);
+            QCOMPARE(still.pulse, 0.0);
+            // And the mark draws the jolt.
+            QVERIFY(Brand::mark(128, hi, pal.color(QPalette::LinkVisited)).toImage() !=
+                    [&] {
+                        QPixmap pm(128, 128);
+                        pm.fill(Qt::transparent);
+                        QPainter p(&pm);
+                        Brand::paintMark(p, QRectF(0, 0, 128, 128), hi, pal.color(QPalette::LinkVisited), 1.0);
+                        p.end();
+                        return pm.toImage();
+                    }());
+        }
         if (!dir.isEmpty()) {
             painted.save(dir + "/icon-painted.png");
             solar.scaled(128, 128).save(dir + "/icon-solar.png");
@@ -1817,6 +1878,24 @@ private Q_SLOTS:
         // One step back: the octave as it was.
         s()->undo();
         QCOMPARE(s()->editor().mt_synth_get(midi, "o1oct"), rust::String("0"));
+        // The controls follow the undo (not only the drawings), and showing
+        // it edits nothing back: no new undo step, the redo still there.
+        QCOMPARE(dlg.findChild<QSpinBox *>("Synth_o1oct")->value(), 0);
+        QCOMPARE(s()->redoLabel(), QStringLiteral("Synth settings"));
+        const QStringList steps = s()->undoLabels();
+        s()->undo(); // the second oscillator's wave
+        QCOMPARE(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString(),
+                 QString::fromStdString(std::string(s()->editor().mt_synth_get(midi, "o2wave"))));
+        QVERIFY(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString() != QStringLiteral("Square"));
+        s()->undo(); // the cutoff
+        QVERIFY(std::abs(cut->value() - 1200.0) > 1.0);
+        QCOMPARE(cut->value(), std::stod(std::string(s()->editor().mt_synth_get(midi, "cut"))));
+        QCOMPARE(s()->undoLabels().size(), steps.size() - 2);
+        s()->redo();
+        QCOMPARE(cut->value(), 1200.0);
+        s()->redo();
+        QCOMPARE(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString(), QStringLiteral("Square"));
+        QCOMPARE(s()->redoLabels().size(), 1);
         // The drawings: the live waveform, the filter curve and the
         // envelopes, each following its controls.
         QVERIFY(dlg.waveform() && dlg.filterCurve() && dlg.envelopes());
@@ -1847,6 +1926,52 @@ private Q_SLOTS:
         snare->setValue(-6);
         QCOMPARE(s()->editor().mt_drum_part(midi, 1)[0], -6.0f);
         QCOMPARE(s()->undoLabel(), QStringLiteral("Drum kit settings"));
+        auto *snareReset = drums.findChild<QPushButton *>("DrumReset1");
+        QVERIFY(snareReset && snareReset->isEnabled());
+        // Undone: the box shows the level as it was, its reset greys out.
+        s()->undo();
+        QCOMPARE(snare->value(), 0.0);
+        QVERIFY(!snareReset->isEnabled());
+        s()->redo();
+        QCOMPARE(snare->value(), -6.0);
+        snareReset->click(); // back to its own level and tuning
+        QCOMPARE(s()->editor().mt_drum_part(midi, 1)[0], 0.0f);
+        QCOMPARE(snare->value(), 0.0);
+        // A pad per part, each playing a key of its own part (General MIDI)
+        // while held, lit while held (upstream's drums window).
+        const int keys[] = {36, 38, 42, 45, 49, 54};
+        const rust::Vec<rust::String> parts = af2::drum_parts();
+        QCOMPARE(int(parts.size()), 6);
+        for (int i = 0; i < 6; ++i) {
+            auto *pad = drums.findChild<QAbstractButton *>(QStringLiteral("DrumPad%1").arg(i));
+            QVERIFY(pad);
+            QCOMPARE(pad->text(), QString::fromStdString(std::string(parts[i])));
+            QCOMPARE(int(s()->editor().mt_drum_pad_key(i)), keys[i]);
+        }
+        drums.resize(640, 900);
+        drums.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&drums));
+        auto *kick = drums.findChild<QAbstractButton *>("DrumPad0");
+        const QStringList before = s()->undoLabels();
+        QVERIFY(s()->editor().mt_audition_held().empty());
+        QTest::mousePress(kick, Qt::LeftButton, {}, kick->rect().center());
+        QVERIFY(kick->isDown());
+        QCOMPARE(s()->editor().mt_audition_held().size(), size_t(1));
+        QCOMPARE(int(s()->editor().mt_audition_held()[0]), 36);
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            QApplication::processEvents();
+            drums.grab().save(dir + "/instrument-drums.png");
+        }
+        QTest::mouseRelease(kick, Qt::LeftButton, {}, kick->rect().center());
+        QVERIFY(!kick->isDown());
+        QVERIFY(s()->editor().mt_audition_held().empty());
+        QCOMPARE(s()->undoLabels(), before); // hearing a pad is no edit
+        // Let go by the window closing: the note stops too.
+        auto *snarePad = drums.findChild<QAbstractButton *>("DrumPad1");
+        QTest::mousePress(snarePad, Qt::LeftButton, {}, snarePad->rect().center());
+        QCOMPARE(int(s()->editor().mt_audition_held()[0]), 38);
+        drums.hide();
+        QVERIFY(s()->editor().mt_audition_held().empty());
     }
 
     void upstreamLayoutPieces() {
@@ -2173,6 +2298,32 @@ private Q_SLOTS:
         QTRY_VERIFY(pre->isChecked());
         QVERIFY(pre->toolTip().startsWith("Pre-rendered: playback uses the rendered track"));
         shot("prerender-ready");
+        // The lane says so: "Rendered" on its chip, a green line along its top.
+        {
+            const QImage g = lanes()->grab().toImage();
+            const int y = int(g.devicePixelRatio()); // the line's second pixel row
+            int green = 0;
+            for (int x = 0; x < g.width(); x += 7) {
+                const QColor c = g.pixelColor(x, y);
+                green += std::abs(c.red() - 90) < 16 && std::abs(c.green() - 210) < 16 && std::abs(c.blue() - 120) < 16;
+            }
+            QVERIFY2(green > g.width() / 7 / 2, "the green line along the lane's top");
+        }
+        // The track menu's Track Options has Pre-render, checked; it turns
+        // it off as one step.
+        {
+            QMenu menu;
+            TrackHeader::fillMenu(menu, pr(), pr()->tracks()[0], 0, m_win);
+            QAction *a = menu.findChild<QAction *>(QStringLiteral("TrackPrerender"));
+            QVERIFY(a);
+            QVERIFY(a->isChecked());
+            a->trigger();
+            QVERIFY(!s()->editor().mt_track_live(id).prerender);
+            QCOMPARE(s()->undoLabel(), QStringLiteral("Pre-render"));
+            s()->undo();
+            QVERIFY(s()->editor().mt_track_live(id).prerender);
+            QTRY_VERIFY_WITH_TIMEOUT(s()->editor().mt_track_live(id).status == 1, 20000);
+        }
         // A change to the sound: rendered again (the Rust tests follow it
         // going stale in between; a cached render may be found at once).
         pr()->split(pr()->clips()[0].id, 2.0);

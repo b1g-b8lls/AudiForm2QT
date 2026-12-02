@@ -56,6 +56,11 @@ bool Theme::apply(const QString &name) {
     QSettings().setValue("theme/name", name);
     Colors c;
     c.system = t.system;
+    if (!t.system) {
+        c.motion = t.motion;
+        c.reactive = t.reactive;
+        c.glow = t.glow;
+    }
     for (uint32_t k : t.track_colors)
         c.trackColors << rgb(k);
     if (t.system) {
@@ -126,6 +131,8 @@ bool Theme::apply(const QString &name) {
         Brand::Look look;
         look.system = t.system;
         look.icon = qs(t.icon);
+        look.iconData = QByteArray(reinterpret_cast<const char *>(t.icon_data.data()),
+                                   static_cast<qsizetype>(t.icon_data.size()));
         look.background = rgb(t.background);
         look.panel = rgb(t.panel);
         look.text = rgb(t.text);

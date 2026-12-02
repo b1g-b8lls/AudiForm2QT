@@ -8,6 +8,7 @@
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
+#include <QAbstractButton>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -18,6 +19,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
 #include <QSpinBox>
@@ -95,6 +97,84 @@ void label(QPainter &p, const QRectF &r, Qt::Alignment a, const QString &t, cons
     p.setPen(col);
     p.drawText(r.adjusted(6, 4, -6, -4), static_cast<int>(a), t);
 }
+
+// A drum part's pad (upstream's drums_ui.rs `pad`): its name beside a
+// little light, lit while held; pressing it plays the part's key through
+// the track's kit until let go.
+constexpr int kPadW = 96, kPadH = 26;
+constexpr uint8_t kPadVelocity = 110;
+
+class DrumPad : public QAbstractButton {
+public:
+    DrumPad(Project *project, quint64 track, uint8_t key, const QString &name, QWidget *parent)
+        : QAbstractButton(parent), m_project(project), m_track(track), m_key(key) {
+        setText(name);
+        setFixedSize(kPadW, kPadH);
+        setAttribute(Qt::WA_Hover);
+        setFocusPolicy(Qt::TabFocus);
+        setToolTip(QObject::tr("Press to hear the %1").arg(name.toLower()));
+        connect(this, &QAbstractButton::pressed, this, [this] { play(true); });
+        connect(this, &QAbstractButton::released, this, [this] { play(false); });
+    }
+    ~DrumPad() override { play(false); }
+    uint8_t key() const { return m_key; }
+
+protected:
+    void hideEvent(QHideEvent *e) override {
+        setDown(false);
+        play(false);
+        QAbstractButton::hideEvent(e);
+    }
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const Fx::Colors c = Fx::Colors::of(palette());
+        const bool held = isDown();
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        p.setBrush(Fx::alpha(c.accent, held ? 140 : underMouse() ? 60 : 26));
+        p.setPen(QPen(held ? c.accent : Fx::alpha(c.accent, 150), 1));
+        p.drawRoundedRect(r, 4, 4);
+        // A little lit square, like a drum machine's pad light.
+        p.setPen(Qt::NoPen);
+        p.setBrush(held ? c.accent : Fx::alpha(c.dim, 120));
+        p.drawRoundedRect(QRectF(r.left() + 7, r.center().y() - 3, 6, 6), 1, 1);
+        setPx(p, 12);
+        p.setPen(held ? c.text : Fx::mix(c.text, c.accent, 0.25));
+        p.drawText(r.translated(6, 0), Qt::AlignCenter, text());
+        if (hasFocus()) {
+            p.setPen(QPen(Fx::alpha(c.accent, 200), 1, Qt::DotLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 3, 3);
+        }
+    }
+
+private:
+    void play(bool on) {
+        af2::Editor &ed = m_project->session()->editor();
+        if (on && !m_sounding) {
+            ed.mt_audition_on(m_track, m_key, kPadVelocity, 0.0f);
+            m_sounding = true;
+        } else if (!on && m_sounding) {
+            ed.mt_audition_off(m_key);
+            m_sounding = false;
+        }
+    }
+    Project *m_project;
+    quint64 m_track;
+    uint8_t m_key;
+    bool m_sounding = false;
+};
+
+// A column heading in the pieces' grid (small, spaced, dim).
+QLabel *heading(const QString &t, QWidget *parent) {
+    auto *l = new QLabel(t, parent);
+    QFont f = l->font();
+    f.setPixelSize(10);
+    f.setLetterSpacing(QFont::AbsoluteSpacing, 1.0);
+    l->setFont(f);
+    l->setForegroundRole(QPalette::PlaceholderText);
+    return l;
+}
 } // namespace
 
 InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *parent)
@@ -110,36 +190,74 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
     const rust::Vec<int32_t> inst = ed.mt_instrument(track);
     const bool drums = inst.size() == 2 && inst[1] >= 0;
     if (drums) {
-        // A drum kit: each part's level and tuning.
+        // A drum kit: a row per piece group with a pad to hear it, its
+        // level and its tuning (upstream's drums window).
         auto *box = new QGroupBox(tr("Drum kit"), inner);
         auto *g = new QGridLayout(box);
-        g->addWidget(new QLabel(tr("Level"), box), 0, 1);
-        g->addWidget(new QLabel(tr("Tuning"), box), 0, 2);
+        g->setHorizontalSpacing(14);
+        g->setVerticalSpacing(6);
+        g->setContentsMargins(10, 10, 10, 10);
+        const QStringList heads{tr("PIECE"), tr("LEVEL"), tr("TUNE")};
+        for (int i = 0; i < heads.size(); ++i)
+            g->addWidget(heading(heads[i], box), 0, i);
         int part = 0;
         for (const rust::String &p : af2::drum_parts()) {
-            const rust::Vec<float> v = ed.mt_drum_part(track, static_cast<uint32_t>(part));
+            const QString name = qs(p);
+            auto *pad = new DrumPad(project, track, ed.mt_drum_pad_key(static_cast<uint32_t>(part)), name, box);
+            pad->setObjectName(QStringLiteral("DrumPad%1").arg(part));
             auto *level = new QDoubleSpinBox(box);
             level->setRange(-24, 12);
+            level->setSingleStep(0.1);
             level->setSuffix(tr(" dB"));
             level->setDecimals(1);
-            level->setValue(v[0]);
+            level->setKeyboardTracking(false);
             level->setObjectName(QStringLiteral("DrumLevel%1").arg(part));
+            level->setToolTip(tr("%1 level").arg(name));
             auto *tune = new QDoubleSpinBox(box);
             tune->setRange(-12, 12);
+            tune->setSingleStep(0.1);
             tune->setSuffix(tr(" st"));
             tune->setDecimals(1);
-            tune->setValue(v[1]);
+            tune->setKeyboardTracking(false);
+            tune->setObjectName(QStringLiteral("DrumTune%1").arg(part));
+            tune->setToolTip(tr("%1 tuning in semitones").arg(name));
+            auto *reset = new QPushButton(QStringLiteral("\u21BA"), box);
+            reset->setObjectName(QStringLiteral("DrumReset%1").arg(part));
+            reset->setToolTip(tr("Back to its own level and tuning"));
+            reset->setFixedWidth(reset->fontMetrics().horizontalAdvance(QStringLiteral("\u21BA")) + 16);
+            // Shows the part as the track has it (and on any change).
+            auto show = [this, part, level, tune, reset] {
+                const rust::Vec<float> v = m_project->session()->editor().mt_drum_part(m_track, static_cast<uint32_t>(part));
+                const QSignalBlocker b1(level), b2(tune);
+                // Only what differs (leaves a box being typed in alone).
+                if (level->value() != double(v[0]))
+                    level->setValue(v[0]);
+                if (tune->value() != double(v[1]))
+                    tune->setValue(v[1]);
+                reset->setEnabled(v[0] != 0.0f || v[1] != 0.0f);
+            };
+            show();
+            m_reload.append(show);
             auto apply = [this, part, level, tune] {
                 editDrum(part, static_cast<float>(level->value()), static_cast<float>(tune->value()), true);
             };
             connect(level, &QDoubleSpinBox::valueChanged, this, apply);
             connect(tune, &QDoubleSpinBox::valueChanged, this, apply);
-            g->addWidget(new QLabel(qs(p), box), part + 1, 0);
+            connect(reset, &QPushButton::clicked, this, [this, part] { editDrum(part, 0, 0, true); });
+            g->addWidget(pad, part + 1, 0);
             g->addWidget(level, part + 1, 1);
             g->addWidget(tune, part + 1, 2);
+            g->addWidget(reset, part + 1, 3);
             ++part;
         }
+        g->setColumnStretch(4, 1);
         iv->addWidget(box);
+        auto *hint = new QLabel(tr("Press a pad to hear it."), inner);
+        QFont hf = hint->font();
+        hf.setPixelSize(11);
+        hint->setFont(hf);
+        hint->setForegroundRole(QPalette::PlaceholderText);
+        iv->addWidget(hint);
         iv->addWidget(new QLabel(tr("The synth's settings below are kept for when the track goes back to it."), inner));
     }
     // The synth, section by section.
@@ -172,7 +290,8 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
                 const QSignalBlocker b1(slider), b2(spin);
                 const double v = t.toDouble();
                 slider->setValue(static_cast<int>(std::lround(toPos(v, lo, hi, log))));
-                spin->setValue(v);
+                if (spin->value() != spin->valueFromText(spin->textFromValue(v)))
+                    spin->setValue(v);
             };
             show(cur);
             m_show.insert(key, show);
@@ -205,7 +324,8 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
             spin->setValue(cur.toInt());
             m_show.insert(key, [spin](const QString &t) {
                 const QSignalBlocker b(spin);
-                spin->setValue(t.toInt());
+                if (spin->value() != t.toInt())
+                    spin->setValue(t.toInt());
             });
             connect(spin, &QSpinBox::valueChanged, this, [this, key](int v) { edit(key, QString::number(v), true); });
             g->addWidget(spin, row, 2);
@@ -279,7 +399,7 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
         after(boxOf("Filter Envelope"), box);
     }
     refreshDrawings();
-    connect(project, &Project::changed, this, &InstrumentDialog::refreshDrawings);
+    connect(project, &Project::changed, this, &InstrumentDialog::reloadControls);
     iv->addStretch();
     auto *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
@@ -320,6 +440,21 @@ void InstrumentDialog::editDrum(int part, float level, float tune, bool final) {
         if (ed.mt_end_drag("Drum kit settings"))
             m_project->notifyEdited();
     }
+}
+
+// After an undo, a redo or an edit from elsewhere: every control shows
+// the track's value again (signals blocked, so nothing is edited back),
+// and the drawings follow. Not mid-gesture: the control being moved is
+// the source of the value.
+void InstrumentDialog::reloadControls() {
+    if (!m_gesture) {
+        af2::Editor &ed = m_project->session()->editor();
+        for (auto it = m_show.cbegin(); it != m_show.cend(); ++it)
+            it.value()(qs(ed.mt_synth_get(m_track, Utf8(it.key()))));
+        for (const auto &f : m_reload)
+            f();
+    }
+    refreshDrawings();
 }
 
 void InstrumentDialog::setControl(const QString &key, const QString &value) {
