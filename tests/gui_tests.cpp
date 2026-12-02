@@ -1097,7 +1097,7 @@ private Q_SLOTS:
         RackPanel *rack = m_win->rack();
         QCOMPARE(rack->kind(), 3); // the file's
         QVERIFY(rack->addEffect("af.gain", false) == 0);
-        QCOMPARE(rack->slotList()->count(), 1);
+        QCOMPARE(rack->slotCount(), 1);
         // The slot's window: changes go to the rack at once.
         EffectDialog slot(s(), pr(), 3, 0, 0, m_win);
         slot.findChildren<QDoubleSpinBox *>().value(0)->setValue(-12.0);
@@ -1105,10 +1105,10 @@ private Q_SLOTS:
         QVERIFY(!s()->isDirty()); // heard live; the file is untouched
         const double before = peakAt(0.5);
         shot("rack");
-        rack->findChildren<QPushButton *>().last()->click(); // Apply to File
+        rack->findChild<QPushButton *>("RackApply")->click();
         QCOMPARE(s()->undoLabel(), QStringLiteral("Effects Rack"));
         QVERIFY(std::abs(peakAt(0.5) / before - 0.251) < 0.02);
-        QCOMPARE(rack->slotList()->count(), 0);
+        QCOMPARE(rack->slotCount(), 0);
     }
 
     void trackRacksMixAndEffectLanes() {
@@ -1144,12 +1144,59 @@ private Q_SLOTS:
         // The master's rack, and the Effects menu adds to the track's rack.
         rack->setTarget(1);
         QCOMPARE(rack->kind(), 1);
-        QCOMPARE(rack->slotList()->count(), 0);
+        QCOMPARE(rack->slotCount(), 0);
         m_win->findChild<QAction *>("Effect:af.reverb")->trigger();
         QCOMPARE(s()->editor().rack_slots(0, t0).size(), size_t(2));
         for (QWidget *w : QApplication::topLevelWidgets())
             if (auto *d = qobject_cast<EffectDialog *>(w))
                 d->close();
+    }
+
+    void rackRowsTabsAndLevels() {
+        multitrackWithClip();
+        const quint64 t0 = pr()->tracks()[0].id;
+        pr()->selectTrack(static_cast<qint64>(t0));
+        auto *dock = m_win->findChild<QDockWidget *>("RackDock");
+        dock->show();
+        dock->raise();
+        RackPanel *rack = m_win->rack();
+        // Clip Effects / Track Effects / Master across the top.
+        const QList<QToolButton *> tabs = rack->findChildren<QToolButton *>("RackTab");
+        QCOMPARE(tabs.size(), 3);
+        QVERIFY(tabs[1]->isChecked()); // Track Effects
+        QCOMPARE(rack->findChild<QLabel *>("RackTitle")->text(), "Track: " + pr()->tracks()[0].name);
+        // Slots keep their row: one on row 4 leaves the rows above empty.
+        QCOMPARE(rack->addEffectAt("af.gain", 3, false, false), 0);
+        const auto &rows = rack->slotGrid()->rows();
+        QCOMPARE(rows[3].slot, 0);
+        QCOMPARE(rows[0].slot, -1);
+        QCOMPARE(rack->addEffect("af.reverb", false), 1); // after the last
+        QCOMPARE(rack->slotGrid()->rows()[4].slot, 1);
+        // Picked on a filled row: in place of what is there, one step.
+        QCOMPARE(rack->addEffectAt("af.reverb", 3, true, false), 0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Replace effect"));
+        QCOMPARE(rack->slotCount(), 2);
+        // Dragged to the top: the slot moves, the rest keep their rows.
+        Q_EMIT rack->slotGrid()->moveRequested(1, 0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Move effect"));
+        QCOMPARE(rack->slotGrid()->rows()[0].slot, 0);
+        QCOMPARE(rack->slotGrid()->rows()[3].slot, 1);
+        // The power switch.
+        Q_EMIT rack->slotGrid()->powerClicked(0);
+        QVERIFY(rack->slotGrid()->rows()[0].bypass);
+        // The input dial, one undo step.
+        rack->findChild<Knob *>("RackInput")->setValue(-60);
+        QCOMPARE(s()->editor().rack_info(0, t0).input_db, -6.0f);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Rack levels"));
+        shot("rack-track");
+        // Clip Effects with no clip selected says how to get one.
+        pr()->selectClip(-1);
+        tabs[0]->click();
+        QCOMPARE(rack->kind(), 2);
+        QVERIFY(!rack->findChild<QLabel *>("RackTitle")->isVisible());
+        tabs[2]->click();
+        QCOMPARE(rack->kind(), 1);
+        QCOMPARE(rack->findChild<QLabel *>("RackTitle")->text(), QStringLiteral("Mix: Master"));
     }
 
     // Waits for the background export to land (its message shown).

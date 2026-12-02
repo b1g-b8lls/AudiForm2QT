@@ -557,10 +557,10 @@ impl Editor {
             .meters
             .iter()
             .enumerate()
-            .map(|(i, m)| {
-                let (_, out) = m.take();
+            .flat_map(|(i, m)| {
+                let (input, out) = m.take();
                 let fader = p.session.tracks.get(i).map_or(1.0, |t| fader_gain(t.volume_db));
-                out * fader
+                [input, out, out * fader]
             })
             .collect()
     }

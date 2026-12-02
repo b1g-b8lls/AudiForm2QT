@@ -914,6 +914,8 @@ mod ffi {
         /// timeline seconds; NaN outside the clip.
         fn mt_clip_overview(&self, clip: u64, ch: u32, t0: f64, per_col: f64, columns: u32) -> Vec<f32>;
         /// Each track's output peak since the last call (after its fader).
+        /// Per track, by index: its rack's input and output peaks, and the
+        /// output after the fader (three values each).
         fn mt_track_meters(&self) -> Vec<f32>;
         fn mt_cursor(&self) -> f64;
         fn mt_set_cursor(&mut self, t: f64);
@@ -1073,6 +1075,14 @@ mod ffi {
         fn rack_add(&mut self, kind: u8, id: u64, effect: &str) -> i32;
         fn rack_remove(&mut self, kind: u8, id: u64, index: u32) -> bool;
         fn rack_move(&mut self, kind: u8, id: u64, from: u32, to: u32) -> bool;
+        /// The slot in each of the rack's sixteen rows (slots keep their
+        /// row, so a rack can have gaps), or -1 for an empty row.
+        fn rack_rows(&self, kind: u8, id: u64) -> Vec<i32>;
+        /// Slot `slot` to row `row`, pushing down what is there and after.
+        fn rack_place(&mut self, kind: u8, id: u64, slot: u32, row: u32) -> bool;
+        /// Effect `effect` added on row `row` (`replace`: in place of the
+        /// slot there); its slot index, or -1.
+        fn rack_add_at(&mut self, kind: u8, id: u64, effect: &str, row: u32, replace: bool) -> i32;
         fn rack_set_bypass(&mut self, kind: u8, id: u64, index: u32, off: bool) -> bool;
         /// Live (session racks: between mt_begin_live and mt_end_drag).
         fn rack_set_values(&mut self, kind: u8, id: u64, index: u32, values: &[f32]);

@@ -22,6 +22,69 @@ use af2_core::{AudioBuffer, EffectSlot, Rack, Session};
 use crate::ffi::{FxCategory, FxControl, FxEntry, FxPreset, RackInfo, SlotInfo};
 use crate::Editor;
 
+const CHAIN_SLOTS: usize = af2_core::session::CHAIN_SLOTS;
+
+/// Which slot sits in each of the sixteen rows (slots keep their row, so
+/// a rack can have gaps). Slots with no row follow the one before.
+pub fn rows(list: &[EffectSlot]) -> [Option<usize>; CHAIN_SLOTS] {
+    let mut out = [None; CHAIN_SLOTS];
+    let mut next = 0usize;
+    for (i, s) in list.iter().enumerate() {
+        let want = s.position.map_or(next, |p| (p as usize).max(next));
+        let mut r = want.min(CHAIN_SLOTS - 1);
+        while r < CHAIN_SLOTS && out[r].is_some() {
+            r += 1;
+        }
+        if r >= CHAIN_SLOTS {
+            // No room below: the first free row.
+            r = out.iter().position(Option::is_none).unwrap_or(CHAIN_SLOTS - 1);
+        }
+        out[r] = Some(i);
+        next = r + 1;
+    }
+    out
+}
+
+/// Puts slots in row order with their rows written down, after a move:
+/// `placed` is (slot index, wanted row) for the slot that moved, which
+/// pushes whatever sits there (and after it) down a row. Returns the old
+/// index of each slot in the new order.
+fn place(list: &mut Vec<EffectSlot>, placed: Option<(usize, usize)>) -> Vec<usize> {
+    let mut cur: Vec<(usize, usize)> = rows(list)
+        .iter()
+        .enumerate()
+        .filter_map(|(r, i)| i.map(|i| (i, r)))
+        .collect();
+    if let Some((mi, mr)) = placed {
+        cur.retain(|(i, _)| *i != mi);
+        let row_for = |r: usize, taken: &Vec<(usize, usize)>| {
+            let mut r = r;
+            while taken.iter().any(|(_, x)| *x == r) && r < CHAIN_SLOTS - 1 {
+                r += 1;
+            }
+            r
+        };
+        let mut taken: Vec<(usize, usize)> = vec![(mi, mr.min(CHAIN_SLOTS - 1))];
+        cur.sort_by_key(|(_, r)| *r);
+        for (i, r) in cur {
+            let nr = if r >= mr { row_for(r, &taken) } else { r };
+            let nr = if taken.iter().any(|(_, x)| *x == nr) { row_for(nr, &taken) } else { nr };
+            taken.push((i, nr));
+        }
+        cur = taken;
+    }
+    cur.sort_by_key(|(_, r)| *r);
+    let order: Vec<usize> = cur.iter().map(|(i, _)| *i).collect();
+    let mut slots: Vec<Option<EffectSlot>> = std::mem::take(list).into_iter().map(Some).collect();
+    for (i, r) in &cur {
+        if let Some(mut sl) = slots[*i].take() {
+            sl.position = Some(*r as u8);
+            list.push(sl);
+        }
+    }
+    order
+}
+
 /// The racks of open files (by document id), heard live in the Waveform
 /// editor until applied.
 #[derive(Default)]
@@ -477,6 +540,62 @@ impl Editor {
         self.rack_set_chain(kind, id, b.chain, &format!("Rack preset {}", b.name))
     }
 
+    /// The rack's chain as it is (None: no such rack).
+    fn chain_vec(&self, kind: u8, id: u64) -> Option<Vec<EffectSlot>> {
+        if kind == FILE {
+            // An open file without a rack yet has an empty one.
+            self.doc()?;
+            return Some(self.file_rack().map(|(c, _)| c.clone()).unwrap_or_default());
+        }
+        self.multi
+            .project
+            .as_ref()
+            .zip(owner(kind, id))
+            .and_then(|(p, o)| p.chain(o).map(|(c, _)| c.clone()))
+    }
+
+    pub(crate) fn rack_rows(&self, kind: u8, id: u64) -> Vec<i32> {
+        let chain = self.chain_vec(kind, id).unwrap_or_default();
+        rows(&chain).iter().map(|r| r.map_or(-1, |i| i as i32)).collect()
+    }
+
+    pub(crate) fn rack_place(&mut self, kind: u8, id: u64, slot: u32, row: u32) -> bool {
+        let Some(mut chain) = self.chain_vec(kind, id) else { return false };
+        let slot = slot as usize;
+        if slot >= chain.len() || rows(&chain).get(row as usize).copied().flatten() == Some(slot) {
+            return false;
+        }
+        place(&mut chain, Some((slot, row as usize)));
+        self.rack_set_chain(kind, id, chain, "Move effect")
+    }
+
+    pub(crate) fn rack_add_at(&mut self, kind: u8, id: u64, effect: &str, row: u32, replace: bool) -> i32 {
+        if fx::controls(effect).is_empty() && !fx::is_live(effect) {
+            return -1;
+        }
+        let Some(mut chain) = self.chain_vec(kind, id) else { return -1 };
+        let row = (row as usize).min(CHAIN_SLOTS - 1);
+        let replaced = replace.then(|| rows(&chain)[row]).flatten();
+        if let Some(i) = replaced {
+            chain.remove(i);
+        }
+        if chain.len() >= CHAIN_SLOTS {
+            return -1;
+        }
+        let mut slot = fx::new_slot(effect);
+        slot.position = Some(row as u8);
+        chain.push(slot);
+        let new_i = chain.len() - 1;
+        let order = place(&mut chain, Some((new_i, row)));
+        let at = order.iter().position(|&o| o == new_i).map_or(-1, |i| i as i32);
+        let label = if replaced.is_some() { "Replace effect" } else { "Add effect" };
+        if self.rack_set_chain(kind, id, chain, label) {
+            at
+        } else {
+            -1
+        }
+    }
+
     /// The rack's chain as JSON (a saved rack preset).
     pub(crate) fn rack_chain_json(&self, kind: u8, id: u64) -> String {
         let chain: Vec<EffectSlot> = if kind == FILE {
@@ -764,5 +883,39 @@ mod tests {
         assert!(e.rack_set_slot_data(0, t, i as u32, &data));
         assert_eq!(e.rack_slot_data(0, t, i as u32), data);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    fn slot(pos: Option<u8>, id: &str) -> EffectSlot {
+        let mut s = fx::new_slot("af.gain");
+        s.position = pos;
+        s.effect = id.to_string();
+        s
+    }
+
+    #[test]
+    fn slots_keep_their_rows_with_gaps() {
+        let list = vec![slot(Some(2), "a"), slot(None, "b"), slot(Some(9), "c")];
+        let r = rows(&list);
+        assert_eq!((r[2], r[3], r[9]), (Some(0), Some(1), Some(2)));
+        assert_eq!(r.iter().flatten().count(), 3);
+    }
+
+    #[test]
+    fn a_drop_on_a_taken_row_pushes_down() {
+        let mut list = vec![slot(Some(0), "a"), slot(Some(1), "b"), slot(Some(2), "c")];
+        // "c" onto row 0: "a" and "b" go down a row each.
+        let order = place(&mut list, Some((2, 0)));
+        assert_eq!(order, vec![2, 0, 1]);
+        let ids: Vec<_> = list.iter().map(|s| (s.effect.as_str(), s.position)).collect();
+        assert_eq!(ids, vec![("c", Some(0)), ("a", Some(1)), ("b", Some(2))]);
+        // "c" down to row 7 leaves a gap at the top.
+        place(&mut list, Some((0, 7)));
+        let r = rows(&list);
+        assert_eq!((r[0], r[1], r[2], r[7]), (None, Some(0), Some(1), Some(2)));
     }
 }

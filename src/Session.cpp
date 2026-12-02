@@ -796,7 +796,15 @@ void Session::tick() {
         playingStopped(); // reached the end
     if (m_multitrack) {
         const rust::Vec<float> m = m_editor->mt_track_meters();
-        Q_EMIT trackLevels(QList<float>(m.begin(), m.end()));
+        QList<float> faded, rack;
+        faded.reserve(static_cast<qsizetype>(m.size() / 3));
+        rack.reserve(static_cast<qsizetype>(m.size() / 3 * 2));
+        for (size_t i = 0; i + 2 < m.size(); i += 3) {
+            rack << m[i] << m[i + 1];
+            faded << m[i + 2];
+        }
+        Q_EMIT trackLevels(faded);
+        Q_EMIT rackLevels(rack);
     }
     const af2::Peaks p = m_editor->take_peaks();
     Q_EMIT levels(p.left, p.right);

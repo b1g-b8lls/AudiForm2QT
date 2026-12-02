@@ -118,11 +118,16 @@ pictures). Window snapshot: `audiform2qt --screenshot out.png file.wav`.
   Loudness at the top. In the Waveform editor an effect opens a window built
   from its controls (with its own presets): Preview plays the selection as it
   would sound, Apply changes it as one undo step, on the channels switched on
-- Effects racks (16 slots, power, reorder, the rack's power, input and output
-  gain and mix, upstream's built-in rack presets and your own): the open
-  file's (heard live in the Waveform editor until Apply to File), and in the
-  Multitrack each track's, bus's, the master's and each clip's; Audiform
-  effects take new settings while playing, without rebuilding the mix
+- Effects racks, laid out as upstream's Effects panel: Clip Effects / Track
+  Effects / Master (Multitrack), presets (built in and your own; save,
+  delete), sixteen rows that keep their place (gaps allowed) with a power
+  switch, the effect's name (double-click opens it, drag moves it) and an
+  arrow menu to add or replace an effect; a MIDI track's instrument heading
+  its rack; input and output dials with meters, dry/wet mix and the rack's
+  power along the bottom. The open file's rack is heard live in the
+  Waveform editor until Apply; in the Multitrack each track's, bus's, the
+  master's and each clip's. Audiform effects take new settings while
+  playing, without rebuilding the mix
 - Automation lanes on any effect value of a track's rack
 - The export dialog for Save Audio As, Save Selection As, Export Multitrack
   Mixdown (whole session, time selection or selected clips) and Track Stems:

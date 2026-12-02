@@ -500,6 +500,14 @@ QFrame#TransportBar QLabel#Clock {
 }
 QFrame#TransportBar QLabel#Readout { color: %4; background: %6; border: 1px solid %3; border-radius: 2px; padding: 3px 8px; }
 QFrame#TransportBar QLabel#Dim { color: %9; padding: 0 4px; }
+QToolButton#RackTab { border: 1px solid transparent; border-radius: 2px; padding: 2px 8px; color: %4; }
+QToolButton#RackTab:hover { color: %5; }
+QToolButton#RackTab:checked { background: %8; color: %5; border-color: %3; }
+QToolButton#RackPower { background: %6; border: 1px solid %3; border-radius: 2px; padding: 2px; }
+QToolButton#RackPower:checked { background: %8; border-color: %5; }
+QPushButton#RackApply { background: %5; color: %1; border-color: %5; padding: 3px 14px; }
+QPushButton#RackApply:disabled { background: %6; color: %9; border-color: %3; }
+QFrame#RackLine { border: none; border-top: 1px solid %3; max-height: 1px; }
 )")
         .arg(n(back), n(window), n(border), n(text), n(accent), n(button), n(hover), n(mix(button, accent, 0.32)),
              n(dim), n(base));

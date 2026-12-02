@@ -235,6 +235,9 @@ Q_SIGNALS:
     void recordingProgress(double seconds, float level);
     void multitrackEdited(); // the session changed through Session (undo, markers)
     void trackLevels(const QList<float> &peaks); // per track, while in the Multitrack
+    // Per track, while in the Multitrack: its rack's input and output peaks
+    // (two values each, before the fader).
+    void rackLevels(const QList<float> &peaks);
 
 private:
     void mtEdited(bool changed);
