@@ -24,7 +24,7 @@ int main(int argc, char *argv[]) {
     QApplication::setOrganizationName(QStringLiteral("AudiForm2QT"));
     QApplication::setApplicationVersion(QStringLiteral(AF2QT_VERSION));
     QApplication::setDesktopFileName(QStringLiteral("audiform2qt"));
-    QApplication::setWindowIcon(Brand::appIcon()); // dialogs too
+    QApplication::setWindowIcon(Brand::appIcon({})); // until the theme sets its own
     {
         const QByteArray data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation).toUtf8();
         af2::plugins_init(rust::Str(data.constData(), static_cast<size_t>(data.size())));

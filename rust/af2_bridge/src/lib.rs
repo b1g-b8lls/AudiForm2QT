@@ -732,6 +732,8 @@ mod ffi {
         meter_high: u32,
         track_colors: Vec<u32>,
         font_scale: f32,
+        /// The theme's own window-icon picture ("solar", ...), or "".
+        icon: String,
     }
 
     /// A control of the built-in synth: kind 0 number (min, max, def, log),

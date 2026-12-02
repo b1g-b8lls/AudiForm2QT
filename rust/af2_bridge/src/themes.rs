@@ -67,6 +67,7 @@ pub fn theme_apply(data: &str, name: &str) -> ThemeColors {
         meter_high: rgb(t.meter_high),
         track_colors: t.track_colors.iter().copied().map(rgb).collect(),
         font_scale: t.font_scale,
+        icon: t.icon.clone(),
     }
 }
 

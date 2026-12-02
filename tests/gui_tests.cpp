@@ -398,13 +398,11 @@ private Q_SLOTS:
     }
 
     void upstreamArtwork() {
-        // Upstream's mark SVG, in the theme's accents, draws the logo.
+        // The mark, painted as upstream's hud::logo_mark, in the theme's
+        // accents.
         const QPalette pal = m_win->palette();
-        const QByteArray svg = Brand::markSvg(pal);
-        QVERIFY(svg.contains("<svg"));
-        QVERIFY(svg.contains(pal.color(QPalette::Highlight).name().toUpper().toLatin1()));
-        QVERIFY(!svg.contains("#00EAFF") || pal.color(QPalette::Highlight).name().toUpper() == "#00EAFF");
-        const QImage mark = Brand::mark(64, pal).toImage();
+        const QColor hi = pal.color(QPalette::Highlight);
+        const QImage mark = Brand::mark(64, hi, pal.color(QPalette::LinkVisited)).toImage();
         int lit = 0;
         for (int y = 0; y < 64; ++y)
             for (int x = 0; x < 64; ++x)
@@ -413,23 +411,48 @@ private Q_SLOTS:
         auto *logo = m_win->findChild<QWidget *>(QStringLiteral("Logo"));
         QVERIFY(logo);
         const QImage g = logo->grab().toImage();
-        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+        const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS");
+        if (!dir.isEmpty())
             g.scaled(g.size() * 4).save(dir + "/logo.png");
         bool accent = false;
-        const QColor hi = pal.color(QPalette::Highlight);
         for (int y = 0; y < g.height() && !accent; ++y)
             for (int x = 0; x < std::min(g.width(), int(28 * g.devicePixelRatio())); ++x) {
                 const QColor c = g.pixelColor(x, y);
-                // (Thin strokes blend into the bar: match the accent's hue.)
                 accent = accent || (c.hsvSaturation() > 120 && c.value() > 120 &&
                                     std::abs(c.hsvHue() - hi.hsvHue()) < 20);
             }
         QVERIFY2(accent, "the logo's mark shows the theme's accent");
-        // Upstream's icon PNGs are the window icon (main() sets it).
-        const QIcon icon = Brand::appIcon();
-        QVERIFY(!icon.isNull());
-        QVERIFY(icon.availableSizes().contains(QSize(256, 256)));
-        QVERIFY(icon.availableSizes().contains(QSize(16, 16)));
+
+        // The window's icon: upstream's own for System, a theme's own
+        // picture, or the masks painted in the theme's colours.
+        Brand::Look look;
+        const QImage zero = Brand::appIconImage(look, 64);
+        QCOMPARE(zero.size(), QSize(64, 64));
+        look.system = false;
+        look.icon = QStringLiteral("solar");
+        const QImage solar = Brand::appIconImage(look, 64);
+        QCOMPARE(solar.size(), QSize(64, 64));
+        QVERIFY(solar != zero);
+        look.icon.clear();
+        look.background = QColor(10, 6, 20);
+        look.panel = QColor(20, 14, 34);
+        look.text = QColor(240, 240, 250);
+        look.accent = QColor(255, 140, 0);
+        look.accentAlt = QColor(170, 60, 255);
+        const QImage painted = Brand::appIconImage(look, 128);
+        QCOMPARE(painted.size(), QSize(128, 128));
+        bool orange = false;
+        for (int y = 0; y < 128 && !orange; ++y)
+            for (int x = 0; x < 128; ++x) {
+                const QColor c = painted.pixelColor(x, y);
+                orange = orange || (c.alpha() > 200 && std::abs(c.hsvHue() - 33) < 8 && c.hsvSaturation() > 150);
+            }
+        QVERIFY2(orange, "the painted icon takes the theme's accent");
+        QVERIFY(Brand::appIcon(look).availableSizes().contains(QSize(256, 256)));
+        if (!dir.isEmpty()) {
+            painted.save(dir + "/icon-painted.png");
+            solar.scaled(128, 128).save(dir + "/icon-solar.png");
+        }
     }
 
     void spectralRendersOffTheUiThread() {

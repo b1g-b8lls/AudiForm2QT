@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "Theme.h"
+#include "Brand.h"
 #include "widgets/Chrome.h"
 
 #include "rust/cxx.h"
@@ -120,6 +121,18 @@ bool Theme::apply(const QString &name) {
     }
     m_colors = c;
     qApp->setStyleSheet(Chrome::styleSheet(c.system));
+    // The window's icon in the theme's colours, as upstream's app_icon.
+    {
+        Brand::Look look;
+        look.system = t.system;
+        look.icon = qs(t.icon);
+        look.background = rgb(t.background);
+        look.panel = rgb(t.panel);
+        look.text = rgb(t.text);
+        look.accent = rgb(t.accent);
+        look.accentAlt = rgb(t.accent_alt);
+        QApplication::setWindowIcon(Brand::appIcon(look));
+    }
     Q_EMIT changed();
     return true;
 }

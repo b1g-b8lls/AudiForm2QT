@@ -100,7 +100,7 @@ const QList<Layout> &workspaces() {
 }
 
 // The AudiForm 2 wordmark in the corner of the tools bar, as upstream's
-// (hud::wordmark): the mark from upstream's SVG in the theme's accents,
+// (hud::wordmark): upstream's mark in the theme's accents,
 // AUDIFORM spaced out in monospace, and a raised 2 split into the two
 // accents.
 class Logo : public QWidget {
@@ -129,7 +129,7 @@ protected:
         const QPalette &pal = palette();
         const qreal dpr = devicePixelRatioF();
         if (m_mark.isNull() || m_mark.devicePixelRatio() != dpr)
-            m_mark = Brand::mark(28, pal, dpr);
+            m_mark = Brand::mark(28, pal.color(QPalette::Highlight), pal.color(QPalette::LinkVisited), dpr);
         p.drawPixmap(QPointF(0, -1), m_mark);
         // AUDIFORM, one letter to a cell, a little lighter than the text.
         const QColor text = pal.color(QPalette::WindowText);

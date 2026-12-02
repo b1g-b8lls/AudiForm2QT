@@ -1793,7 +1793,7 @@ void MainWindow::updateActions() {
 void MainWindow::showAbout() {
     QMessageBox box(this);
     box.setWindowTitle(tr("About AudiForm2QT"));
-    box.setIconPixmap(Brand::mark(96, palette(), devicePixelRatioF()));
+    box.setIconPixmap(Brand::mark(96, palette().color(QPalette::Highlight), palette().color(QPalette::LinkVisited), devicePixelRatioF()));
     box.setTextFormat(Qt::RichText);
     box.setText(
         tr("<h3>AudiForm2QT %1</h3>"
