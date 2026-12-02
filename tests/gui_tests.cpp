@@ -1087,14 +1087,20 @@ private Q_SLOTS:
         // Every effect's window, for a look (only when shots are asked for).
         if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
             QDir().mkpath(dir + "/fx");
+            // The catalogue, and the effects reached from inside another
+            // one's window (the Reverb's impulse responses).
+            QStringList ids{"af.convolution_reverb", "af.studio_reverb"};
             for (const af2::FxCategory &cat : af2::fx_catalog())
-                for (const af2::FxEntry &e : cat.entries) {
-                    const QString id = QString::fromUtf8(e.id.data(), static_cast<qsizetype>(e.id.size()));
+                for (const af2::FxEntry &e : cat.entries)
+                    ids << QString::fromUtf8(e.id.data(), static_cast<qsizetype>(e.id.size()));
+            for (const QString &id : ids) {
+                {
                     EffectDialog w(s(), id, m_win);
                     w.show();
                     QApplication::processEvents();
                     w.grab().save(dir + "/fx/" + QString(id).replace('/', '_') + ".png");
                 }
+            }
         }
         if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
             dyn.show();

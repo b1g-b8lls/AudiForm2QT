@@ -57,6 +57,22 @@ qt_add_library(af2qt_ui STATIC
     src/fx/FxWidgets.cpp src/fx/FxWidgets.h
     src/fx/FxFaces.cpp src/fx/FxFaces.h
     src/fx/FxPanels.cpp src/fx/FxPanels.h
+    src/fx/FxParts.cpp src/fx/FxParts.h
+    src/fx/panels/Panels.h
+    src/fx/panels/Dynamics.cpp
+    src/fx/panels/Units.cpp
+    src/fx/panels/Space.cpp
+    src/fx/panels/Delay.cpp
+    src/fx/panels/Modulation.cpp
+    src/fx/panels/Studio.cpp
+    src/fx/panels/Filters.cpp
+    src/fx/panels/BandEq.cpp
+    src/fx/panels/Phase.cpp
+    src/fx/panels/Center.cpp
+    src/fx/panels/Mixer.cpp
+    src/fx/panels/TubeMaster.cpp
+    src/fx/panels/ParametricEq.cpp
+    src/fx/panels/Width.cpp
     src/dialogs/ExportDialog.cpp src/dialogs/ExportDialog.h
     src/dialogs/GenerateDialog.cpp src/dialogs/GenerateDialog.h
     src/dialogs/InstrumentDialog.cpp src/dialogs/InstrumentDialog.h

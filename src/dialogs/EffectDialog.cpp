@@ -172,22 +172,7 @@ void EffectDialog::build(const QList<float> &start) {
         menu.exec(m_presets->mapToGlobal(pos));
     });
 
-    // The response curve (Parametric EQ with its band nodes; the filters).
-    {
-        std::vector<float> vals(m_model->values().begin(), m_model->values().end());
-        const double probe = 1000.0;
-        if (!af2::fx_response(rs(idb), rust::Slice<const float>(vals.data(), vals.size()), 48000,
-                              rust::Slice<const double>(&probe, 1))
-                 .empty() &&
-            !Fx::hasOwnFace(m_effect)) {
-            m_graph = new EqGraph(
-                m_effect, m_model->rate, [this] { return m_model->values(); },
-                [this](int k, float x, bool final) { m_model->setAt(k, x, final); }, this);
-            v->addWidget(m_graph);
-        }
-    }
-
-    // The face.
+    // The face: its own, or the dial columns.
     auto *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
@@ -195,6 +180,22 @@ void EffectDialog::build(const QList<float> &start) {
     auto *iv = new QVBoxLayout(inner);
     iv->setContentsMargins(0, 4, 0, 0);
     QWidget *face = Fx::buildFace(m_model, inner);
+
+    // The response curve (Parametric EQ with its band nodes; the filters), over the dial columns.
+    {
+        std::vector<float> vals(m_model->values().begin(), m_model->values().end());
+        const double probe = 1000.0;
+        if (!af2::fx_response(rs(idb), rust::Slice<const float>(vals.data(), vals.size()), 48000,
+                              rust::Slice<const double>(&probe, 1))
+                 .empty() &&
+            face->objectName() == QLatin1String("FxColumns")) {
+            m_graph = new EqGraph(
+                m_effect, m_model->rate, [this] { return m_model->values(); },
+                [this](int k, float x, bool final) { m_model->setAt(k, x, final); }, this);
+            v->addWidget(m_graph);
+        }
+    }
+
     iv->addWidget(face);
 
     // Effects that play a file: the Amp Model's capture and cabinet, the

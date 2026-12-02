@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Theme.h"
 #include "fx/FxModel.h"
 
 namespace Fx {
@@ -47,7 +48,14 @@ Colors Colors::of(const QPalette &p) {
     c.raised = p.color(QPalette::Button);
     c.background = p.color(QPalette::Dark);
     c.well = p.color(QPalette::Base);
-    c.border = mix(c.panel, c.accent, 0.36);
+    const Theme::Colors &tc = Theme::instance()->colors();
+    c.border = tc.system ? mix(c.panel, c.accent, 0.36) : p.color(QPalette::Midlight);
+    c.accentAlt = tc.system ? mix(c.accent, c.text, 0.45) : p.color(QPalette::LinkVisited);
+    c.grid = tc.grid;
+    c.meterLow = tc.meterLow;
+    c.meterMid = tc.meterMid;
+    c.meterHigh = tc.meterHigh;
+    c.dark = c.panel.lightnessF() < 0.5;
     return c;
 }
 

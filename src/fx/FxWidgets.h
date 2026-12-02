@@ -23,7 +23,9 @@ using Format = std::function<QString(double)>;
 
 // The theme's roles as upstream names them.
 struct Colors {
-    QColor text, dim, accent, border, panel, raised, background, well;
+    QColor text, dim, accent, accentAlt, border, panel, raised, background, well, grid;
+    QColor meterLow, meterMid, meterHigh;
+    bool dark = true;
     static Colors of(const QPalette &p);
 };
 QColor mix(const QColor &a, const QColor &b, double t);
