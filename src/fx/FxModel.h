@@ -4,6 +4,8 @@
 
 #include <QList>
 #include <QObject>
+#include <QPair>
+#include <functional>
 #include <QString>
 #include <QStringList>
 
@@ -13,6 +15,15 @@ struct FxCtl {
     double min = 0, max = 1, def = 0;
     bool log = false, toggle = false, hidden = false;
     QStringList choices;
+};
+
+// A Tube Master's own meter reading (see af2_bridge's TubeMeterInfo).
+struct FxTubeReading {
+    int channels = 0; // 0: never built yet
+    quint32 passed = 0; // bit c: channel c passes untouched (the LFE)
+    bool ms = false;    // a stereo pair running in Mid-Side
+    QList<float> inputDb, grDb;
+    float lufs = -120, peakDb = -120;
 };
 
 // The effect a face draws (upstream's fx_windows Fx and Env): its
@@ -59,10 +70,38 @@ public:
     // dBFS of a linear level (floored at -90).
     static double db(float v);
 
+    // The slot's data: a loaded capture, cabinet or impulse response (the
+    // window keeps it; faces show it and ask for changes).
+    QString data() const { return m_data; }
+    void setData(const QString &data);
+    // Why the last file did not load ("" when it did).
+    QString loadError() const { return m_loadError; }
+    void setLoadError(const QString &e);
+    // Faces ask the window: load a file (0 capture, 1 cabinet, 2 impulse
+    // response; the window asks which), clear one, or turn the slot into
+    // another effect, carrying values over by key.
+    void requestLoad(int which) { Q_EMIT loadRequested(which); }
+    void requestClear(int which) { Q_EMIT clearRequested(which); }
+    void requestEffect(const QString &id, const QList<QPair<QString, double>> &carry) {
+        Q_EMIT effectRequested(id, carry);
+    }
+    // Effect `id`'s values: its defaults, `carry` laid over by key (each
+    // kept in range).
+    static QList<float> valuesFor(const QString &id, const QList<QPair<QString, double>> &carry);
+
+    // What plays now: the spectrum (dB per bin from 0 Hz to Nyquist, the
+    // rate last; empty when there is none), and a Tube Master's meter.
+    std::function<QList<float>()> spectrum;
+    std::function<FxTubeReading()> tubeMeter;
+
 Q_SIGNALS:
     // Value `k` changed (-1: all of them); `final` ends a gesture.
     void edited(int k, bool final);
     void levelsChanged();
+    void dataChanged();
+    void loadRequested(int which);
+    void clearRequested(int which);
+    void effectRequested(const QString &id, const QList<QPair<QString, double>> &carry);
 
 private:
     QString m_id;
@@ -70,4 +109,5 @@ private:
     QList<float> m_vals;
     float m_in = 0, m_out = 0;
     bool m_hasLevels = false;
+    QString m_data, m_loadError;
 };

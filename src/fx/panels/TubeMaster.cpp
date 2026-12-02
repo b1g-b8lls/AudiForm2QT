@@ -10,14 +10,10 @@
 // and a loudness and peak bar. The grid follows the shared effect-window
 // spacing (fx_windows::layout). While the meters move it repaints,
 // otherwise it waits.
-//
-// Upstream reads each channel's input and gain reduction from the
-// effect's own meter; the bridge does not carry that, so the needles,
-// strip and bars here are estimated from the rack's input and output
-// levels and the circuit's static curve.
 #include "fx/panels/Panels.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QHelpEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -107,21 +103,47 @@ constexpr std::array<double, 5> INPUT_DB{0, 3, 6, 9, 12};
 constexpr std::array<double, 11> THRESHOLD_DB{-30, -27, -24, -21, -18, -15, -12, -9, -6, -3, 0};
 constexpr std::array<double, 5> ATTACK_MS{60, 30, 12, 4, 1};
 constexpr std::array<double, 5> RELEASE_S{1.2, 0.6, 0.3, 0.15, 0.08};
-// The slope above the knee for each Ratio step (1 - 1/ratio): 1 holds
-// the level (Limit), more than 1 turns louder input down (Negative).
-constexpr std::array<double, 9> RATIO_SLOPE{1 - 1 / 1.5, 1 - 1 / 2.0, 1 - 1 / 3.0, 1 - 1 / 4.0, 1 - 1 / 6.0,
-                                            1 - 1 / 10.0, 1 - 1 / 20.0, 1.0, 1.25};
+// The most channels a meter reports (7.1.4 has 12).
+constexpr int MAX_CH = 16;
 
-// Gain reduction (dB) wanted for a level `over` dB above threshold: a
-// 10 dB soft knee into `slope`.
-double kneeCurve(double over, double slope) {
-    constexpr double Wk = 10;
-    if (over <= -Wk / 2)
-        return 0;
-    if (over >= Wk / 2)
-        return over * slope;
-    const double t = over + Wk / 2;
-    return slope * t * t / (2 * Wk);
+// The names of `n` channels (af2-dsp wide.rs labels): the usual speaker
+// names for the known layouts, numbers otherwise.
+QStringList channelLabels(int n) {
+    static const QHash<int, QStringList> named{
+        {1, {"M"}},
+        {2, {"L", "R"}},
+        {3, {"L", "R", "C"}},
+        {4, {"L", "R", "Ls", "Rs"}},
+        {5, {"L", "R", "C", "Ls", "Rs"}},
+        {6, {"L", "R", "C", "LFE", "Ls", "Rs"}},
+        {7, {"L", "R", "C", "LFE", "Cs", "Ls", "Rs"}},
+        {8, {"L", "R", "C", "LFE", "Lrs", "Rrs", "Lss", "Rss"}},
+        {10, {"L", "R", "C", "LFE", "Ls", "Rs", "Ltf", "Rtf", "Ltr", "Rtr"}},
+        {12, {"L", "R", "C", "LFE", "Lrs", "Rrs", "Lss", "Rss", "Ltf", "Rtf", "Ltr", "Rtr"}},
+    };
+    if (named.contains(n))
+        return named.value(n);
+    QStringList out;
+    for (int k = 1; k <= n; ++k)
+        out << QString::number(k);
+    return out;
+}
+
+// What a layout of `n` channels is called.
+QString layoutName(int n) {
+    switch (n) {
+    case 1: return "MONO";
+    case 2: return "STEREO";
+    case 3: return "3.0";
+    case 4: return "QUAD";
+    case 5: return "5.0";
+    case 6: return "5.1";
+    case 7: return "6.1";
+    case 8: return "7.1";
+    case 10: return "7.1.2";
+    case 12: return "7.1.4";
+    default: return QStringLiteral("%1 CH").arg(n);
+    }
 }
 
 // ---- the knobs
@@ -377,7 +399,7 @@ protected:
     }
 
     // Mid-Side needs a stereo pair.
-    bool live(int k) const { return QLatin1String(SWITCH_ROWS[k].key) != QLatin1String("ms") || !m_model->spatial; }
+    bool live(int k) const { return QLatin1String(SWITCH_ROWS[k].key) != QLatin1String("ms") || m_channels == 2; }
 
     Target at(QPointF p) const {
         for (int k = 0; k < 6; ++k)
@@ -392,27 +414,41 @@ protected:
         return {};
     }
 
-    // ---- the meters: estimated from the rack's levels
+    // ---- the meters: the effect's own reading, with ballistics
+
+    // The loudest worked channel's input level, and the most gain
+    // reduction on any channel (dB).
+    bool worked(int c) const { return c >= 32 || !(m_reading.passed & (1u << c)); }
+    double loudestInput() const {
+        double v = -120;
+        for (int c = 0; c < std::min(m_reading.channels, MAX_CH); ++c)
+            if (worked(c))
+                v = std::max(v, static_cast<double>(m_reading.inputDb.value(c, -120)));
+        return v;
+    }
+    double mostGr() const {
+        double v = 0;
+        for (int c = 0; c < std::min(m_reading.channels, MAX_CH); ++c)
+            if (worked(c))
+                v = std::max(v, static_cast<double>(m_reading.grDb.value(c, 0)));
+        return v;
+    }
 
     void tick() {
         const double now = m_clock.elapsed() / 1000.0;
         const double dt = std::clamp(now - m_last, 0.001, 0.1);
         m_last = now;
-        const bool running = m_model->playing && m_model->hasLevels();
+        if (m_model->tubeMeter)
+            m_reading = m_model->tubeMeter();
+        // Not built yet: a stereo track is the likeliest.
+        m_channels = m_reading.channels == 0 ? 2 : m_reading.channels;
+        // No readings while the sound is stopped.
+        const bool running = m_model->playing && m_reading.channels > 0;
         bool moving = false;
-        const double inDb = FxModel::db(m_model->levelIn());
-        const double outDb = FxModel::db(m_model->levelOut());
-        // The circuit's static curve on the driven input.
-        const int ratio = std::clamp(static_cast<int>(std::lround(val("ratio"))), 0, 8);
-        const int thr = std::clamp(static_cast<int>(std::lround(val("thr"))), 0, 10);
-        const int in = std::clamp(static_cast<int>(std::lround(val("in"))), 0, 4);
-        const double gr =
-            running ? std::min(kneeCurve(inDb + INPUT_DB[in] - THRESHOLD_DB[thr], RATIO_SLOPE[ratio]), 40.0) : 0.0;
-        m_input = running ? inDb : -120;
         const double kNeedle = 1 - std::exp(-dt / 0.09);
-        // 0 on the meter is -18 dBFS at the input; gain reduction rests
-        // at 0 and swings down the scale.
-        const double targets[2] = {running ? inDb + 18 : -60, -gr};
+        // 0 on the meter is -18 dBFS (RMS) at the input; gain reduction
+        // rests at 0 and swings down the scale.
+        const double targets[2] = {running ? loudestInput() + 18 : -60, running ? -mostGr() : 0.0};
         for (int n = 0; n < 2; ++n) {
             const double target = vuT(targets[n]);
             const double before = m_needle[n];
@@ -421,13 +457,15 @@ protected:
                 moving = true;
         }
         const double kBar = 1 - std::exp(-dt / 0.07);
-        const double b = m_bar;
-        m_bar += (gr - m_bar) * kBar;
-        if (std::abs(m_bar - b) > 0.01)
-            moving = true;
-        // The loudness (the output, over a momentary window) and the peak
-        // with its hold.
-        const double lufsT = running ? outDb - 3 : -70, peakT = running ? outDb : -70;
+        for (int c = 0; c < std::min(m_channels, MAX_CH); ++c) {
+            const double t = running ? m_reading.grDb.value(c, 0) : 0.0;
+            const double b = m_bars[c];
+            m_bars[c] += (t - b) * kBar;
+            if (std::abs(m_bars[c] - b) > 0.01)
+                moving = true;
+        }
+        // The loudness and the peak with its hold.
+        const double lufsT = running ? m_reading.lufs : -70, peakT = running ? m_reading.peakDb : -70;
         const double kl = 1 - std::exp(-dt / 0.12);
         const double lb = m_lufs, pb = m_peak;
         m_lufs += (std::max(lufsT, -70.0) - m_lufs) * kl;
@@ -605,9 +643,17 @@ protected:
     // The header badge: what it runs on.
     void paintBadge(QPainter &p, const Colors &c) {
         const bool linked = val("detect") >= 0.5;
-        // The bridge does not say how many channels run: a bed or (most
-        // likely) a stereo pair.
-        QString s = m_model->spatial ? QStringLiteral("SPEAKER BED") : QStringLiteral("STEREO  ·  2 CIRCUITS");
+        int worked = 0;
+        for (int ch = 0; ch < m_channels; ++ch)
+            if (ch >= 32 || !(m_reading.passed & (1u << ch)))
+                ++worked;
+        QString s = layoutName(m_channels);
+        if (m_channels > 2)
+            s += QStringLiteral("  ·  %1 CIRCUITS").arg(worked);
+        else if (m_channels == 2)
+            s += QStringLiteral("  ·  2 CIRCUITS");
+        else
+            s += QStringLiteral("  ·  1 CIRCUIT");
         s += QStringLiteral("  ·  ") + (linked ? QStringLiteral("LINKED") : QStringLiteral("INDEPENDENT"));
         const QSizeF g = measure(p, s, 9.5);
         const QSizeF pad(8, 4);
@@ -657,22 +703,66 @@ protected:
         p.fillRect(QRectF(QPointF(face.left(), face.bottom() - 8), face.bottomRight()), alpha(c.background, 110));
     }
 
-    // The channel strip: the input and gain reduction as readouts, big
-    // enough to read across the room. One row for every channel at once
-    // (the bridge has no per-channel readings).
+    // The names the strip shows (mid and side when a stereo pair runs in
+    // Mid-Side).
+    QStringList channelNames() const {
+        const int n = std::max(1, m_channels);
+        if (m_reading.ms && n == 2)
+            return {"M", "S"};
+        return channelLabels(n);
+    }
+
+    // The per-channel strip.
     void paintStrip(QPainter &p, const Colors &c) {
         const QRectF inner = shrink(stripRect(), 6);
-        put(p, "IN  /  GR", 8.5, c.dim, inner.topLeft());
-        const bool ms = val("ms") >= 0.5 && !m_model->spatial;
-        const QString name = m_model->spatial ? QStringLiteral("BED") : ms ? QStringLiteral("M·S") : QStringLiteral("L·R");
-        const double rh = inner.height() - 14, y = inner.top() + 14;
-        const QSizeF g = measure(p, name, 15);
-        put(p, name, 15, c.accent, {inner.left(), y + (rh - g.height()) / 2});
-        const QString input = m_running ? QString::number(std::max(m_input, -99.0), 'f', 1) : QStringLiteral("--");
-        const QSizeF gin = measure(p, input, 11);
-        put(p, input, 11, c.text, {inner.right() - gin.width(), y + rh / 2 - gin.height() - 1});
-        const QString gr = m_bar < 0.05 ? QStringLiteral("0.0") : QStringLiteral("-%1").arg(m_bar, 0, 'f', 1);
-        put(p, gr, 11, QColor(214, 70, 52), {inner.right() - measure(p, gr, 11).width(), y + rh / 2 + 1});
+        const QStringList names = channelNames();
+        const int n = std::min(m_channels, MAX_CH);
+        if (n <= 2) {
+            // One or two channels: readouts, big enough to read across
+            // the room.
+            put(p, "IN  /  GR", 8.5, c.dim, inner.topLeft());
+            const int rows = std::max(1, n);
+            const double rh = (inner.height() - 14) / rows;
+            for (int ch = 0; ch < rows; ++ch) {
+                const double y = inner.top() + 14 + rh * ch;
+                const QString name = names.value(ch, "M");
+                const QSizeF g = measure(p, name, 15);
+                put(p, name, 15, c.accent, {inner.left(), y + (rh - g.height()) / 2});
+                const QString input = m_running
+                                          ? QString::number(std::max<double>(m_reading.inputDb.value(ch, -120), -99.0), 'f', 1)
+                                          : QStringLiteral("--");
+                const QSizeF gin = measure(p, input, 11);
+                put(p, input, 11, c.text, {inner.right() - gin.width(), y + rh / 2 - gin.height() - 1});
+                const QString gr =
+                    m_bars[ch] < 0.05 ? QStringLiteral("0.0") : QStringLiteral("-%1").arg(m_bars[ch], 0, 'f', 1);
+                put(p, gr, 11, QColor(214, 70, 52), {inner.right() - measure(p, gr, 11).width(), y + rh / 2 + 1});
+            }
+            return;
+        }
+        // A bed: one gain-reduction bar per channel, 0 to 20 dB.
+        put(p, "GR  dB", 8.5, c.dim, inner.topLeft());
+        const double top = inner.top() + 14;
+        const double rh = std::min((inner.bottom() - top) / n, 18.0);
+        constexpr double labW = 26;
+        for (int ch = 0; ch < n; ++ch) {
+            const double y = top + rh * ch;
+            const QString name = names.value(ch, "?");
+            const double size = std::clamp(rh * 0.62, 7.0, 9.5);
+            const QSizeF g = measure(p, name, size);
+            put(p, name, size, c.dim, {inner.left(), y + (rh - g.height()) / 2});
+            const QRectF track(QPointF(inner.left() + labW, y + rh * 0.22), QPointF(inner.right(), y + rh * 0.78));
+            box(p, track, 1.5, alpha(c.raised, 220));
+            if (ch < 32 && (m_reading.passed & (1u << ch))) {
+                const double ts = std::clamp(rh * 0.55, 6.5, 8.5);
+                const QSizeF tg = measure(p, "thru", ts);
+                put(p, "thru", ts, alpha(c.dim, 160), {track.left() + 3, track.center().y() - tg.height() / 2});
+                continue;
+            }
+            const double f = std::clamp(m_bars[ch] / 20, 0.0, 1.0);
+            if (f > 0.002)
+                box(p, QRectF(track.topLeft(), QPointF(track.left() + track.width() * f, track.bottom())), 1.5,
+                    mix(c.meterMid, c.meterHigh, f));
+        }
     }
 
     void paintLoudness(QPainter &p, const Colors &c) {
@@ -700,7 +790,7 @@ protected:
             put(p, s, 11, c.text, {lr.right() - 8 - measure(p, s, 11).width(), y - 6});
         }
         // The most gain reduction, as a number.
-        put(p, QStringLiteral("MAX GR  %1 dB").arg(m_running ? m_bar : 0.0, 0, 'f', 1), 9, c.dim,
+        put(p, QStringLiteral("MAX GR  %1 dB").arg(m_running ? mostGr() : 0.0, 0, 'f', 1), 9, c.dim,
             {lr.left() + 8, lr.bottom() - 18});
     }
 
@@ -835,9 +925,6 @@ protected:
                                     : tr("Mid-Side works on a stereo pair only");
                 else
                     tip = tr("Oversampling for the valve and saturator (changes the latency)");
-            } else if (stripRect().contains(h->pos()) || vuRect().contains(h->pos()) ||
-                       loudRect().contains(h->pos())) {
-                tip = tr("Estimated from the rack's input and output levels");
             }
             if (tip.isEmpty())
                 QToolTip::hideText();
@@ -858,7 +945,9 @@ private:
     QElapsedTimer m_clock;
     double m_last = 0;
     double m_needle[2] = {vuT(-60), vuT(0)};
-    double m_bar = 0, m_input = -120;
+    double m_bars[MAX_CH] = {};
+    FxTubeReading m_reading;
+    int m_channels = 2;
     double m_lufs = -70, m_peak = -70, m_hold = -70, m_holdAt = 0;
     bool m_running = false;
 };

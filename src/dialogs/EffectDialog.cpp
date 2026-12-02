@@ -112,6 +112,40 @@ void EffectDialog::build(const QList<float> &start) {
         });
     }
     connect(m_model, &FxModel::edited, this, &EffectDialog::changed);
+    // What faces ask for: files, another effect; what plays now.
+    m_model->setData(m_data);
+    connect(m_model, &FxModel::loadRequested, this, &EffectDialog::loadFile);
+    connect(m_model, &FxModel::clearRequested, this, [this](int which) {
+        const QByteArray p = m_data.toUtf8();
+        m_model->setLoadError({});
+        setData(which == 2 ? QString() : qs(af2::fx_data_clear(rs(p), static_cast<uint8_t>(which))));
+    });
+    connect(m_model, &FxModel::effectRequested, this,
+            [this](const QString &id, const QList<QPair<QString, double>> &carry) {
+                // Not from inside the face that asked: it goes with the rebuild.
+                QTimer::singleShot(0, this, [this, id, carry] { switchEffect(id, carry); });
+            });
+    m_model->spectrum = [this] {
+        const rust::Vec<float> v = m_session->editor().spectrum_now(4096);
+        return QList<float>(v.begin(), v.end());
+    };
+    m_model->tubeMeter = [this] {
+        // A rack's Tube Master gets a meter of its own; Apply's preview
+        // plays through the shared one.
+        const uint32_t idx = m_slot ? m_session->editor().rack_claim_tube_meter(
+                                          static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(m_index))
+                                    : 0;
+        const af2::TubeMeterInfo t = af2::tube_meter(idx);
+        FxTubeReading r;
+        r.channels = static_cast<int>(t.channels);
+        r.passed = t.passed;
+        r.ms = t.ms;
+        r.inputDb = QList<float>(t.input_db.begin(), t.input_db.end());
+        r.grDb = QList<float>(t.gr_db.begin(), t.gr_db.end());
+        r.lufs = t.lufs;
+        r.peakDb = t.peak_db;
+        return r;
+    };
 
     auto *v = new QVBoxLayout(this);
     v->setSpacing(6);
@@ -230,6 +264,10 @@ void EffectDialog::build(const QList<float> &start) {
         bv->addLayout(row);
         iv->addWidget(box);
         setData(m_data);
+        // A face with its own file rows (the Amp Model's, the Convolution
+        // Reverb's) does without the box.
+        m_faceOwnsData = face->property("ownsData").toBool();
+        box->setVisible(!m_faceOwnsData);
     }
     iv->addStretch(1);
     scroll->setWidget(inner);
@@ -481,6 +519,8 @@ void EffectDialog::changed(int, bool final) {
 void EffectDialog::setData(const QString &data) {
     const bool changed = data != m_data;
     m_data = data;
+    if (m_model)
+        m_model->setData(data);
     if (m_fileLabel) {
         const QByteArray id = m_effect.toUtf8(), d = m_data.toUtf8();
         const QString text = qs(af2::fx_data_summary(rs(id), rs(d)));
@@ -501,10 +541,17 @@ bool EffectDialog::loadFilePath(int which, const QString &path, QString *error) 
     try {
         const QByteArray prev = m_data.toUtf8(), p = path.toUtf8();
         setData(qs(af2::fx_data_load(rs(prev), static_cast<uint8_t>(which), rs(p))));
+        if (m_model)
+            m_model->setLoadError({});
         return true;
     } catch (const rust::Error &e) {
+        const QString why = QString::fromUtf8(e.what());
+        if (m_model)
+            m_model->setLoadError(which == 0 ? tr("That capture did not load: %1").arg(why)
+                                  : which == 1 ? tr("That cabinet did not load: %1").arg(why)
+                                               : why);
         if (error)
-            *error = QString::fromUtf8(e.what());
+            *error = why;
         return false;
     }
 }
@@ -517,6 +564,47 @@ void EffectDialog::loadFile(int which) {
     if (path.isEmpty())
         return;
     QString error;
-    if (!loadFilePath(which, path, &error))
+    // A face with its own file rows shows why; otherwise a message.
+    if (!loadFilePath(which, path, &error) && !m_faceOwnsData)
         QMessageBox::warning(this, windowTitle(), error);
+}
+
+void EffectDialog::switchEffect(const QString &id, const QList<QPair<QString, double>> &carry) {
+    const QList<float> vals = FxModel::valuesFor(id, carry);
+    if (m_slot) {
+        // The slot becomes the other effect (its data, power and row
+        // kept), one undo step; the mix is rebuilt.
+        if (m_gesture) {
+            m_gesture = false;
+            m_project->endGesture(tr("Effect settings"));
+        }
+        const QByteArray b = id.toUtf8();
+        std::vector<float> v(vals.begin(), vals.end());
+        if (!m_session->editor().rack_set_effect(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(m_index),
+                                                 rs(b), rust::Slice<const float>(v.data(), v.size())))
+            return;
+        if (m_kind == 3)
+            m_session->fileRackEdited();
+        else
+            m_project->notifyEdited();
+    }
+    // The window becomes the other effect's, where it stands.
+    m_effect = id;
+    delete layout();
+    for (QObject *o : children())
+        if (o->isWidgetType() || o == m_model)
+            delete o;
+    m_model = nullptr;
+    m_graph = nullptr;
+    m_fileLabel = nullptr;
+    m_presets = nullptr;
+    m_face = nullptr;
+    m_fitFace = {};
+    m_faceOwnsData = false;
+    m_loadedName.clear();
+    m_loadedVals.clear();
+    build(vals);
+    if (!m_slot)
+        remembered().insert(m_effect, vals);
+    adjustSize();
 }

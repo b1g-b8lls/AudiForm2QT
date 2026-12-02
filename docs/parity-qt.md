@@ -71,11 +71,12 @@ Roughly by how much they'd matter to a user.
   Limiter, Reverb with its kinds, Convolution Reverb, Studio Reverb,
   Delay and Echo, Modulation, Curve EQ, Precision Filter, Notch, Hum Cut,
   Band EQ, Phase Curve, Center Extractor, Channel Mixer, Stereo Width,
-  Tube Master, the Parametric EQ editor), with upstream's presets row.
-  Not yet: the Reverb's switch to an impulse response (and back) from its
-  tabs; the Convolution Reverb's and Amp Model's faces reading the loaded
-  file; the Parametric EQ's spectrum behind the curve; Tube Master's own
-  meter readings (its meters estimate from the rack's levels)
+  Tube Master, the Parametric EQ editor), with upstream's presets row;
+  the Reverb's tabs turn the slot into the Convolution Reverb and back
+  (one undo step), the Convolution Reverb draws the loaded response, the
+  Amp Model shows its capture and cabinet with upstream's warnings, the
+  Parametric EQ draws what plays behind its curve, and Tube Master reads
+  its own meters
 - ✅ Generic controls window for plug-ins without a window of their own
   (or when it can't open)
 

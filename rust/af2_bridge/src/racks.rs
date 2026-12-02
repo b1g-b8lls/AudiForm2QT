@@ -19,7 +19,7 @@ use af2_appcore::fx;
 use af2_appcore::project_ops::{lane_label, lane_range, RackOwner};
 use af2_core::{AudioBuffer, EffectSlot, Rack, Session};
 
-use crate::ffi::{FxCategory, FxControl, FxEntry, FxPreset, RackInfo, SlotInfo};
+use crate::ffi::{AmpSummary, FxCategory, FxControl, FxEntry, FxPreset, IrShape, RackInfo, SlotInfo, TubeMeterInfo};
 use crate::Editor;
 
 const CHAIN_SLOTS: usize = af2_core::session::CHAIN_SLOTS;
@@ -644,6 +644,58 @@ impl Editor {
         self.rack_edited(ok)
     }
 
+    pub(crate) fn rack_set_effect(&mut self, kind: u8, id: u64, index: u32, effect: &str, values: &[f32]) -> bool {
+        let i = index as usize;
+        let Some(mut chain) = self.chain_vec(kind, id) else { return false };
+        let Some(slot) = chain.get_mut(i) else { return false };
+        let label = format!("{} to {}", fx::name(&slot.effect), fx::name(effect));
+        effect.clone_into(&mut slot.effect);
+        slot.values = values.to_vec();
+        self.rack_set_chain(kind, id, chain, &label)
+    }
+
+    pub(crate) fn rack_claim_tube_meter(&mut self, kind: u8, id: u64, index: u32) -> u32 {
+        use af2_fx::effects::tube_master as tm;
+        let Some(mi) = af2_fx::info(tm::ID).and_then(|i| i.params.iter().position(|p| p.key == "meter")) else {
+            return 0;
+        };
+        let Some(chain) = self.chain_vec(kind, id) else { return 0 };
+        let Some(slot) = chain.get(index as usize).filter(|s| s.effect == tm::ID) else { return 0 };
+        let meter_of = |s: &EffectSlot| s.values.get(mi).copied().unwrap_or(0.0).round().max(0.0) as usize;
+        let mine = meter_of(slot);
+        // Every Tube Master in the session and the open files.
+        let mut used = vec![0u32; tm::METERS];
+        let mut count = |c: &[EffectSlot]| {
+            for s in c.iter().filter(|s| s.effect == tm::ID) {
+                used[meter_of(s).min(tm::METERS - 1)] += 1;
+            }
+        };
+        if let Some(p) = self.multi.project.as_ref() {
+            count(&p.session.master_chain);
+            for t in &p.session.tracks {
+                count(&t.chain);
+            }
+        }
+        for (c, _) in self.file_racks.racks.values() {
+            count(c);
+        }
+        if mine > 0 && mine < tm::METERS && used[mine] <= 1 {
+            return mine as u32;
+        }
+        let Some(free) = (1..tm::METERS).find(|k| used[*k] == 0) else { return 0 };
+        let mut vals = slot.values.clone();
+        if vals.len() <= mi {
+            let defaults: Vec<f32> = fx::controls(tm::ID).iter().map(|c| c.default).collect();
+            let n = vals.len();
+            vals.extend_from_slice(&defaults[n.min(defaults.len())..]);
+        }
+        if let Some(v) = vals.get_mut(mi) {
+            *v = free as f32;
+        }
+        self.rack_set_values(kind, id, index, &vals);
+        free as u32
+    }
+
     /// The file rack into the file (the selection, or all of it), as one
     /// undo step; the rack empties (its effects are in the sound now).
     pub(crate) fn rack_apply_file(&mut self) -> bool {
@@ -744,6 +796,79 @@ pub fn fx_data_load(prev: &str, which: u8, path: &str) -> Result<String, String>
 
 pub fn fx_data_clear(prev: &str, which: u8) -> String {
     fx::data_clear((!prev.is_empty()).then_some(prev), which).unwrap_or_default()
+}
+
+pub fn fx_ir_shape(data: &str, rate: u32) -> IrShape {
+    use af2_fx::effects::reverb;
+    let mut out = IrShape {
+        ok: false,
+        error: String::new(),
+        name: String::new(),
+        secs: 0.0,
+        channels: 0,
+        file_rate: 0,
+        shape: Vec::new(),
+    };
+    let Ok(d) = serde_json::from_str::<reverb::ReverbData>(data) else { return out };
+    out.name.clone_from(&d.name);
+    match reverb::read(&d.path, rate) {
+        Err(e) => out.error = e,
+        Ok(r) => {
+            // Each of 240 stretches' loudest sample against the peak.
+            let frames = r.channels.first().map_or(0, Vec::len);
+            let n = 240;
+            let per = (frames / n).max(1);
+            let peak = r.channels.iter().flatten().fold(1e-9f32, |m, v| m.max(v.abs()));
+            out.shape = (0..n)
+                .map(|k| {
+                    let (a, b) = (k * per, ((k + 1) * per).min(frames));
+                    let m = r.channels.iter().flat_map(|ch| ch.get(a..b).unwrap_or(&[])).fold(0.0f32, |m, v| m.max(v.abs()));
+                    let db = 20.0 * (m / peak).max(1e-6).log10();
+                    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+                })
+                .collect();
+            out.ok = true;
+            out.secs = frames as f64 / f64::from(rate.max(1));
+            out.channels = r.file_channels as u32;
+            out.file_rate = r.file_rate;
+        }
+    }
+    out
+}
+
+pub fn fx_amp_summary(data: &str) -> AmpSummary {
+    let s = af2_fx::effects::amp::summary((!data.is_empty()).then_some(data));
+    let m = s.model.unwrap_or_default();
+    let has_model = !m.name.is_empty() || !m.kind.is_empty();
+    let (ir_name, ir_ms, ir_rate) = s.ir.clone().unwrap_or_default();
+    AmpSummary {
+        has_model,
+        model_name: m.name,
+        model_kind: m.kind,
+        model_rate: m.rate.unwrap_or(0.0),
+        model_gear: m.gear,
+        model_detail: m.detail,
+        model_has_cab: m.has_cab,
+        has_ir: s.ir.is_some(),
+        ir_name,
+        ir_ms,
+        ir_rate,
+        problem: s.problem.unwrap_or_default(),
+    }
+}
+
+pub fn tube_meter(index: u32) -> TubeMeterInfo {
+    use af2_fx::effects::tube_master as tm;
+    let r = tm::meter(index as usize).read();
+    TubeMeterInfo {
+        channels: r.channels as u32,
+        passed: r.passed,
+        ms: r.ms,
+        input_db: r.input_db.to_vec(),
+        gr_db: r.gr_db.to_vec(),
+        lufs: r.lufs,
+        peak_db: r.peak_db,
+    }
 }
 
 pub fn fx_response(id: &str, values: &[f32], rate: u32, freqs: &[f64]) -> Vec<f64> {

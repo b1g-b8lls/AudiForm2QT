@@ -5,6 +5,7 @@
 #include <QDialog>
 #include <QHash>
 #include <QList>
+#include <QPair>
 #include <functional>
 
 class FxModel;
@@ -49,6 +50,8 @@ private:
     void build(const QList<float> &start);
     void changed(int k, bool final);
     void loadFile(int which);
+    // The window (and, for a rack's slot, the slot) becomes effect `id`.
+    void switchEffect(const QString &id, const QList<QPair<QString, double>> &carry);
     void setData(const QString &data);
     // Presets.
     void fillPresets();
@@ -74,4 +77,5 @@ private:
     bool m_settingPreset = false;
     QWidget *m_face = nullptr;
     std::function<void()> m_fitFace;
+    bool m_faceOwnsData = false;
 };

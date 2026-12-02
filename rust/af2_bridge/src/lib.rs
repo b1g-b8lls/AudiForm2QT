@@ -56,7 +56,7 @@ use af1::{af1_find, af1_find_in, af1_import_plugins, af1_settings};
 use space::{space_layouts, space_speakers, spatialize_modes};
 use themes::{theme_apply, theme_import, theme_list, theme_save_as};
 use midi::{drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
-use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response};
+use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response, fx_ir_shape, fx_amp_summary, tube_meter};
 use spec::{hz_to_u, u_to_hz, SpecState};
 
 #[cxx::bridge(namespace = "af2")]
@@ -242,6 +242,52 @@ mod ffi {
         toggle: bool,
         hidden: bool,
         group: String,
+    }
+
+    /// An impulse response file's shape, for the Convolution Reverb's
+    /// face (`ok` false: nothing loaded, or `error` says why it won't read).
+    struct IrShape {
+        ok: bool,
+        error: String,
+        name: String,
+        secs: f64,
+        channels: u32,
+        file_rate: u32,
+        /// 240 points, 0..1 (-60..0 dB against the peak).
+        shape: Vec<f32>,
+    }
+
+    /// What an Amp Model slot has loaded.
+    struct AmpSummary {
+        has_model: bool,
+        model_name: String,
+        model_kind: String,
+        /// The capture's rate (0: not given).
+        model_rate: f64,
+        model_gear: String,
+        model_detail: String,
+        /// The capture says it has a cabinet in it already.
+        model_has_cab: bool,
+        has_ir: bool,
+        ir_name: String,
+        ir_ms: u32,
+        ir_rate: u32,
+        /// Why a loaded capture will not play ("" when it will).
+        problem: String,
+    }
+
+    /// A Tube Master's own meter reading.
+    struct TubeMeterInfo {
+        /// Channels it runs on (0 before it was ever built).
+        channels: u32,
+        /// Bit `c` set: channel `c` passes untouched (the LFE).
+        passed: u32,
+        /// Running mid and side (a stereo pair in Mid-Side).
+        ms: bool,
+        input_db: Vec<f32>,
+        gr_db: Vec<f32>,
+        lufs: f32,
+        peak_db: f32,
     }
 
     /// One of an effect's own presets.
@@ -1068,6 +1114,11 @@ mod ffi {
         /// Data with a file loaded: 0 capture (.nam), 1 cabinet, 2 impulse response.
         fn fx_data_load(prev: &str, which: u8, path: &str) -> Result<String>;
         fn fx_data_clear(prev: &str, which: u8) -> String;
+        /// The impulse response a Convolution Reverb's data names, read at `rate`.
+        fn fx_ir_shape(data: &str, rate: u32) -> IrShape;
+        fn fx_amp_summary(data: &str) -> AmpSummary;
+        /// Tube Master meter `index`'s reading.
+        fn tube_meter(index: u32) -> TubeMeterInfo;
         fn rack_slot_data(&self, kind: u8, id: u64, slot: u32) -> String;
         fn rack_set_slot_data(&mut self, kind: u8, id: u64, slot: u32, data: &str) -> bool;
         /// Racks: `kind` 0 a track (id), 1 the master, 2 a clip (id), 3 the
@@ -1094,6 +1145,12 @@ mod ffi {
         fn rack_load_preset(&mut self, kind: u8, id: u64, index: u32) -> bool;
         fn rack_chain_json(&self, kind: u8, id: u64) -> String;
         fn rack_set_chain_json(&mut self, kind: u8, id: u64, json: &str) -> bool;
+        /// Slot `index` becomes effect `effect` with `values` (its data,
+        /// power and row kept), as one undo step.
+        fn rack_set_effect(&mut self, kind: u8, id: u64, index: u32, effect: &str, values: &[f32]) -> bool;
+        /// Gives a Tube Master slot a meter of its own (its hidden `meter`
+        /// value; not an undo step); the meter's number (0: shared).
+        fn rack_claim_tube_meter(&mut self, kind: u8, id: u64, index: u32) -> u32;
         /// The file rack into the file, as one step; the rack empties.
         fn rack_apply_file(&mut self) -> bool;
         /// A lane on value `param` of the effect in `slot` (owner -1: master).

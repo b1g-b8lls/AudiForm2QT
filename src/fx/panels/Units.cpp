@@ -11,8 +11,8 @@
 //   Tight, Bass, Middle, Treble, Output), Cab (the Cabinet switch, the
 //   built-in cabinet, Use IR and Level Match), Mic (two mics, each a kind,
 //   Position, Distance and Pan, with Blend between them) and Room (Room,
-//   Size and Double); a note. (The capture and cabinet files are loaded
-//   in the window's own box under the face.)
+//   Size and Double); a note. The capture and the cabinet IR each have a
+//   file row with Load and Clear.
 // * Tube Preamp and Opto Leveler: a charcoal faceplate with brass trim,
 //   big numbered dials either side of a cream needle meter with lever
 //   switches under it, and small dials for the rest.
@@ -34,6 +34,7 @@
 #include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPushButton>
 #include <QRadialGradient>
 #include <QRadioButton>
 #include <QToolTip>
@@ -47,6 +48,8 @@
 #include "fx/FxModel.h"
 #include "fx/FxParts.h"
 #include "fx/FxWidgets.h"
+
+#include "af2_bridge_cxx/lib.h"
 
 namespace Fx::Panels {
 
@@ -154,7 +157,8 @@ QWidget *row(const QList<QWidget *> &widgets, const QList<double> &weights, int 
 QWidget *centred(QWidget *w, int width, QWidget *parent) { return row({w}, {1}, width, parent); }
 
 // Fades and disables `w` while `when` is false.
-void enabledWhen(FxModel *m, QWidget *w, std::function<bool()> when) {
+// Returns the check, to run again when something else it reads changes.
+std::function<void()> enabledWhen(FxModel *m, QWidget *w, std::function<bool()> when) {
     auto *fade = new QGraphicsOpacityEffect(w);
     w->setGraphicsEffect(fade);
     auto show = [w, fade, when] {
@@ -165,6 +169,7 @@ void enabledWhen(FxModel *m, QWidget *w, std::function<bool()> when) {
     };
     show();
     QObject::connect(m, &FxModel::edited, w, show);
+    return show;
 }
 
 // ---------------------------------------------------------------- Looks
@@ -287,8 +292,7 @@ QWidget *plateNote(const QString &s, int w, QWidget *parent) {
 }
 
 // A lit push switch for toggle `key`: an LED and a name in capitals.
-QWidget *ledToggle(FxModel *m, const QString &key, const QString &label, QWidget *parent,
-                   const QString &extraTip = {}) {
+QWidget *ledToggle(FxModel *m, const QString &key, const QString &label, QWidget *parent) {
     const FxCtl *ctl = m->ctl(key);
     if (!ctl)
         return nullptr;
@@ -323,11 +327,8 @@ QWidget *ledToggle(FxModel *m, const QString &key, const QString &label, QWidget
         parent);
     pad->setObjectName(QStringLiteral("Switch:") + key);
     pad->click = [m, key](const QPointF &) { m->set(key, m->on(key) ? 0 : 1); };
-    pad->tip = [m, key, name, extraTip](const QPointF &) {
-        QString t = QStringLiteral("%1: %2").arg(name, m->on(key) ? QObject::tr("on") : QObject::tr("off"));
-        if (!extraTip.isEmpty())
-            t += QStringLiteral(" (%1)").arg(extraTip);
-        return t;
+    pad->tip = [m, key, name](const QPointF &) {
+        return QStringLiteral("%1: %2").arg(name, m->on(key) ? QObject::tr("on") : QObject::tr("off"));
     };
     return pad;
 }
@@ -353,6 +354,135 @@ QWidget *ampSection(FxModel *m, const QString &title, QWidget *parent) {
             p.drawLine(QPointF(r.left() + tw + 8, r.center().y()), QPointF(r.right(), r.center().y()));
         },
         parent);
+}
+
+QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
+
+// The amp slot's summary (upstream's af2_fx amp::summary), read again
+// only when its data changes: the data holds the whole capture (often
+// hundreds of KB of JSON), too much to parse on every change.
+struct AmpSum {
+    bool model = false, modelHasCab = false, ir = false;
+    QString name, kind, gear, detail, irName, problem;
+    double rate = 0; // the capture's (0: not given)
+    unsigned irMs = 0, irRate = 0;
+};
+
+AmpSum ampSummary(const QString &data) {
+    const QByteArray d = data.toUtf8();
+    const af2::AmpSummary s = af2::fx_amp_summary(rust::Str(d.constData(), static_cast<size_t>(d.size())));
+    AmpSum a;
+    a.model = s.has_model;
+    a.name = qs(s.model_name);
+    a.kind = qs(s.model_kind);
+    a.rate = s.model_rate;
+    a.gear = qs(s.model_gear);
+    a.detail = qs(s.model_detail);
+    a.modelHasCab = s.model_has_cab;
+    a.ir = s.has_ir;
+    a.irName = qs(s.ir_name);
+    a.irMs = s.ir_ms;
+    a.irRate = s.ir_rate;
+    a.problem = qs(s.problem);
+    return a;
+}
+
+QString khz(double rate) {
+    const double k = rate / 1000;
+    return std::abs(k - std::round(k)) < 1e-6 ? QString::number(k, 'f', 0) : QString::number(k, 'g', 12);
+}
+
+// One file in use: what it is, its name (or what happens without it) and
+// a line about it, with Load and Clear.
+class FileRow : public QWidget {
+public:
+    FileRow(FxModel *m, int which, const QString &what, const QString &empty, QWidget *parent)
+        : QWidget(parent), m_empty(empty) {
+        setFixedWidth(kAmpW);
+        const Colors c = Colors::of(parent->palette());
+        auto *h = new QHBoxLayout(this);
+        h->setContentsMargins(8, 6, 8, 6);
+        h->setSpacing(8);
+        auto *head = new QLabel(what.toUpper(), this);
+        head->setFixedWidth(64);
+        head->setFont(px(head->font(), 10));
+        tint(head, c.accent);
+        h->addWidget(head);
+        constexpr int btnW = 118;
+        m_nameW = std::max(60, kAmpW - 16 - 64 - btnW - 16);
+        auto *col = new QWidget(this);
+        col->setFixedSize(m_nameW, 30);
+        auto *v = new QVBoxLayout(col);
+        v->setContentsMargins(0, 0, 0, 0);
+        v->setSpacing(1);
+        m_name = new QLabel(col);
+        m_meta = new QLabel(col);
+        m_meta->setFont(px(m_meta->font(), 10));
+        tint(m_meta, alpha(c.text, 140));
+        v->addStretch(1);
+        v->addWidget(m_name);
+        v->addWidget(m_meta);
+        v->addStretch(1);
+        h->addWidget(col);
+        h->addStretch(1);
+        auto *load = new QPushButton(QObject::tr("Load..."), this);
+        load->setObjectName(QStringLiteral("Load:%1").arg(which));
+        m_clear = new QPushButton(QObject::tr("Clear"), this);
+        m_clear->setObjectName(QStringLiteral("Clear:%1").arg(which));
+        h->addWidget(load);
+        h->addWidget(m_clear);
+        connect(load, &QPushButton::clicked, m, [m, which] { m->requestLoad(which); });
+        connect(m_clear, &QPushButton::clicked, m, [m, which] { m->requestClear(which); });
+        m_text = c.text;
+    }
+    // Shows a file (`name` empty: none loaded).
+    void show(const QString &name, const QString &meta, const QString &tip) {
+        const bool has = !name.isEmpty();
+        const QString t = has ? name : m_empty;
+        m_name->setFont(px(font(), has ? 12 : 11));
+        tint(m_name, has ? m_text : alpha(m_text, 128));
+        m_name->setText(QFontMetrics(m_name->font()).elidedText(t, Qt::ElideRight, m_nameW));
+        m_name->setToolTip(has ? tip : m_empty);
+        m_meta->setText(meta);
+        m_meta->setVisible(has);
+        m_clear->setVisible(has);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const Colors c = Colors::of(palette());
+        p.setBrush(mix(c.background, Qt::black, 0.45));
+        p.setPen(QPen(QColor(0, 0, 0, 220), 1));
+        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4);
+    }
+
+private:
+    static void tint(QLabel *l, const QColor &col) {
+        QPalette pal = l->palette();
+        pal.setColor(QPalette::WindowText, col);
+        l->setPalette(pal);
+    }
+    QString m_empty;
+    int m_nameW = 60;
+    QLabel *m_name, *m_meta;
+    QPushButton *m_clear;
+    QColor m_text;
+};
+
+// A warning line on the Amp Model's plate (hidden while empty).
+QLabel *warning(QWidget *parent) {
+    auto *l = new QLabel(parent);
+    l->setObjectName("AmpWarning");
+    l->setWordWrap(true);
+    l->setFixedWidth(kAmpW);
+    l->setFont(px(l->font(), 10.5));
+    QPalette pal = l->palette();
+    pal.setColor(QPalette::WindowText, QColor(0xf0, 0xb4, 0x6a));
+    l->setPalette(pal);
+    l->hide();
+    return l;
 }
 
 QString panText(double v) {
@@ -731,7 +861,19 @@ QWidget *amp(FxModel *m, QWidget *parent) {
         if (!m->has(k))
             return nullptr;
     auto *plate = new Plate(kAmpLook, kAmpW, kGrilleH, true, parent);
+    plate->setProperty("ownsData", true);
     QVBoxLayout *v = plate->body();
+    auto sum = std::make_shared<AmpSum>(ampSummary(m->data()));
+    // The IR stands in for the built-in cabinet and mics.
+    auto irUsed = [m, sum] { return m->on("cab") && m->on("use_ir") && sum->ir; };
+
+    // The capture.
+    auto *capture = new FileRow(m, 0, QObject::tr("Capture"),
+                                QObject::tr("None loaded: the rig plays without an amp in it."), plate);
+    v->addWidget(capture);
+    QLabel *failed = warning(plate), *problem = warning(plate), *rate = warning(plate), *twoCabs = warning(plate);
+    for (QLabel *l : {failed, problem, rate, twoCabs})
+        v->addWidget(l);
 
     // Amp: the gate and boost before the capture, its tone after.
     v->addWidget(ampSection(m, QObject::tr("Amp"), plate));
@@ -747,8 +889,7 @@ QWidget *amp(FxModel *m, QWidget *parent) {
                       Dial::bound(m, "output", 58, {}, {}, {}, plate)},
                      {1.15, 1.1, 1, 1, 1, 1, 1, 1.1}, kAmpW, plate));
 
-    // Cab: a built-in cabinet, or the loaded response. (Whether a response
-    // is loaded is the window's to know, so Use IR always shows.)
+    // Cab: a built-in cabinet, or the loaded response.
     v->addWidget(ampSection(m, QObject::tr("Cab"), plate));
     auto *cab = new QWidget(plate);
     auto *ch = new QHBoxLayout(cab);
@@ -756,17 +897,22 @@ QWidget *amp(FxModel *m, QWidget *parent) {
     ch->setSpacing(10);
     ch->addStretch(1);
     ch->addWidget(ledToggle(m, "cab", QObject::tr("Cabinet"), cab));
+    std::function<void()> listShow;
     if (QWidget *list = boundList(m, "cab_type", cab)) {
         list->setFixedWidth(170);
         list->setToolTip(QObject::tr("The built-in cabinet the mics are on"));
-        enabledWhen(m, list, [m] { return m->on("cab"); });
+        listShow = enabledWhen(m, list, [m, irUsed] { return m->on("cab") && !irUsed(); });
         ch->addWidget(list);
     }
-    if (QWidget *ir = ledToggle(m, "use_ir", QObject::tr("Use IR"), cab, QObject::tr("when a cabinet IR is loaded")))
-        ch->addWidget(ir);
+    QWidget *useIr = ledToggle(m, "use_ir", QObject::tr("Use IR"), cab);
+    if (useIr)
+        ch->addWidget(useIr);
     ch->addWidget(ledToggle(m, "level", QObject::tr("Level Match"), cab));
     ch->addStretch(1);
     v->addWidget(cab);
+    auto *ir = new FileRow(m, 1, QObject::tr("Cab IR"),
+                           QObject::tr("Optional: load your own cabinet impulse response (.wav)."), plate);
+    v->addWidget(ir);
 
     // Mic: two mics on the built-in cabinet, blended.
     v->addWidget(ampSection(m, QObject::tr("Mic"), plate));
@@ -782,7 +928,7 @@ QWidget *amp(FxModel *m, QWidget *parent) {
     QWidget *mics = row({micColumn(m, colW, "a", plate), Dial::bound(m, "mic_blend", 54, QObject::tr("Blend"), {}, blend, plate),
                          micColumn(m, colW, "b", plate)},
                         {side, mid, side}, kAmpW, plate);
-    enabledWhen(m, mics, [m] { return m->on("cab"); });
+    const std::function<void()> micsShow = enabledWhen(m, mics, [m, irUsed] { return m->on("cab") && !irUsed(); });
     v->addWidget(mics);
 
     // Room: ambience and the doubler.
@@ -791,10 +937,64 @@ QWidget *amp(FxModel *m, QWidget *parent) {
                       Dial::bound(m, "room_size", 54, QObject::tr("Size"), {}, {}, plate),
                       Dial::bound(m, "double", 54, QObject::tr("Double"), {}, {}, plate)},
                      {1, 1, 1}, kAmpW, plate));
-    v->addWidget(plateNote(QObject::tr("Boost and Tight push the amp harder and tighten its lows, like a pedal in front. "
-                                       "Position runs from the cone's centre (bright) to its edge (dark); Blend mixes the "
-                                       "two mics. Room and Double make it stereo."),
-                           kAmpW, plate));
+    auto *note = static_cast<QLabel *>(plateNote(QString(), kAmpW, plate));
+    v->addWidget(note);
+
+    // What depends on the files (and on the switches that use them).
+    auto refresh = [=] {
+        if (sum->model) {
+            QString meta = sum->kind;
+            if (sum->rate > 0)
+                meta += QStringLiteral(" · %1 kHz").arg(khz(sum->rate));
+            if (!sum->gear.isEmpty())
+                meta += QStringLiteral(" · ") + sum->gear;
+            capture->show(sum->name, meta, sum->detail);
+        } else {
+            capture->show({}, {}, {});
+        }
+        if (sum->ir)
+            ir->show(sum->irName, QStringLiteral("%1 ms · %2 kHz").arg(sum->irMs).arg(khz(sum->irRate)), {});
+        else
+            ir->show({}, {}, {});
+        auto say = [](QLabel *l, const QString &t) {
+            l->setText(t);
+            l->setVisible(!t.isEmpty());
+        };
+        say(failed, m->loadError());
+        say(problem, sum->problem);
+        say(rate, sum->model && sum->rate > 0 && std::abs(sum->rate - m->rate) > 1
+                      ? QObject::tr("This capture was made at %1 kHz and plays here at %2 kHz, so its tone shifts a "
+                                    "little. A session at %1 kHz plays it exactly.")
+                            .arg(khz(sum->rate), khz(m->rate))
+                      : QString());
+        say(twoCabs, sum->model && sum->modelHasCab && m->on("cab")
+                         ? QObject::tr("This capture already has a cabinet in it: turn Cabinet off below, or it plays "
+                                       "through two.")
+                         : QString());
+        if (useIr)
+            useIr->setVisible(sum->ir);
+        note->setText(irUsed() ? QObject::tr("Your loaded IR stands in for the built-in cabinet and mics (Use IR off to "
+                                             "hear them). Boost and Tight push and tighten the amp; Room and Double "
+                                             "make it stereo.")
+                               : QObject::tr("Boost and Tight push the amp harder and tighten its lows, like a pedal in "
+                                             "front. Position runs from the cone's centre (bright) to its edge (dark); "
+                                             "Blend mixes the two mics. Room and Double make it stereo."));
+    };
+    refresh();
+    QObject::connect(m, &FxModel::edited, plate, refresh);
+    QObject::connect(m, &FxModel::dataChanged, plate, [=] {
+        const QString d = m->data();
+        if (d != plate->property("lastData").toString()) {
+            plate->setProperty("lastData", d);
+            *sum = ampSummary(d);
+        }
+        refresh();
+        // The cabinet and mics follow the IR too.
+        if (listShow)
+            listShow();
+        micsShow();
+    });
+    plate->setProperty("lastData", m->data());
     return plate;
 }
 

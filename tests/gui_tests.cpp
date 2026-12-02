@@ -1220,6 +1220,32 @@ private Q_SLOTS:
         QCOMPARE(rack->findChild<QLabel *>("RackTitle")->text(), QStringLiteral("Mix: Master"));
     }
 
+    void effectSwitchKeepsTheSlot() {
+        multitrackWithClip();
+        const quint64 t0 = pr()->tracks()[0].id;
+        pr()->selectTrack(static_cast<qint64>(t0));
+        RackPanel *rack = m_win->rack();
+        QCOMPARE(rack->addEffect("af.reverb", false), 0);
+        EffectDialog dlg(s(), pr(), 0, t0, 0, m_win);
+        dlg.show();
+        // The Reverb's Impulse Response tab: the slot becomes the
+        // Convolution Reverb, levels carried over, one undo step.
+        dlg.model()->requestEffect("af.convolution_reverb", {{"predelay", 40.0}});
+        QTRY_COMPARE(dlg.effect(), QStringLiteral("af.convolution_reverb"));
+        const auto slots = s()->editor().rack_slots(0, t0);
+        QCOMPARE(slots.size(), size_t(1));
+        QCOMPARE(QString::fromUtf8(slots[0].effect.data(), static_cast<qsizetype>(slots[0].effect.size())),
+                 QStringLiteral("af.convolution_reverb"));
+        QCOMPARE(dlg.model()->get("predelay"), 40.0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Reverb to Convolution Reverb"));
+        // A Tube Master in a rack gets a meter of its own.
+        QCOMPARE(rack->addEffect("af.tube_master", false), 1);
+        EffectDialog tube(s(), pr(), 0, t0, 1, m_win);
+        QVERIFY(tube.model()->tubeMeter);
+        tube.model()->tubeMeter();
+        QVERIFY(s()->editor().rack_claim_tube_meter(0, t0, 1) > 0);
+    }
+
     // Waits for the background export to land (its message shown).
     bool waitForExport() {
         for (int i = 0; i < 1000 && s()->isExporting(); ++i)

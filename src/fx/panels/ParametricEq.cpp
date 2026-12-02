@@ -5,26 +5,26 @@
 // The graph editor's design and maths follow the Parametric EQ graph its
 // author (AudiFormer) designed for Audiform.
 //
-// The Parametric EQ's window: its response curve.
+// The Parametric EQ's window: its response curve over the sound itself.
 //
 // Each band is a node to drag, left and right for frequency, up and down
 // for gain (the high-pass and low-pass move sideways only). A band's
 // width (Q) shows as two handles either side of its node: drag one, turn
 // the mouse wheel over the node, or hold Alt and drag the node up and
-// down. Double-click a node to switch its band on or off. The slider on
+// down. Double-click a node to switch its band on or off. Behind the
+// curve, the spectrum of what is playing. The slider on
 // the left is the output gain. Below the graph, a column per band:
 // frequency, gain (or slope for the pass filters), width as Q or in
 // octaves, and the band's switch. Range shows 30 dB or 96 dB on the
 // graph. Every drag is one undoable step.
-//
-// Upstream draws the spectrum of what is playing behind the curve; a face
-// has no spectrum to read here, so the graph shows the curve alone.
 #include "fx/panels/Panels.h"
 
 #include <QButtonGroup>
 #include <QComboBox>
 #include <QGraphicsOpacityEffect>
 #include <QGridLayout>
+#include <QLinearGradient>
+#include <QPolygonF>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMouseEvent>
@@ -55,6 +55,9 @@ namespace {
 
 // The graph's frequency span, evenly in pitch.
 constexpr double LOW = 20, HIGH = 20000;
+// Spectrum bands drawn behind the curve, and their range (dBFS).
+constexpr int POINTS = 200;
+constexpr double S_TOP = 0, S_BOTTOM = -96;
 
 // ---- the maths
 
@@ -200,6 +203,12 @@ public:
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setFixedHeight(290);
         connect(m, &FxModel::edited, this, [this] { update(); });
+        // The sound behind it, read a few times a second.
+        m_shown.assign(POINTS, -120.0f);
+        auto *t = new QTimer(this);
+        t->setInterval(33);
+        connect(t, &QTimer::timeout, this, &ParametricEqGraph::readSpectrum);
+        t->start();
         // Wheel turns on a node finish as one step once they stop.
         m_wheelDone.setSingleShot(true);
         m_wheelDone.setInterval(350);
@@ -315,6 +324,27 @@ protected:
         p.setPen(Qt::NoPen);
         p.setBrush(c.well);
         p.drawRoundedRect(pl, 4, 4);
+
+        // The sound behind it.
+        {
+            auto sy = [&](double db) {
+                return pl.top() + (S_TOP - std::clamp(db, S_BOTTOM, S_TOP)) / (S_TOP - S_BOTTOM) * pl.height();
+            };
+            QPolygonF line;
+            for (int k = 0; k < POINTS; ++k)
+                line << QPointF(xAt(LOW * std::pow(1000.0, k / double(POINTS - 1))), sy(m_shown[k]));
+            QPolygonF area = line;
+            area << QPointF(line.last().x(), pl.bottom()) << QPointF(line.first().x(), pl.bottom());
+            QLinearGradient fill(0, pl.top(), 0, pl.bottom());
+            fill.setColorAt(0, alpha(c.accent, 46));
+            fill.setColorAt(1, alpha(c.accent, 8));
+            p.setPen(Qt::NoPen);
+            p.setBrush(fill);
+            p.drawPolygon(area);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(alpha(c.accent, 110), 0.8));
+            p.drawPolyline(line);
+        }
 
         // The ruler and the level grid.
         const QColor major = mix(c.grid, c.text, 0.18), zero = mix(c.grid, c.text, 0.4);
@@ -551,6 +581,55 @@ private:
     int m_changed = -1;
     QTimer m_wheelDone;
     int m_wheelK = -1;
+    std::vector<float> m_shown; // the levels shown, falling back slowly
+
+    // The spectrum in POINTS bands, evenly in pitch over three decades
+    // from LOW, each falling back 1.5 dB a frame.
+    void readSpectrum() {
+        if (!isVisible() || !m_model->spectrum)
+            return;
+        const QList<float> bins = m_model->spectrum();
+        std::vector<float> fresh(POINTS, -120.0f);
+        if (bins.size() > 3) {
+            const double rate = bins.last();
+            const int half = static_cast<int>(bins.size()) - 1;
+            // The bins of a power-of-two transform (one more for Nyquist
+            // when it is there).
+            int n2 = 1;
+            while (n2 * 2 <= half)
+                n2 *= 2;
+            const double bw = rate / (2.0 * n2);
+            auto lin = [&](int i) { return std::pow(10.0, bins[i] / 20.0); };
+            for (int i = 0; i < POINTS; ++i) {
+                const double f0 = LOW * std::pow(1000.0, i / double(POINTS));
+                const double f1 = LOW * std::pow(1000.0, (i + 1) / double(POINTS));
+                const int lo = static_cast<int>(std::ceil(f0 / bw));
+                const int hi = std::min(static_cast<int>(std::ceil(f1 / bw)), half);
+                double db = -120;
+                if (lo >= half) {
+                    db = -120;
+                } else if (lo < hi) {
+                    for (int b = lo; b < hi; ++b)
+                        db = std::max(db, static_cast<double>(bins[b]));
+                } else {
+                    const double x = std::min(std::sqrt(f0 * f1) / bw, double(half - 1));
+                    const int i0 = std::min(static_cast<int>(std::floor(x)), half - 2);
+                    const double fr = x - i0;
+                    const double m = lin(i0) * (1 - fr) + lin(i0 + 1) * fr;
+                    db = m > 0 ? 20 * std::log10(m) : -120;
+                }
+                fresh[i] = static_cast<float>(std::max(db, -120.0));
+            }
+        }
+        bool changed = false;
+        for (int k = 0; k < POINTS; ++k) {
+            const float v = std::max(fresh[k], m_shown[k] - 1.5f);
+            changed |= v != m_shown[k] && (v > S_BOTTOM || m_shown[k] > S_BOTTOM);
+            m_shown[k] = v;
+        }
+        if (changed)
+            update();
+    }
 };
 
 namespace {

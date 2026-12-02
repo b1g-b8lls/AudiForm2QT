@@ -10,10 +10,9 @@
 //
 // The Reverb and Convolution Reverb share one row of kind tabs (Studio,
 // Room, Hall, Plate, Spring, Tape, Impulse Response) and each kind its
-// own faceplate colours, blended into the theme. Upstream's Impulse
-// Response tab turns a Reverb slot into the Convolution Reverb and a made
-// kind turns it back; a window here cannot switch its effect yet, so
-// those tabs show but are off (see `to_impulse`/`from_impulse` upstream).
+// own faceplate colours, blended into the theme. Impulse Response turns a
+// Reverb slot into the Convolution Reverb and a made kind turns it back,
+// carrying the settings both have (toImpulse, fromImpulse).
 //
 // On a 3D Space session or a surround file these effects run across the
 // speaker bed: the reverbs fill the room; the displays say so.
@@ -37,10 +36,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
 
 #include "fx/FxModel.h"
 #include "fx/FxParts.h"
 #include "fx/FxWidgets.h"
+#include "rust/cxx.h" // before the bridge header
+#include "af2_bridge_cxx/lib.h"
 
 namespace Fx::Panels {
 
@@ -179,9 +181,17 @@ public:
         // Room round the key for the lit one's halo.
         const int w = QFontMetrics(keyFont(font())).horizontalAdvance(m_label.toUpper()) + 20;
         setFixedSize(w + 4, 28);
-        if (m_enabled)
-            setCursor(Qt::PointingHandCursor);
         connect(m, &FxModel::edited, this, [this] { update(); });
+        connect(m, &FxModel::dataChanged, this, [this] { refresh(); });
+        refresh();
+    }
+    // A label and an enabled state that change (with the slot's data);
+    // the key as wide as `widest` needs.
+    void follow(std::function<QString()> label, std::function<bool()> enabled, const QString &widest) {
+        m_labelFn = std::move(label);
+        m_enabledFn = std::move(enabled);
+        setFixedSize(QFontMetrics(keyFont(font())).horizontalAdvance(widest.toUpper()) + 24, 28);
+        refresh();
     }
 
 protected:
@@ -232,10 +242,20 @@ protected:
     void leaveEvent(QEvent *) override { update(); }
 
 private:
+    void refresh() {
+        if (m_labelFn)
+            m_label = m_labelFn();
+        if (m_enabledFn)
+            m_enabled = m_enabledFn();
+        setCursor(m_enabled && m_click ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
     QString m_label;
     std::function<bool()> m_lit;
     std::function<void()> m_click;
     bool m_enabled;
+    std::function<QString()> m_labelFn;
+    std::function<bool()> m_enabledFn;
 };
 
 // The kind's faceplate: its face blended from top to bottom, lit from
@@ -276,6 +296,15 @@ QWidget *key(FxModel *m, const QString &label, std::function<bool()> lit, std::f
              const QString &tip, bool enabled, QWidget *parent) {
     auto *k = new Key(m, label, std::move(lit), std::move(click), enabled, parent);
     k->setObjectName(QStringLiteral("Key:") + label);
+    k->setToolTip(tip);
+    return k;
+}
+
+// A key whose label and enabled state follow the slot's data.
+QWidget *dataKey(FxModel *m, std::function<QString()> label, const QString &widest, std::function<bool()> lit,
+                 std::function<void()> click, std::function<bool()> enabled, const QString &tip, QWidget *parent) {
+    auto *k = new Key(m, widest, std::move(lit), std::move(click), true, parent);
+    k->follow(std::move(label), std::move(enabled), widest);
     k->setToolTip(tip);
     return k;
 }
@@ -494,10 +523,8 @@ int tabsW(const QFont &f) {
     return w;
 }
 
-// The kind tabs across the top, `lit` the one shown. A made-space tab
-// sets the Reverb's kind (`pick`, none in the Convolution Reverb); the
-// Impulse Response tab would switch the slot's effect, which a window
-// here cannot do yet.
+// The kind tabs across the top, `lit` the one shown; `pick` gets a tab
+// clicked (never the lit one).
 QWidget *kindTabs(FxModel *m, int lit, std::function<void(int)> pick, QWidget *parent) {
     auto *row = new QWidget(parent);
     auto *h = new QHBoxLayout(row);
@@ -505,20 +532,42 @@ QWidget *kindTabs(FxModel *m, int lit, std::function<void(int)> pick, QWidget *p
     h->setSpacing(0);
     for (int t : kTabOrder) {
         const QString tip = QCoreApplication::translate("Fx", kTabTips[static_cast<size_t>(t)]);
-        const bool made = t != kImpulse;
-        if (t == lit) {
-            h->addWidget(key(m, tabName(t), [] { return true; }, {}, tip, true, row));
-        } else if (made && pick) {
-            h->addWidget(key(m, tabName(t), [] { return false; }, [pick, t] { pick(t); }, tip, true, row));
-        } else {
-            const QString why = made ? QObject::tr("Add a Reverb to the rack for this.")
-                                     : QObject::tr("Add a Convolution Reverb to the rack for this.");
-            h->addWidget(key(m, tabName(t), [] { return false; }, {}, tip + QStringLiteral(".\n") + why, false, row));
-        }
+        std::function<void()> click;
+        if (t != lit)
+            click = [pick, t] { pick(t); };
+        h->addWidget(key(m, tabName(t), [t, lit] { return t == lit; }, click, tip, true, row));
     }
     h->addStretch(1);
     return row;
 }
+
+// A Reverb level (%) as the Convolution Reverb's (dB).
+double toDb(double pct) { return pct <= 0 ? -48.0 : std::clamp(20.0 * std::log10(pct / 100.0), -48.0, 6.0); }
+
+// And back.
+double toPct(double db) { return db <= -48.0 ? 0.0 : std::clamp(100.0 * std::pow(10.0, db / 20.0), 0.0, 100.0); }
+
+// The settings that carry over when a Reverb slot becomes the
+// Convolution Reverb (the levels from % to dB).
+QList<QPair<QString, double>> toImpulse(FxModel *m) {
+    QList<QPair<QString, double>> out{{"dry", toDb(m->get("dry"))}, {"wet", toDb(m->get("wet"))}};
+    for (const char *k : {"predelay", "low_cut", "high_cut", "width"})
+        out.append({QString::fromLatin1(k), m->get(k)});
+    return out;
+}
+
+// And back: a Convolution Reverb slot becoming a Reverb of kind `kind`.
+QList<QPair<QString, double>> fromImpulse(FxModel *m, int kind) {
+    QList<QPair<QString, double>> out{
+        {"kind", double(kind)}, {"dry", toPct(m->get("dry"))}, {"wet", toPct(m->get("wet"))}};
+    for (const char *k : {"predelay", "low_cut", "high_cut"})
+        out.append({QString::fromLatin1(k), m->get(k)});
+    out.append({"width", std::min(m->get("width"), 100.0)});
+    return out;
+}
+
+const QString kReverbId = QStringLiteral("af.reverb");
+const QString kImpulseId = QStringLiteral("af.convolution_reverb");
 
 // A framed group of small dials: its heading and its (key, name) dials,
 // `perRow` to a row.
@@ -547,7 +596,15 @@ QWidget *verbPage(FxModel *m, int kind, int w, QWidget *parent) {
     page->setMinimumWidth(w + 2 * (kGap + 2));
     auto *v = static_cast<QVBoxLayout *>(page->layout());
     v->addWidget(kindTabs(
-        m, tab, [m, kind](int t) { setMany(m, switchKind(m, kind, kindOf(t))); }, page));
+        m, tab,
+        [m, kind](int t) {
+            // Impulse Response turns the slot into the Convolution Reverb.
+            if (t == kImpulse)
+                m->requestEffect(kImpulseId, toImpulse(m));
+            else
+                setMany(m, switchKind(m, kind, kindOf(t)));
+        },
+        page));
     v->addSpacing(kGap);
     const QString bedNote =
         QObject::tr("On the speaker bed: the tail spreads round the whole room (the LFE stays dry).");
@@ -636,17 +693,50 @@ QWidget *verbPage(FxModel *m, int kind, int w, QWidget *parent) {
 // The Convolution Reverb's face width: its three groups of dials.
 constexpr int kConvW = 7 * kCell + 2 * kGap + 6 * kPad;
 
-// The response as the display draws it until the window can read the
-// slot's file: a smooth fall from the peak to -60 dB (0..1), 240 steps.
-QList<double> nominalShape() {
-    QList<double> s;
-    const int n = 240;
-    for (int k = 0; k < n; ++k) {
-        const double t = double(k) / (n - 1);
-        const double ripple = std::sin(k * 12.9898) * 43758.5453;
-        s << std::clamp(std::pow(1.0 - t, 1.3) * (0.9 + 0.1 * std::abs(ripple - std::trunc(ripple))), 0.0, 1.0);
+// The slot's response file as the display draws it, read once per file
+// and rate (reading decodes it).
+struct IrCache {
+    QString data;
+    int rate = -1;
+    bool ok = false;
+    QString error, name;
+    double secs = 0;
+    int channels = 0, fileRate = 0;
+    // Level over time on a dB scale (0..1 from -60 dB to the peak).
+    QList<float> shape;
+
+    void update(FxModel *m) {
+        if (m->data() == data && m->rate == rate)
+            return;
+        data = m->data();
+        rate = m->rate;
+        const QByteArray d = data.toUtf8();
+        const af2::IrShape s =
+            af2::fx_ir_shape(rust::Str(d.constData(), static_cast<size_t>(d.size())), static_cast<uint32_t>(rate));
+        auto qs = [](const rust::String &t) { return QString::fromUtf8(t.data(), static_cast<qsizetype>(t.size())); };
+        ok = s.ok;
+        error = qs(s.error);
+        name = qs(s.name);
+        secs = s.secs;
+        channels = static_cast<int>(s.channels);
+        fileRate = static_cast<int>(s.file_rate);
+        shape.clear();
+        for (float v : s.shape)
+            shape << v;
     }
-    return s;
+};
+
+QString channelsText(int n) {
+    switch (n) {
+    case 1:
+        return QObject::tr("mono");
+    case 2:
+        return QObject::tr("stereo");
+    case 4:
+        return QObject::tr("true stereo (4 channels)");
+    default:
+        return QObject::tr("%1 channels, used as stereo").arg(n);
+    }
 }
 
 } // namespace
@@ -663,43 +753,104 @@ QWidget *verb(FxModel *m, QWidget *parent) {
 QWidget *convolution(FxModel *m, QWidget *parent) {
     if (!m->has("length") || !m->has("wet"))
         return nullptr;
-    const int w = std::max(kConvW, tabsW(parent->font()));
+    const QFont font = parent->font();
+    const QString load = QObject::tr("Load"), another = QObject::tr("Load another"), clear = QObject::tr("Clear");
+    // The face is as wide with a file as without one.
+    const int widest = keyW(font, another) + keyW(font, clear);
+    const int tabs = tabsW(font);
+    // The tabs and the Load and Clear switches on one line when they fit
+    // a face a little wider than the dials need, else the switches go
+    // on a line of their own at the right.
+    const bool oneLine = tabs + kGap + widest <= kConvW + 80;
+    const int w = oneLine ? std::max(kConvW, tabs + kGap + widest) : std::max(kConvW, tabs);
     QFrame *page = plate(parent);
+    page->setProperty("ownsData", true);
     page->setPalette(lookOf(parent->palette(), kImpulse));
     page->setMinimumWidth(w + 2 * (kGap + 2));
     auto *v = static_cast<QVBoxLayout *>(page->layout());
-    // The made kinds are the Reverb's (upstream switches the slot to it).
-    v->addWidget(kindTabs(m, kImpulse, {}, page));
+    auto has = [m] { return !m->data().isEmpty(); };
+    // A made kind turns the slot back into the Reverb.
+    QWidget *tabRow = kindTabs(m, kImpulse, [m](int t) { m->requestEffect(kReverbId, fromImpulse(m, kindOf(t))); }, page);
+    auto *switches = new QWidget(page);
+    auto *sh = new QHBoxLayout(switches);
+    sh->setContentsMargins(0, 0, 0, 0);
+    sh->setSpacing(0);
+    sh->addStretch(1);
+    QWidget *loadKey = dataKey(
+        m, [has, load, another] { return has() ? another : load; }, another, [has] { return !has(); },
+        [m] { m->requestLoad(2); }, [] { return true; }, QObject::tr("Pick an audio file of a space's echo"), switches);
+    loadKey->setObjectName("Key:Load");
+    sh->addWidget(loadKey);
+    QWidget *clearKey = dataKey(
+        m, [clear] { return clear; }, clear, [] { return false; }, [m] { m->requestClear(2); }, has,
+        QObject::tr("Remove the impulse response"), switches);
+    clearKey->setObjectName("Key:Clear");
+    sh->addWidget(clearKey);
+    if (oneLine) {
+        auto *line = new QHBoxLayout;
+        line->setSpacing(0);
+        line->addWidget(tabRow, 1);
+        line->addWidget(switches);
+        v->addLayout(line);
+    } else {
+        v->addWidget(tabRow);
+        v->addSpacing(4);
+        v->addWidget(switches);
+    }
     v->addSpacing(kGap);
-    const QList<double> shape = nominalShape();
-    // The display: what of the response is kept (Length) after the
-    // pre-delay. The file itself is loaded under the face.
-    v->addWidget(screen(
-        m, QSize(w, 150), [m] { return QStringLiteral("%1%").arg(m->get("length"), 0, 'f', 0); },
-        [m] {
-            return QObject::tr("of the response · pre-delay %1 · the impulse response is loaded below")
-                .arg(secs(m->get("predelay")));
+    auto ir = std::make_shared<IrCache>();
+    Canvas *scr = screen(
+        m, QSize(w, 150),
+        [m, ir] {
+            ir->update(m);
+            return ir->ok ? QStringLiteral("%1 s").arg(ir->secs * m->get("length") / 100.0, 0, 'f', 2)
+                          : QStringLiteral("--");
         },
-        [m, shape](QPainter &p, const QRectF &r, const QColor &light, const Colors &c) {
+        [m, ir] {
+            ir->update(m);
+            if (!m->loadError().isEmpty())
+                return m->loadError();
+            if (ir->ok)
+                return QStringLiteral("%1 · %2 · %3 kHz")
+                    .arg(ir->name, channelsText(ir->channels))
+                    .arg(ir->fileRate / 1000.0, 0, 'f', 1);
+            if (!ir->error.isEmpty())
+                return QObject::tr("Could not be read: %1. Only the dry sound plays until it is loaded again.")
+                    .arg(ir->error);
+            return QObject::tr("no impulse response loaded");
+        },
+        [m, ir](QPainter &p, const QRectF &r, const QColor &light, const Colors &c) {
+            ir->update(m);
             for (double g : {0.25, 0.5, 0.75}) {
                 const double y = r.top() + r.height() * g;
                 p.setPen(QPen(fade(light, 0.18), 1));
                 p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y));
             }
+            const QColor ink = c.text;
+            if (!ir->ok || ir->shape.isEmpty()) {
+                QFont f = p.font();
+                f.setPixelSize(11);
+                p.setFont(f);
+                p.setPen(fade(ink, 0.6));
+                p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap,
+                           QObject::tr("Load any audio file of a space's echo: a room, hall, plate, spring, or "
+                                       "something stranger."));
+                return;
+            }
             const double keep = m->get("length") / 100.0;
             const double pre = m->get("predelay") / 1000.0;
-            const double secsLong = 2.0; // a drawn response's length
-            const double total = secsLong + pre;
+            const double total = std::max(1e-6, ir->secs + pre);
             const double x0 = r.left() + r.width() * (pre / total);
-            const double span = r.width() * (secsLong / total);
+            const double span = r.width() * (ir->secs / total);
             const double keepX = x0 + span * keep;
-            const int n = std::max<int>(2, static_cast<int>(shape.size()));
+            const int n = std::max<int>(2, static_cast<int>(ir->shape.size()));
             QPainterPath area;
             area.moveTo(x0, r.bottom());
-            for (int k = 0; k < shape.size(); ++k)
-                area.lineTo(x0 + span * k / (n - 1), r.bottom() - (r.height() - 4) * shape[k]);
-            area.lineTo(x0 + span, r.bottom());
+            for (int k = 0; k < ir->shape.size(); ++k)
+                area.lineTo(x0 + span * k / (n - 1), r.bottom() - (r.height() - 4) * ir->shape[k]);
+            area.lineTo(x0 + span * (ir->shape.size() - 1) / (n - 1), r.bottom());
             area.closeSubpath();
+            // Lit up to what Length keeps, faint after.
             auto fill = [&](double from, double to, double top, double foot) {
                 QLinearGradient g(0, r.top(), 0, r.bottom());
                 g.setColorAt(0, fade(light, top));
@@ -718,11 +869,13 @@ QWidget *convolution(FxModel *m, QWidget *parent) {
                 p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
             };
             if (keep < 0.999)
-                dashed(keepX, fade(c.text, 0.7));
+                dashed(keepX, fade(ink, 0.7));
             if (pre > 0)
                 dashed(x0, fade(light, 0.6));
         },
-        page));
+        page);
+    QObject::connect(m, &FxModel::dataChanged, scr, [scr] { scr->update(); });
+    v->addWidget(scr);
     v->addSpacing(kGap);
     // Each group as wide as its dials need, every dial in a cell of one
     // width.

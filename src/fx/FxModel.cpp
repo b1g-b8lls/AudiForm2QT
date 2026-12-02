@@ -80,3 +80,28 @@ void FxModel::setLevels(float in, float out) {
 }
 
 double FxModel::db(float v) { return v <= 1e-5f ? -90.0 : 20.0 * std::log10(double(v)); }
+
+void FxModel::setData(const QString &data) {
+    if (data == m_data)
+        return;
+    m_data = data;
+    Q_EMIT dataChanged();
+}
+
+void FxModel::setLoadError(const QString &e) {
+    m_loadError = e;
+    Q_EMIT dataChanged();
+}
+
+QList<float> FxModel::valuesFor(const QString &id, const QList<QPair<QString, double>> &carry) {
+    FxModel m(id);
+    QList<float> v = m.values();
+    for (const auto &[key, value] : carry) {
+        const int k = m.k(key);
+        if (k >= 0) {
+            const FxCtl &c = m.ctls()[k];
+            v[k] = static_cast<float>(std::clamp(value, std::min(c.min, c.max), std::max(c.min, c.max)));
+        }
+    }
+    return v;
+}
