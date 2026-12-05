@@ -152,13 +152,19 @@ impl Editor {
         if d.rate() != rate {
             return Err("The print was captured at another sample rate: capture one from this file.".into());
         }
-        let mut seg = d.buf().slice(d.target());
+        // (With a spectral selection, only the sounds it covers: upstream
+        // noise_print.rs 2.4.0, area wave.)
+        let r = d.fx_target();
+        if r.is_empty() {
+            return Err("Nothing to reduce.".into());
+        }
+        let mut seg = d.buf().slice(r);
         for (k, ch) in seg.channels.iter_mut().enumerate() {
             if let Some(p) = prints.get(k).or(prints.first()) {
                 noise::reduce(ch, p, reduction_db as f64, sensitivity as f64);
             }
         }
-        if !d.replace_target("Noise Reduction (print)", seg) {
+        if !d.land_fx("Noise Reduction (print)", r, seg) {
             return Err("Nothing to reduce.".into());
         }
         self.edited(true);

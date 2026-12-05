@@ -18,11 +18,21 @@ class TimeView;
 // Move tool: drag a clip in time and between tracks (Alt: a copy; with
 // several selected they move together), drag its ends to trim, the
 // squares at its top corners to fade (up/down bends the curve), the one
-// at its top middle for its gain; Ctrl+click adds a clip to the
-// selection; drag in empty space for a time selection. Razor: click a
-// clip to split it. Time Selection: drag anywhere to select time.
-// Moves snap to clip edges, the cursor and markers within 8 px, else to
-// ruler marks. Esc during a drag puts things back.
+// at its top middle for its gain; double-click a fade handle to take the
+// fade away, the gain handle for 0 dB; Ctrl+click adds a clip to the
+// selection; drag in empty space for a box that selects the clips it
+// touches (Ctrl or Shift: added to the selection). Razor: click a clip to
+// split it. Time Selection: drag anywhere to select time.
+// Moves snap to clip edges, the cursor and markers within 8 px (Snap
+// Strength scales it), and to ruler marks, as the Snapping choices say
+// (src/multitrack/Snapping). Esc during a drag puts things back.
+//
+// A track unfolded into its layers (upstream's layers.rs) shows a band per
+// layer, the top layer at the top; dragging a clip into another band
+// restacks it. A clip lying over others hides them; one wholly under
+// others shows nothing. While recording onto tracks, each take grows
+// behind the playhead on every track it goes to (punched tracks only
+// over their stretch).
 //
 // Wheel: plain scrolls the tracks, Ctrl zooms time at the pointer,
 // Shift scrolls time, Alt resizes the track under the pointer.
@@ -31,8 +41,11 @@ class TimeView;
 class MultitrackView : public QWidget {
     Q_OBJECT
 public:
-    // How far (seconds) a dragged edge is pulled to a snap mark; 0 with Snapping off.
+    // How far (seconds) a dragged edge is pulled to a snap mark; 0 with both
+    // Snapping choices off.
     double snapTol() const;
+    // Ruler marks' spacing for snapping; 0 with Snap to Ruler Marks off.
+    double rulerStep() const;
     enum Tool { Move, Razor, TimeSelect };
     Q_ENUM(Tool)
 
@@ -106,7 +119,6 @@ private:
     void reload();
     HitResult hitTest(const QPointF &p) const;
     Qt::CursorShape cursorFor(const HitResult &h) const;
-    double rulerStep() const;
     void drawClip(QPainter &p, const MtClip &c, const QRectF &r);
 
     Project *m_project;
@@ -123,7 +135,16 @@ private:
     qint64 m_laneOwner = 0;
     int m_laneIndex = -1, m_pointIndex = -1;
 
-    enum class Gesture { None, Pending, Clip, Select, Point };
+    enum class Gesture { None, Pending, Clip, Select, Point, Marquee };
+    // The Move tool's box: where it began (time, and y in the rows) and
+    // the clips selected before it (Ctrl/Shift add to them).
+    double m_boxT0 = 0, m_boxY0 = 0;
+    QList<quint64> m_boxBase;
+    QRectF m_box;
+    // Layers in row `row` when it is unfolded (0 when folded).
+    int rowLayers(int row) const;
+    void drawLiveTakes(QPainter &p);
+    QTimer m_recTick;
     Gesture m_gesture = Gesture::None;
     Hit m_grab = Hit::None;
     quint64 m_grabClip = 0;

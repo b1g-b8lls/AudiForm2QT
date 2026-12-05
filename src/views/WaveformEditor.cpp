@@ -119,6 +119,8 @@ WaveformEditor::WaveformEditor(Session *session, QWidget *parent)
     showPage();
 
     connect(session, &Session::currentChanged, this, &WaveformEditor::frontChanged);
+    connect(session, &Session::currentChanged, this,
+            [this] { m_session->editor().set_spectral_shown(isSpectralVisible()); });
     connect(session, &Session::loaded, this, [this] {
         // Save As lands here too: the view stays as long as the length does.
         if (std::abs(m_session->duration() - m_lastDuration) > 1e-9 || m_view->duration() == 0) {
@@ -211,6 +213,8 @@ bool WaveformEditor::isSpectralVisible() const { return !m_spectral->isHidden();
 void WaveformEditor::setSpectralVisible(bool on) {
     m_spectral->setVisible(on);
     QSettings().setValue("editor/spectral", on);
+    // A spectral selection keeps effects to its sounds only while it shows.
+    m_session->editor().set_spectral_shown(on);
 }
 
 void WaveformEditor::ampIn() { m_wave->zoomAmp(1); }

@@ -21,6 +21,14 @@
 #include "Session.h"
 #include "TimeFormat.h"
 
+#include <algorithm>
+#include <functional>
+
+namespace {
+// How much of a row's top and bottom starts a rubber band, not a file drag.
+constexpr int kBandEdge = 4;
+} // namespace
+
 FilesPanel::FilesPanel(Session *session, Project *project, QWidget *parent)
     : QWidget(parent), m_session(session), m_project(project), m_sessionsLabel(new QLabel(tr("Sessions"), this)),
       m_sessions(new QListWidget(this)), m_list(new QListWidget(this)) {
@@ -88,7 +96,10 @@ FilesPanel::FilesPanel(Session *session, Project *project, QWidget *parent)
         m_project->switchSession(row);
         m_session->setMultitrack(true);
     });
-    m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+    // Several files can be picked (Ctrl+A picks them all), as upstream's 2.5.
+    m_list->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_list->setSelectionRectVisible(true);
+    connect(m_list, &QListWidget::itemSelectionChanged, this, &FilesPanel::paintPicked);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
     m_list->installEventFilter(this);
     m_list->viewport()->installEventFilter(this);
@@ -116,8 +127,17 @@ bool FilesPanel::eventFilter(QObject *watched, QEvent *event) {
     if (watched == m_list->viewport()) {
         if (event->type() == QEvent::MouseButtonPress) {
             const auto *m = static_cast<QMouseEvent *>(event);
-            m_dragRow = m->button() == Qt::LeftButton ? m_list->indexAt(m->position().toPoint()).row() : -1;
-            m_dragFrom = m->position().toPoint();
+            const QPoint at = m->position().toPoint();
+            m_dragRow = m->button() == Qt::LeftButton ? m_list->indexAt(at).row() : -1;
+            m_dragFrom = at;
+            // A drag from a row's top or bottom edge (upstream's BAND_EDGE)
+            // picks rows like a rubber band instead of dragging the file;
+            // a click there still picks the row.
+            if (m_dragRow >= 0) {
+                const QRect r = m_list->visualRect(m_list->model()->index(m_dragRow, 0));
+                if (at.y() < r.top() + kBandEdge || at.y() > r.bottom() - kBandEdge)
+                    m_dragRow = -1;
+            }
         } else if (event->type() == QEvent::MouseMove && m_dragRow >= 0) {
             const auto *m = static_cast<QMouseEvent *>(event);
             if ((m->buttons() & Qt::LeftButton) &&
@@ -133,10 +153,28 @@ bool FilesPanel::eventFilter(QObject *watched, QEvent *event) {
             }
         }
     }
+    // Ctrl+A in the list picks every file (not the audio's Select All).
+    if (watched == m_list && event->type() == QEvent::ShortcutOverride &&
+        static_cast<QKeyEvent *>(event)->matches(QKeySequence::SelectAll)) {
+        event->accept();
+        return true;
+    }
     if (watched == m_list && event->type() == QEvent::KeyPress) {
         const auto *k = static_cast<QKeyEvent *>(event);
+        if (k->matches(QKeySequence::SelectAll)) {
+            m_list->selectAll();
+            return true;
+        }
         if ((k->key() == Qt::Key_Delete || k->key() == Qt::Key_Backspace) && m_list->currentRow() >= 0) {
-            Q_EMIT closeRequested(m_list->currentRow());
+            // Every picked file, the last first so the rows hold.
+            QList<int> rows;
+            for (const QListWidgetItem *it : m_list->selectedItems())
+                rows << m_list->row(it);
+            if (rows.isEmpty())
+                rows << m_list->currentRow();
+            std::sort(rows.begin(), rows.end(), std::greater<int>());
+            for (int r : std::as_const(rows))
+                Q_EMIT closeRequested(r);
             return true;
         }
     }
@@ -219,6 +257,7 @@ void FilesPanel::refresh() {
         m_list->setItemWidget(item, row);
     }
     m_list->setCurrentRow(m_session->currentIndex());
+    paintPicked();
     m_hint->setVisible(n == 0);
     m_list->setVisible(n > 0);
     applyFilter();
@@ -228,4 +267,25 @@ void FilesPanel::applyFilter() {
     const QString f = m_filter->text().trimmed();
     for (int i = 0; i < m_list->count(); ++i)
         m_list->item(i)->setHidden(!f.isEmpty() && !m_session->documentName(i).contains(f, Qt::CaseInsensitive));
+}
+
+void FilesPanel::paintPicked() {
+    // A picked row's words in the highlight's own text colour, so they read
+    // on the wash.
+    for (int i = 0; i < m_list->count(); ++i) {
+        QWidget *row = m_list->itemWidget(m_list->item(i));
+        if (!row)
+            continue;
+        const bool picked = m_list->item(i)->isSelected();
+        const QColor on = m_list->palette().color(QPalette::HighlightedText);
+        for (QLabel *l : row->findChildren<QLabel *>()) {
+            if (l->objectName() != QLatin1String("Hint")) {
+                l->setForegroundRole(picked ? QPalette::HighlightedText : QPalette::WindowText);
+            } else {
+                // The dim columns too (the theme's style colours them).
+                l->setStyleSheet(picked ? QStringLiteral("color: rgba(%1, %2, %3, 200);").arg(on.red()).arg(on.green()).arg(on.blue())
+                                        : QString());
+            }
+        }
+    }
 }

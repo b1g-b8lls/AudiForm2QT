@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 #pragma once
 
+#include <QList>
 #include <QObject>
 #include <QString>
 
@@ -30,6 +31,14 @@ public:
     static TimeFormat timeFormat();
     static void setTimeFormat(TimeFormat f);
     static QString formatName(TimeFormat f);
+    // Interface Size (upstream's ui_scale and UI_SCALES): the window drawn
+    // this many times its usual size, from the next start.
+    static QList<double> uiScales();
+    static double uiScale();
+    static void setUiScale(double z);
+    // Backups come on, once, for settings saved before they were on for
+    // everyone (upstream's backups_on_once).
+    static void carryBackupsOn();
 
     // `secs` as the clock shows it, in the time format chosen.
     static QString clock(Session *session, double secs);

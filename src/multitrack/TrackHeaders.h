@@ -50,9 +50,13 @@ private:
     int m_scroll = 0;
 };
 
-// One track's header. On its input row, as upstream's: Monitor Input (a dot
-// with sound waves; Ctrl+Shift+click: every audio track), Pre-render ("R",
-// its colour and fill saying how the render stands) and polarity.
+// One track's header. Its top row: the name (cut short with "…" to fit),
+// then Mute, Solo and Record as M, S and R (pictures on a theme that asks
+// for them); a header one row high also gets small level and pan dials
+// there. On its input row, as upstream's: Monitor Input (a dot with sound
+// waves; Ctrl+Shift+click: every audio track), Pre-render ("P", its colour
+// and fill saying how the render stands) and polarity. A track whose clips
+// overlap gets a Layers key at the end of its level and pan row.
 class TrackHeader : public QWidget {
     Q_OBJECT
 public:
@@ -65,6 +69,8 @@ public:
     // Monitor Input (audio tracks) and Pre-render, on the input row.
     QToolButton *monitorButton() const { return m_monitor; }
     QToolButton *prerenderButton() const { return m_prerender; }
+    QToolButton *layersButton() const { return m_layers; }
+    Knob *miniVolume() const { return m_miniVolume; }
     // Monitor Input's and Pre-render's states, from the session now.
     void refreshLive();
     // Pre-render's tooltip for `status` (0 off, 1 rendered, 2 rendering,
@@ -92,7 +98,10 @@ private:
     MtTrack m_track;
     int m_row = 0;
     void fitRows();
+    void showName();
     QLineEdit *m_name;
+    QToolButton *m_layers;
+    Knob *m_miniVolume, *m_miniPan;
     QLabel *m_kindIcon;
     QToolButton *m_mute, *m_solo, *m_arm, *m_mono, *m_polarity, *m_lanes, *m_lanesMenu, *m_send;
     QToolButton *m_monitor, *m_prerender;

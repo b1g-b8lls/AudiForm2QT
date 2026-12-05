@@ -19,6 +19,7 @@
 #include "TimeFormat.h"
 #include "views/TimeView.h"
 #include "views/WheelInput.h"
+#include "multitrack/Snapping.h" // --- multi: snapping choices
 
 namespace {
 // Label steps in seconds: the first one giving labels at least this far
@@ -197,6 +198,12 @@ void TimeRuler::contextMenuEvent(QContextMenuEvent *e) {
     const double t = std::clamp(xToTime(e->pos().x()), 0.0,
                                 m_project ? std::max(m_project->duration(), m_view->end()) : m_session->duration());
     QMenu menu(this);
+    // --- multi: the Multitrack ruler's Snapping choices (upstream 2.5.2 ruler.rs)
+    if (m_project) {
+        Snapping::fillMenu(menu.addMenu(tr("Snapping")));
+        menu.addSeparator();
+    }
+    // --- end multi
     menu.addAction(tr("Add Marker"), this, [this, t] { m_session->addMarker(t); });
     const int m = markerAt(e->pos().x());
     if (m >= 0) {

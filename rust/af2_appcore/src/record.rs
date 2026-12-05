@@ -9,7 +9,7 @@
 //! when it is many plain inputs, and recorded over the open file from the
 //! cursor (running on past its end).
 
-use af2_core::AudioBuffer;
+use af2_core::{AudioBuffer, Session, TrackId};
 
 use crate::Doc;
 
@@ -123,6 +123,32 @@ impl Doc {
     }
 }
 
+/// While recording onto `tracks` from `at` (upstream's state.rs
+/// silence_under_recording): their clips from there on are not heard
+/// until it stops, so what is recorded over never plays under the new
+/// recording. A clip running into `at` is cut short there.
+pub fn silence_under_recording(s: &Session, tracks: &[TrackId], at: f64) -> Session {
+    let mut out = s.clone();
+    for t in out.tracks.iter_mut().filter(|t| tracks.contains(&t.id)) {
+        for c in &mut t.clips {
+            if c.start >= at - 1e-9 {
+                c.muted = true;
+            } else if c.end() > at {
+                let cut = c.end() - at;
+                // A reversed clip's right end is the start of its span in
+                // the file: what is left keeps playing the same audio.
+                if c.props.reversed {
+                    c.offset += cut / c.props.stretch.applied_ratio();
+                }
+                c.length = at - c.start;
+                c.fade_in = c.fade_in.min(c.length);
+                c.fade_out = c.fade_out.min(c.length - c.fade_in);
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +180,36 @@ mod tests {
         let mut empty = Doc::new(None, AudioBuffer::new(10, 1, 0));
         empty.record_into(3.0, AudioBuffer { rate: 20, channels: vec![vec![0.3; 20]] });
         assert!((empty.duration() - 1.0).abs() < 0.2, "an empty file takes it whole");
+    }
+    #[test]
+    fn what_is_recorded_over_is_silent_until_recording_stops() {
+        let mut s = Session::default();
+        let a = s.add_track();
+        let b = s.add_track();
+        let m = s.alloc_id();
+        s.media.push(af2_core::session::MediaItem {
+            id: m,
+            name: "m".into(),
+            path: None,
+            duration: 10.0,
+            rate: 48_000,
+            channels: 1,
+            ext_id: None,
+        });
+        let early = s.add_clip(a, m, 0.0).unwrap();
+        let late = s.add_clip(a, m, 6.0).unwrap();
+        let other = s.add_clip(b, m, 6.0).unwrap();
+        for id in [early, late, other] {
+            let (ti, ci) = s.find_clip(id).unwrap();
+            s.tracks[ti].clips[ci].length = 4.0;
+        }
+        let out = silence_under_recording(&s, &[a], 2.0);
+        let get = |id| {
+            let (ti, ci) = out.find_clip(id).unwrap();
+            out.tracks[ti].clips[ci].clone()
+        };
+        assert!((get(early).length - 2.0).abs() < 1e-9, "cut at the recording");
+        assert!(get(late).muted);
+        assert!(!get(other).muted, "another track plays on");
     }
 }

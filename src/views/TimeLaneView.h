@@ -17,7 +17,8 @@ class TimeView;
 //
 // Mouse: click sets the cursor, drag selects, Shift+click extends. In
 // views with channel switches, a click on a channel's name in the label
-// column switches it off or on, Ctrl+click keeps it alone.
+// column switches it off or on, Alt+click or Ctrl+click keeps it alone, and
+// a surround channel's right-click menu picks its speaker.
 // Markers show as lines down the lanes (ranges shaded); channels that
 // are off are dimmed.
 // Wheel (upstream's Wave rules): Ctrl zooms time at the pointer, Alt goes
@@ -68,6 +69,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;
     void wheelEvent(QWheelEvent *) override;
+    void contextMenuEvent(QContextMenuEvent *) override;
 
     Session *m_session;
     TimeView *m_view;

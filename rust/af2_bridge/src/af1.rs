@@ -84,8 +84,9 @@ pub fn af1_settings(dir: &str) -> Vec<String> {
     if let Some(x) = u(&a["autosaveMinutes"]) {
         put("prefs/autosaveMinutes", x.clamp(1, 60).to_string(), "Autosave");
     }
-    if let Some(x) = b(&a["backups"]) {
-        put("prefs/backups", x.to_string(), "Backups");
+    // Backups are on by default here: only Audiform 1's "on" carries (as upstream 2.5).
+    if b(&a["backups"]) == Some(true) {
+        put("prefs/backups", "true".to_string(), "Backups");
     }
     if let Some(x) = u(&a["backupCount"]) {
         put("prefs/backupsKeep", x.clamp(1, 50).to_string(), "Backups");

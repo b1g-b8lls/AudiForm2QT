@@ -53,25 +53,40 @@ HistoryPanel::HistoryPanel(Session *session, QWidget *parent)
     refresh();
 }
 
+// As upstream 2.5.2's History panel (panels.rs): the file as opened (or
+// the session), then each step, then the steps that can be redone,
+// dimmed; the point the file is at is marked and bold (not filled: some
+// themes' selection colour is too close to their text). A click goes back
+// or forward to that point.
 void HistoryPanel::refresh() {
     const QSignalBlocker block(m_list);
     m_list->clear();
     if (!m_session->hasHistoryTarget()) {
-        m_count->setText(tr("%n undo step(s)", nullptr, 0));
+        m_count->setText(tr("%1 undo step(s)").arg(0));
         return;
     }
-    m_list->addItem(tr("Opened"));
     const QStringList undo = m_session->undoLabels();
-    m_list->addItems(undo);
-    const QColor dim = palette().color(QPalette::PlaceholderText);
-    for (const QString &label : m_session->redoLabels()) {
-        auto *item = new QListWidgetItem(label, m_list);
-        item->setForeground(dim);
-    }
+    QStringList rows{m_session->isMultitrack() ? tr("☰ Session") : tr("🗁 Open")};
+    for (const QStringList &part : {undo, m_session->redoLabels()})
+        for (const QString &label : part)
+            rows << QStringLiteral("• ") + tr(label.toUtf8().constData());
     m_current = static_cast<int>(undo.size());
-    m_list->setCurrentRow(m_current);
-    m_list->scrollToItem(m_list->currentItem());
-    m_count->setText(tr("%n undo step(s)", nullptr, m_current));
+    const QColor dim = palette().color(QPalette::PlaceholderText);
+    const QString tip = tr("Click to go back or forward to this point");
+    for (int k = 0; k < rows.size(); ++k) {
+        auto *item = new QListWidgetItem(k == m_current ? QStringLiteral("▶ ") + rows[k] : rows[k], m_list);
+        item->setToolTip(tip);
+        if (k == m_current) {
+            QFont f = item->font();
+            f.setBold(true);
+            item->setFont(f);
+        } else if (k > m_current) {
+            item->setForeground(dim);
+        }
+    }
+    m_list->setCurrentRow(-1);
+    m_list->scrollToItem(m_list->item(m_current));
+    m_count->setText(tr("%1 undo step(s)").arg(m_current));
 }
 
 void HistoryPanel::setActions(QAction *undo, QAction *redo) {

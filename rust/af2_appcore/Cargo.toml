@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 af2-core = { path = "../../upstream/crates/af2-core" }
+af2_upstream_app = { path = "../af2_upstream_app" }
 af2-dsp = { path = "../../upstream/crates/af2-dsp" }
 af2-io = { path = "../../upstream/crates/af2-io" }
 serde_json = "1"
@@ -17,3 +18,7 @@ af2-interop = { path = "../../upstream/crates/af2-interop" }
 serde = { version = "1", features = ["derive"] }
 af2-vst3 = { path = "../../upstream/crates/af2-vst3" }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# --- fx: native (Rust) plug-ins
+af2-native = { path = "../../upstream/crates/af2-native" }
+af2-plugin = { path = "../../upstream/crates/af2-plugin" }
+# --- end fx

@@ -7,12 +7,11 @@ checklist doesn't list yet (it still marks VST3 and automation as not
 built, for example). Checked 2026-12-01 at commit `c11cbcf`, against
 upstream 2.3.0 (`5b8e589`).
 
-The core crates now run at upstream 2.5.2; the interface changes upstream
-made from 2.3.0 to 2.5.2 (new: getting-started guide, translations,
-layers, native plug-ins and their faces, the Shortcuts window, snapshots,
-speakers, dropouts, audio undo; plus changes across ~60 existing files)
-are not yet ported or rated here. `scripts/upstream-sync report --to HEAD`
-lists them; see [upstream-sync.md](upstream-sync.md).
+Brought level with upstream **2.5.2** on 2026-12-05 (core and interface;
+`docs/upstream-ui-base`). What 2.4–2.5.2 added is under
+[New in 2.4–2.5.2](#new-in-24252); what of it is still missing is listed
+there too. See [upstream-sync.md](upstream-sync.md) for how releases are
+taken in.
 
 ✅ in the Qt port · 🟡 partly · ⬜ not yet · — upstream hasn't built it either
 
@@ -259,10 +258,66 @@ Roughly by how much they'd matter to a user.
   in a list row's own widgets turning white on the navy row (the Files
   list), Win95's etched grey disabled text
 
+## New in 2.4–2.5.2
+
+- ✅ **Waveform and spectral**: right-click a channel's name to choose its
+  speaker (channels move into WAV order to match, one undo step), Alt+click
+  solos a channel; spectral selections move when dragged from inside
+  (keeping their size in Hz), reach behind the frequency scale, Alt with the
+  brush erases and the wheel sizes it, right-click plays the selection or
+  types its edges in Hz, Delete removes the selected area, and edits touch
+  only the channels switched on; effects, the rack, Noise Reduction (print)
+  and separation change only the selected sounds while the spectrum shows;
+  Box Select stays on beside the time selection; the dB and Hz scales draw
+  nothing behind them, flush right, each word in a colour that reads on
+  what is under it; the History panel shows the file as opened, each step
+  and the redo steps dimmed, click to go to any; dropouts (CPU, PLUG, REC,
+  DISK with a count) on the status bar; undo keeps only what an edit
+  changed (upstream's `undo_audio.rs` in place), trimmed past 2 GB
+- ✅ **Multitrack and recording**: unfolded layers (the Layers key, Unfold
+  Layers, drag between bands restacks), the Move tool's box select,
+  double-click resets fades and clip gain, covered clips hidden; snapping
+  options (ruler marks / clips, markers and playhead / strength) on the
+  Snapping button and the ruler's menu; track headers with M/S/R letters in
+  the theme's key colours, "P" pre-render, cut-short names, mini dials one
+  row high; punch in/out with R while recording (a track on another input
+  joins the take), takes drawn as they record, no freeze on Stop, the
+  feedback trip removed as upstream did
+- ✅ **Effects, plug-ins and AI**: one effect list with search in the Effects
+  menu and every rack menu (CLAP/VST3/VST2, Native (Rust), Plug-In
+  Manager), what can't run live greyed in racks; native (Rust) plug-ins
+  load from the plug-ins folder, play live, reload when rebuilt and keep
+  presets (`.af2preset`); upstream's device panel for plug-in windows
+  (sections, Find, knobs/switches/steps, crash reload); the Plug-In
+  Manager's format filter, duplicates toggle and native folder; separation
+  and Enhance with the new models (native ones run inside the program),
+  input cutoff, Detail steps, CPU fallback, the engine card and its update
+  check
+- ✅ **Window and settings**: Keyboard Shortcuts with upstream's commands,
+  names and both presets compiled in place from `keymap.rs`, and its window
+  (keyboard picture with drag-to-bind, user presets, clash prompt, Undo,
+  Clear, Reset, Copy; Alt+K); the Getting Started guide and first-run tour
+  (`guide.rs` in place); the Help menu (Getting Started, Report a Problem,
+  Join the Discord, About), the Discord button, the new zoom buttons,
+  Preferences renamed Settings; Interface Size (after a restart); the
+  one-file backup note and Show Backups Folder; workspaces as 2.5 lays them
+  out; several files picked at once in the Files panel
+- ✅ **Languages**: Settings › Appearance › Language with upstream's own
+  translation files (its `i18n.rs` in place); strings worded as upstream's
+  are translated (`scripts/upstream-sync strings` lists the rest)
+- Not yet: session backups and Restore From Backup, OTIO export, the New
+  Multitrack Session dialog's changes, smaller changes in the instrument,
+  drums, mixing, clip properties and spatialize windows; the Piano Roll on
+  upstream's `drum_roll.rs` / `piano_tune.rs` (compiled in place, not yet
+  used); snapping on a Settings page; native plug-ins' own drawn editors
+  (the device panel stands in); the level knob over the Waveform and the
+  frequency scale's zoom (the port has neither); VST3/VST2/CLAP still load
+  on Windows only, as upstream
+
 ### Deliberately not carried over
 - The in-app updater and egui-specific renderer options
 
 ## Not built upstream either
-Pitch shift / time stretch, punch-in, batch processing, macros, metadata
-editor, OMF / AAF, CLAP, latency compensation: all ⬜ in upstream's own
+Pitch shift / time stretch, batch processing, macros, metadata
+editor, OMF / AAF, latency compensation: all ⬜ in upstream's own
 checklist.

@@ -28,6 +28,7 @@
 #include "views/TimeRuler.h"
 #include "views/TimeView.h"
 #include "views/WheelInput.h"
+#include "multitrack/Snapping.h"
 
 namespace {
 // Room under the last track.
@@ -103,6 +104,17 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
         m_playhead = t;
         update();
     });
+    // While recording onto tracks, the takes grow behind the playhead.
+    m_recTick.setInterval(50);
+    connect(&m_recTick, &QTimer::timeout, this, qOverload<>(&QWidget::update));
+    connect(s, &Session::recordingChanged, this, [this](bool on) {
+        if (on && m_project->session()->isMultitrack())
+            m_recTick.start();
+        else
+            m_recTick.stop();
+        update();
+    });
+    connect(Snapping::instance(), &Snapping::changed, this, qOverload<>(&QWidget::update));
     connect(s, &Session::playingChanged, this, [this](bool on) {
         if (!on) {
             m_playhead = -1;
@@ -177,9 +189,25 @@ int MultitrackView::rowAt(double y) const {
     return static_cast<int>(m_tracks.size()) + std::max(0, static_cast<int>((y - top) / 84.0));
 }
 
+int MultitrackView::rowLayers(int row) const {
+    int n = 0;
+    for (const MtClip &c : m_clips)
+        if (c.track == row)
+            n = std::max(n, c.layers);
+    return n;
+}
+
 QRectF MultitrackView::clipRect(const MtClip &c) const {
-    const double top = rowTop(c.track);
-    const double h = c.track < m_tracks.size() ? m_tracks[c.track].height : 84.0;
+    double top = rowTop(c.track);
+    double h = c.track < m_tracks.size() ? m_tracks[c.track].height : 84.0;
+    if (c.layers > 0) {
+        // Its band on an unfolded track, the top layer at the top
+        // (upstream's layers::band).
+        const int n = c.layers;
+        const double bh = h / n;
+        top += (n - 1 - std::min(c.layer, n - 1)) * bh;
+        h = bh;
+    }
     const double x0 = timeToX(c.start), x1 = timeToX(c.end());
     return QRectF(x0, top + 2, std::max(1.0, x1 - x0), std::max(4.0, h - 4));
 }
@@ -317,12 +345,15 @@ void MultitrackView::drawLane(QPainter &p, const ShownLane &s) {
 }
 
 double MultitrackView::snapTol() const {
-    // Off by the strip's Snapping button.
-    if (!QSettings().value("multitrack/snap", true).toBool())
+    // Upstream's ruler::reach: the strength scales the 8 px.
+    if (!Snapping::ruler() && !Snapping::objects())
         return 0.0;
-    return kSnapPx * m_view->length() / std::max(1, width());
+    return Snapping::reach(kSnapPx) * m_view->length() / std::max(1, width());
 }
-double MultitrackView::rulerStep() const { return TimeRuler::labelStep(m_view->length(), width()); }
+// Ruler marks only with Snap to Ruler Marks on (the Snapping button).
+double MultitrackView::rulerStep() const {
+    return Snapping::ruler() ? TimeRuler::labelStep(m_view->length(), width()) : 0.0;
+}
 
 // --- Painting -----------------------------------------------------------------------------
 
@@ -470,20 +501,63 @@ void MultitrackView::paintEvent(QPaintEvent *) {
     // The theme's art behind the clips (src/chrome/Skin).
     Skin::paintLaneArt(p, this, false);
 
-    // Clips, the selected ones last (on top).
-    for (int pass = 0; pass < 2; ++pass) {
-        for (const MtClip &c : std::as_const(m_clips)) {
-            if (c.selected != (pass == 1))
-                continue;
-            const QRectF r = clipRect(c);
-            if (r.right() < 0 || r.left() > width() || r.bottom() < 0 || r.top() > height())
-                continue;
-            p.save();
-            p.setClipRect(r.adjusted(-1, -1, 1, 1));
-            drawClip(p, c, r);
-            p.restore();
+    // Unfolded tracks: a band per layer under the clips, a line between
+    // each and its name at its left (upstream's layers::draw_bands).
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        const int n = rowLayers(i);
+        if (n <= 0)
+            continue;
+        const QRectF row(0, rowTop(i), width(), m_tracks[i].height);
+        if (row.bottom() < 0 || row.top() > height())
+            continue;
+        QFont f = font();
+        f.setPixelSize(10);
+        p.setFont(f);
+        const double bh = row.height() / n;
+        for (int l = 0; l < n; ++l) {
+            const QRectF r(row.left(), row.top() + (n - 1 - l) * bh, row.width(), bh);
+            QColor tint = pal.color(QPalette::Text);
+            if (l % 2 == 1) {
+                tint.setAlpha(6);
+                p.fillRect(r, tint);
+            }
+            if (l + 1 < n) {
+                QColor line = pal.color(QPalette::Mid);
+                line.setAlpha(200);
+                p.setPen(line);
+                p.drawLine(r.topLeft(), r.topRight());
+            }
+            QColor dim = pal.color(QPalette::PlaceholderText);
+            dim.setAlpha(200);
+            p.setPen(dim);
+            p.drawText(r.adjusted(6, 0, 0, -3), Qt::AlignLeft | Qt::AlignBottom,
+                       l + 1 == n ? tr("Layer %1 (top)").arg(l + 1) : tr("Layer %1").arg(l + 1));
         }
     }
+
+    // Clips in stacking order (a later clip lies on top). A clip lying
+    // over others hides them, the lane's ground drawn under it again; one
+    // wholly under others shows nothing (upstream 2.5.0).
+    for (int k = 0; k < m_clips.size(); ++k) {
+        const MtClip &c = m_clips[k];
+        if (c.covered)
+            continue;
+        const QRectF r = clipRect(c);
+        if (r.right() < 0 || r.left() > width() || r.bottom() < 0 || r.top() > height())
+            continue;
+        p.save();
+        p.setClipRect(r.adjusted(-1, -1, 1, 1));
+        if (c.layers == 0 && !c.midi) {
+            const bool covers = std::any_of(m_clips.cbegin(), m_clips.cbegin() + k, [&c](const MtClip &u) {
+                return !u.midi && u.track == c.track && u.start < c.end() && c.start < u.end();
+            });
+            if (covers)
+                p.fillRect(r, c.track % 2 ? pal.color(QPalette::AlternateBase) : pal.color(QPalette::Base));
+        }
+        drawClip(p, c, r);
+        p.restore();
+    }
+    drawLiveTakes(p);
 
     // The master's row, then every lane shown, over the clips.
     if (hasMasterRow()) {
@@ -526,6 +600,18 @@ void MultitrackView::paintEvent(QPaintEvent *) {
     for (const Marker &m : m_project->session()->markers())
         p.drawLine(QPointF(timeToX(m.time), 0), QPointF(timeToX(m.time), height()));
 
+    // The Move tool's box.
+    if (m_gesture == Gesture::Marquee && !m_box.isNull()) {
+        QColor fill = pal.color(QPalette::Accent);
+        fill.setAlpha(28);
+        p.fillRect(m_box, fill);
+        QColor edge = pal.color(QPalette::Accent);
+        edge.setAlpha(200);
+        p.setPen(QPen(edge, 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(m_box);
+    }
+
     // Snap line, razor line, cursor, playhead.
     const double snap = m_project->snapLine();
     if (!std::isnan(snap) && m_gesture == Gesture::Clip) {
@@ -550,6 +636,73 @@ void MultitrackView::paintEvent(QPaintEvent *) {
         p.setPen(pal.color(QPalette::PlaceholderText));
         p.drawText(rect(), Qt::AlignCenter,
                    tr("Drag files here from the Files panel or the file manager, or open a .sesx / .audfrm / .af2 session"));
+    }
+}
+
+// While recording onto tracks: each take so far, drawn as a clip that
+// grows behind the playhead on every track it goes to, over its stretch
+// for a track punched in or out with R (upstream's live_takes).
+void MultitrackView::drawLiveTakes(QPainter &p) {
+    if (!m_project->session()->isRecording())
+        return;
+    af2::Editor &ed = m_project->session()->editor();
+    const rust::Vec<af2::LiveTake> takes = ed.mt_live_takes();
+    if (takes.empty())
+        return;
+    const QColor rec(230, 70, 70);
+    const double perCol = m_view->length() / std::max(1, width());
+    for (const af2::LiveTake &lt : takes) {
+        int row = -1;
+        for (int i = 0; i < m_tracks.size(); ++i)
+            if (m_tracks[i].id == lt.track)
+                row = i;
+        if (row < 0)
+            continue;
+        const double x0 = timeToX(lt.start), x1 = std::max(timeToX(lt.end), x0 + 1);
+        const QRectF r(x0, rowTop(row) + 2, x1 - x0, std::max(4.0, m_tracks[row].height - 4));
+        if (r.right() < 0 || r.left() > width() || r.bottom() < 0 || r.top() > height())
+            continue;
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        QColor bg = palette().color(QPalette::Window);
+        bg.setAlpha(220);
+        p.setPen(Qt::NoPen);
+        p.setBrush(bg);
+        p.drawRoundedRect(r, 4, 4);
+        QColor tint = rec;
+        tint.setAlpha(46);
+        p.setBrush(tint);
+        p.drawRoundedRect(r, 4, 4);
+        p.setPen(QPen(rec, 1));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r, 4, 4);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        // The sound so far.
+        const QRectF body = r.adjusted(0, 4, 0, -4);
+        const int left = static_cast<int>(std::floor(std::max(0.0, r.left())));
+        const int right = static_cast<int>(std::ceil(std::min<double>(width(), r.right())));
+        if (right > left) {
+            const rust::Vec<float> mm = ed.mt_live_peaks(lt.take, xToTime(left), perCol, static_cast<uint32_t>(right - left));
+            const double mid = body.center().y(), half = body.height() / 2;
+            const Theme::Colors &tc = Theme::instance()->colors();
+            p.setPen(QPen(tc.waveCentre.isValid() ? tc.waveCentre : palette().color(QPalette::Text), 1));
+            for (int k = 0; k < right - left && 2 * k + 1 < static_cast<int>(mm.size()); ++k) {
+                if (std::isnan(mm[2 * k]))
+                    continue;
+                const double x = left + k + 0.5;
+                if (x < r.left() || x > r.right())
+                    continue;
+                const double y0 = mid - std::min(1.0f, mm[2 * k + 1]) * half;
+                const double y1 = mid - std::max(-1.0f, mm[2 * k]) * half;
+                p.drawLine(QPointF(x, y0), QPointF(x, std::max(y1, y0 + 1)));
+            }
+        }
+        QFont f = font();
+        f.setPixelSize(11);
+        p.setFont(f);
+        p.setPen(rec);
+        p.drawText(r.adjusted(6, 3, -2, 0), Qt::AlignLeft | Qt::AlignTop, tr("Recording"));
+        p.restore();
     }
 }
 
@@ -628,17 +781,17 @@ MultitrackView::HitResult MultitrackView::hitTest(const QPointF &pp) const {
     if (const HitResult lh = laneHit(pp); lh.hit != Hit::None)
         return lh;
     const int row = rowAt(pp.y());
-    // The topmost clip under the pointer: selected ones are drawn on top.
+    // The topmost clip under the pointer, in stacking order (on an
+    // unfolded track, the one whose band it is in); a clip wholly under
+    // others offers nothing.
     int found = -1;
-    for (int pass = 1; pass >= 0 && found < 0; --pass) {
-        for (int i = static_cast<int>(m_clips.size()) - 1; i >= 0; --i) {
-            const MtClip &c = m_clips[i];
-            if (c.track != row || c.selected != (pass == 1))
-                continue;
-            if (clipRect(c).adjusted(-kEdgePx / 2, 0, kEdgePx / 2, 0).contains(pp)) {
-                found = i;
-                break;
-            }
+    for (int i = static_cast<int>(m_clips.size()) - 1; i >= 0; --i) {
+        const MtClip &c = m_clips[i];
+        if (c.track != row || c.covered)
+            continue;
+        if (clipRect(c).adjusted(-kEdgePx / 2, 0, kEdgePx / 2, 0).contains(pp)) {
+            found = i;
+            break;
         }
     }
     if (found < 0)
@@ -734,10 +887,14 @@ void MultitrackView::mousePressEvent(QMouseEvent *e) {
         m_gesture = Gesture::Pending;
         return;
     }
-    // Empty space (or the Time Selection tool): select time.
+    // Empty space (or the Time Selection tool): select time; the Move
+    // tool's drag there boxes clips instead (upstream 2.4).
     m_anchor = t;
     m_gesture = Gesture::Pending;
     m_grab = Hit::None;
+    m_boxT0 = t;
+    m_boxY0 = e->position().y() + m_scroll;
+    m_boxBase = (e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) ? m_project->selectedClips() : QList<quint64>();
 }
 
 void MultitrackView::mouseMoveEvent(QMouseEvent *e) {
@@ -788,15 +945,40 @@ void MultitrackView::mouseMoveEvent(QMouseEvent *e) {
         case Hit::None:
         case Hit::LanePoint:
         case Hit::LaneLine:
+            if (m_tool == Move && m_grab == Hit::None) {
+                m_gesture = Gesture::Marquee;
+                break;
+            }
             m_gesture = Gesture::Select;
             m_project->setSelection(m_anchor, t);
             return;
         }
+        if (m_gesture == Gesture::Marquee)
+            ok = true;
+        else if (ok)
+            m_gesture = Gesture::Clip;
         if (!ok) {
             m_gesture = Gesture::None;
             return;
         }
-        m_gesture = Gesture::Clip;
+    }
+    if (m_gesture == Gesture::Marquee) {
+        // Every clip (audio and MIDI) the box touches: its time across
+        // the rows it spans (upstream's clips_in_box).
+        const double ta = std::min(m_boxT0, t), tb = std::max(m_boxT0, t);
+        const double ya = std::min(m_boxY0, pp.y() + m_scroll), yb = std::max(m_boxY0, pp.y() + m_scroll);
+        QList<quint64> ids = m_boxBase;
+        for (const MtClip &c : std::as_const(m_clips)) {
+            if (c.track >= m_tracks.size())
+                continue;
+            const double top = rowTop(c.track) + m_scroll, bottom = top + m_tracks[c.track].height;
+            if (bottom > ya && top < yb && c.start < tb && c.end() > ta && !ids.contains(c.id))
+                ids << c.id;
+        }
+        m_project->selectClips(ids);
+        m_box = QRectF(QPointF(timeToX(m_boxT0), m_boxY0 - m_scroll), pp).normalized();
+        update();
+        return;
     }
     if (m_gesture == Gesture::Select) {
         // Dragging past an edge scrolls that way.
@@ -808,12 +990,22 @@ void MultitrackView::mouseMoveEvent(QMouseEvent *e) {
         return;
     }
     switch (m_grab) {
-    case Hit::Body:
-        m_project->dragMove(t, rowAt(pp.y()), snapTol(), rulerStep());
+    case Hit::Body: {
+        // Over an unfolded track: the band under the pointer is the
+        // layer the clip goes to (upstream's layers::layer_at).
+        const int row = rowAt(pp.y());
+        int layer = -1;
+        if (const int n = row >= 0 && row < m_tracks.size() ? rowLayers(row) : 0; n > 0) {
+            const double bh = m_tracks[row].height / n;
+            const int k = std::clamp(static_cast<int>(std::floor((pp.y() - rowTop(row)) / bh)), 0, n - 1);
+            layer = n - 1 - k;
+        }
+        m_project->dragMove(t, row, snapTol(), rulerStep(), Snapping::objects(), layer);
         break;
+    }
     case Hit::LeftEdge:
     case Hit::RightEdge:
-        m_project->dragTrim(t, snapTol(), rulerStep());
+        m_project->dragTrim(t, snapTol(), rulerStep(), Snapping::objects());
         break;
     case Hit::FadeIn:
     case Hit::FadeOut:
@@ -836,7 +1028,9 @@ void MultitrackView::mouseReleaseEvent(QMouseEvent *e) {
         return;
     const Gesture g = m_gesture;
     m_gesture = Gesture::None;
-    if (g == Gesture::Point) {
+    if (g == Gesture::Marquee) {
+        m_box = QRectF();
+    } else if (g == Gesture::Point) {
         m_project->endGesture(tr("Move point"));
     } else if (g == Gesture::Clip) {
         m_project->endGesture();
@@ -864,6 +1058,11 @@ void MultitrackView::mouseDoubleClickEvent(QMouseEvent *e) {
     }
     if (h.hit == Hit::LaneLine)
         return;
+    // A fade handle: the fade goes; the gain handle: back to 0 dB.
+    if (h.hit == Hit::FadeIn || h.hit == Hit::FadeOut || h.hit == Hit::Gain) {
+        m_project->resetHandle(m_clips[h.clip].id, h.hit == Hit::FadeIn ? 0 : h.hit == Hit::FadeOut ? 1 : 2);
+        return;
+    }
     if (h.hit != Hit::None) {
         Q_EMIT openClip(m_clips[h.clip].id);
         return;

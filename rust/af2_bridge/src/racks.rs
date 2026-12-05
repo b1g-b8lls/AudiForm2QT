@@ -130,6 +130,54 @@ pub fn fx_top_level() -> Vec<FxEntry> {
         .collect()
 }
 
+/// Whether an effect can sit in a rack (run live); the rest work on the
+/// selection only (upstream's `fx_menu::runs_live`).
+pub fn fx_is_live(id: &str) -> bool {
+    fx::is_live(id)
+}
+
+/// What the effects lists' search finds for `query` (upstream's
+/// `fx_menu::search`): every effect and plug-in whose name, maker or
+/// category has all its words, as (id, label, whether it can be picked
+/// here). `live` is for a rack: what can't run live is offered greyed.
+pub fn fx_search(query: &str, live: bool) -> Vec<crate::ffi::FxSearchHit> {
+    use af2_upstream_app::i18n::tr;
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let has = |hay: &str| {
+        let hay = hay.to_lowercase();
+        words.iter().all(|w| hay.contains(w.as_str()))
+    };
+    let mut out = Vec::new();
+    let mut builtins: Vec<(String, String, String)> = fx::menu()
+        .into_iter()
+        .flat_map(|(cat, list)| list.into_iter().map(move |(id, name)| (cat.clone(), id, name)))
+        .collect();
+    builtins.extend(fx::TOP_LEVEL.iter().map(|e| ("Special".to_string(), e.id().to_string(), e.name().to_string())));
+    for (cat, id, name) in builtins {
+        let shown = tr(&name).to_string();
+        if has(&format!("{shown} {name} {} {cat}", tr(&cat))) {
+            let ok = !live || fx::is_live(&id);
+            out.push(crate::ffi::FxSearchHit { id, label: shown, ok });
+        }
+    }
+    for p in crate::plugins::plugin_list() {
+        if p.instrument || !p.enabled || p.hidden {
+            continue;
+        }
+        if p.format == crate::native::FORMAT {
+            if has(&format!("{} {} {} native", p.name, p.group, tr(&p.group))) {
+                out.push(crate::ffi::FxSearchHit { id: p.id, label: p.name, ok: true });
+            }
+        } else if has(&format!("{} {} {} {}", p.name, p.maker, p.group, tr(&p.group))) {
+            out.push(crate::ffi::FxSearchHit { label: format!("{} ({})", p.name, p.maker), id: p.id, ok: true });
+        }
+    }
+    out
+}
+
 pub fn fx_name(id: &str) -> String {
     fx::name(id)
 }
@@ -251,21 +299,44 @@ pub fn strip_live(s: &mut Session) {
     }
 }
 
+/// What the last effect could not do, said once (upstream's toast).
+static FX_TOAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The last effect's toast ("" for none), forgotten once read.
+pub fn fx_take_toast() -> String {
+    std::mem::take(&mut *FX_TOAST.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 impl Editor {
+    /// Lands an effect's result; one that changes the length can't keep to
+    /// a spectral selection, and says so.
+    pub(crate) fn land_spectral(&mut self, label: &str, r: af2_core::Range, out: AudioBuffer) -> bool {
+        let Some(d) = self.doc_mut() else { return false };
+        let spectral = d.spectral_area().is_some();
+        let landed = d.land_fx(label, r, out);
+        if !landed && spectral {
+            *FX_TOAST.lock().unwrap_or_else(|e| e.into_inner()) =
+                af2_upstream_app::i18n::fill(af2_upstream_app::i18n::tr("{0} changes the length, so it can't keep to a spectral selection."), &[&af2_upstream_app::i18n::tr(label)]);
+        }
+        landed
+    }
+
     // --- The Waveform editor's Effects menu ---------------------------------------
 
     /// Applies effect `id` to the selection (the whole file without one),
     /// on the channels switched on, as one undo step.
     pub(crate) fn apply_effect(&mut self, id: &str, values: &[f32], data: &str) -> bool {
         let Some(d) = self.doc() else { return false };
-        let r = d.target();
+        // While the spectrum shows a spectral selection, only it changes
+        // (upstream's fx_target / land_fx).
+        let r = d.fx_target();
         if r.is_empty() {
             return false;
         }
         let seg = d.buf().slice(r);
         let Some(out) = fx::apply_with_data(id, values, (!data.is_empty()).then_some(data), &seg) else { return false };
         let name = fx::name(id);
-        let changed = self.doc_mut().is_some_and(|d| d.replace_target(&name, out));
+        let changed = self.land_spectral(&name, r, out);
         self.edited(changed)
     }
 
@@ -704,12 +775,12 @@ impl Editor {
             return false;
         }
         let Some(d) = self.doc() else { return false };
-        let r = d.target();
+        let r = d.fx_target();
         if r.is_empty() {
             return false;
         }
         let out = fx::apply_chain(&chain, rack, &d.buf().slice(r));
-        let changed = self.doc_mut().is_some_and(|d| d.replace_target("Effects Rack", out));
+        let changed = self.land_spectral("Effects Rack", r, out);
         if changed {
             if let Some((c, k)) = self.file_rack_mut() {
                 c.clear();

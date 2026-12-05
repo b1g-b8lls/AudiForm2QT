@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
-// Adapted from AudiForm 2's app/src/state.rs and app/src/generate_ui.rs
-// (place_generated), © The Audiform2 contributors, GPL-3.0-or-later.
+// Adapted from AudiForm 2's app/src/state.rs, app/src/generate_ui.rs
+// (place_generated) and app/src/spectral_select.rs (effects kept to a
+// spectral selection), © The Audiform2 contributors, GPL-3.0-or-later.
 
 //! One audio file open in the Waveform editor.
 
@@ -12,16 +13,29 @@ use std::sync::Arc;
 use af2_core::{AudioBuffer, History, Marker, Range};
 use af2_dsp::peaks::Peaks;
 
-use crate::channels::ChannelSet;
-use crate::spec_sel::SpecSel;
+use af2_dsp::spectral_edit::{edit_channel, Action};
+use af2_upstream_app::undo_audio::Before;
 
-/// What an undo step brings back: the audio and the markers as they
-/// were (markers are saved in the file, so they undo with it).
-#[derive(Debug, Clone)]
+use crate::channels::ChannelSet;
+use crate::spec_sel::{edit_grid, Region, SpecSel};
+
+/// What an undo step brings back (upstream's state.rs): the audio (only
+/// the part an edit changed, when that is small: upstream's
+/// undo_audio.rs, used in place), the markers and the speaker layout as
+/// they were (markers and layout are saved in the file, so they undo
+/// with it).
+#[derive(Clone)]
 pub struct Snapshot {
-    pub buf: Arc<AudioBuffer>,
+    pub audio: Before,
     pub markers: Vec<Marker>,
+    pub mask: Option<u32>,
 }
+
+/// How much audio the undo history may hold before its oldest steps go
+/// (upstream's memstat::undo_budget: a quarter of the memory, at least
+/// 1 GB; upstream reads the memory on Windows only and takes 2 GB
+/// elsewhere, as this does).
+pub const UNDO_BUDGET: usize = 2048 << 20;
 
 /// Selections shorter than this are a click, not a selection.
 const MIN_SELECTION_SECS: f64 = 1e-6;
@@ -64,9 +78,15 @@ pub struct Doc {
     pub chans: ChannelSet,
     /// The spectral selection (time x frequency shapes).
     pub spec_sel: SpecSel,
-    /// A surround file's WAV speaker mask (set by Spatialize to Surround),
-    /// written with it when saved.
+    /// A surround file's WAV speaker mask (set by Spatialize to Surround,
+    /// or by giving a channel another speaker), written with it when saved.
     pub channel_mask: Option<u32>,
+    /// The spectral display is open: a spectral selection then keeps
+    /// effects to its sounds (upstream's Doc::spectral).
+    pub spectral: bool,
+    /// The analysis size spectral edits, and effects kept to a spectral
+    /// selection, use (upstream's spectral_select::edit_fft).
+    pub edit_fft: usize,
 }
 
 impl Doc {
@@ -93,6 +113,8 @@ impl Doc {
             markers: Vec::new(),
             spec_sel: SpecSel::default(),
             channel_mask: None,
+            spectral: true,
+            edit_fft: 2048,
         }
     }
 
@@ -211,8 +233,9 @@ impl Doc {
         self.history.push(
             label,
             Snapshot {
-                buf: self.buf.clone(),
+                audio: Before::Same,
                 markers: before,
+                mask: self.channel_mask,
             },
         );
         self.redo_labels.clear();
@@ -255,10 +278,31 @@ impl Doc {
 
     /// Replaces the audio as one undo step named `label`.
     pub fn set_buffer(&mut self, label: &str, buf: AudioBuffer) {
-        self.history.push(label, self.snapshot());
+        let buf = Arc::new(buf);
+        let before = Snapshot {
+            audio: Before::of(&self.buf, &buf),
+            markers: self.markers.clone(),
+            mask: self.channel_mask,
+        };
+        self.history.push(label, before);
+        self.trim_history_to(UNDO_BUDGET);
         self.redo_labels.clear();
-        self.buf = Arc::new(buf);
+        self.buf = buf;
         self.after_change();
+    }
+
+    /// Forgets the oldest undo steps while the history holds more audio
+    /// than `budget` bytes (the newest is always kept).
+    pub fn trim_history_to(&mut self, budget: usize) {
+        let weigh = |h: &History<Snapshot>| h.states().map(|s| s.audio.bytes()).sum::<usize>();
+        while self.history.undo_len() > 1 && weigh(&self.history) > budget {
+            self.history.drop_oldest();
+        }
+    }
+
+    /// The bytes of audio the undo history keeps.
+    pub fn history_bytes(&self) -> usize {
+        self.history.states().map(|s| s.audio.bytes()).sum()
     }
 
     /// [`Doc::set_buffer`] for an edit that put `new_len` frames in place
@@ -281,17 +325,11 @@ impl Doc {
         self.set_buffer(&label, buf);
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
-            buf: self.buf.clone(),
-            markers: self.markers.clone(),
-        }
-    }
-
-    fn restore(&mut self, s: Snapshot) {
-        self.buf = s.buf;
-        self.markers = s.markers;
-        self.after_change();
+    /// The speaker layout, when the file names one for each of its
+    /// channels (upstream's Doc::speaker_mask).
+    pub fn speaker_mask(&self) -> Option<u32> {
+        let n = self.buf.num_channels();
+        self.channel_mask.filter(|m| n > 2 && m.count_ones() as usize == n)
     }
 
     fn after_change(&mut self) {
@@ -503,12 +541,21 @@ impl Doc {
     /// Puts `out` (the selection, or the whole file, processed) in its
     /// place as one undo step named `label`: the channels switched off
     /// keep their audio (and the length), markers move with a change of
-    /// length, and the processed audio stays selected.
+    /// length, and the processed audio stays selected. With a spectral
+    /// selection only the sounds its shapes cover change (see
+    /// [`Doc::land_fx`]); false then when the effect changed the length.
     pub fn replace_target(&mut self, label: &str, out: AudioBuffer) -> bool {
         let r = self.target();
         if r.is_empty() {
             return false;
         }
+        self.land_fx(label, r, out)
+    }
+
+    /// Puts `out`, the frames `r` processed, in their place (upstream's
+    /// Doc::land_effect): the channels switched off keep their audio,
+    /// markers move with a change of length, and a selection follows.
+    fn land_effect(&mut self, label: &str, r: Range, out: AudioBuffer) -> bool {
         let out = self.chans.fit_len(out, r.len());
         let new_len = out.frames();
         let mut b = (*self.buf).clone();
@@ -524,29 +571,124 @@ impl Doc {
         true
     }
 
-    // --- Undo -------------------------------------------------------------
+    // --- Effects and a spectral selection (upstream's spectral_select.rs) --
 
-    pub fn undo(&mut self) -> bool {
-        let label = self.history.undo_label().map(str::to_owned);
-        match self.history.undo(self.snapshot()) {
-            Some(s) => {
-                self.redo_labels.extend(label);
-                self.restore(s);
+    /// The spectral selection effects keep to: its shapes, while the
+    /// spectral display is open and the selection selects something.
+    pub fn spectral_area(&self) -> Option<&[Region]> {
+        (self.spectral && self.spec_sel.adds_anything()).then_some(&self.spec_sel.regions[..])
+    }
+
+    /// Where an effect works: with a spectral selection, its stretch of
+    /// time with a frame to spare either side (for the shapes' soft edges
+    /// and the effect's own tails); otherwise the time selection, or the
+    /// whole file.
+    pub fn fx_target(&self) -> Range {
+        let fft = self.edit_fft;
+        let span = self.spectral_area().and(self.spec_sel.bounds());
+        let Some((t0, t1, _, _)) = span else {
+            return self.target();
+        };
+        let rate = self.buf.rate as f64;
+        let len = self.buf.frames() as i64;
+        let a = ((t0 * rate).floor() as i64 - fft as i64).clamp(0, len) as usize;
+        let b = ((t1 * rate).ceil() as i64 + fft as i64).clamp(0, len) as usize;
+        Range::new(a.min(b), b)
+    }
+
+    /// The file with `out`, an effect's result for `r`, put in. With a
+    /// spectral selection only what its shapes cover comes from `out`
+    /// (soft-edged as the spectral edits are, on the channels switched
+    /// on); the rest stays the original exactly. None when, with a
+    /// spectral selection, the effect changed the length or channels.
+    pub fn fx_merge(&self, r: Range, out: &AudioBuffer) -> Option<AudioBuffer> {
+        let mut b = (*self.buf).clone();
+        let Some(regions) = self.spectral_area() else {
+            b.replace(r, out);
+            return Some(b);
+        };
+        if out.frames() != r.len() || out.num_channels() != b.num_channels() {
+            return None;
+        }
+        let Some(grid) = edit_grid(regions, b.rate as f64, b.frames(), self.edit_fft) else {
+            return Some(b);
+        };
+        let mut proc = b.clone();
+        proc.replace(r, out);
+        for ch in self.chans.on() {
+            let (Some(orig), Some(wet)) = (self.buf.channels.get(ch), proc.channels.get(ch)) else {
+                continue;
+            };
+            // Each without the area: the original keeps that, and the
+            // effect's result gives back only the area.
+            let none = &mut |_| {};
+            let ro = edit_channel(orig, &grid, Action::Gain(0.0), none);
+            let rw = edit_channel(wet, &grid, Action::Gain(0.0), none);
+            let (Some((first, ro)), Some((_, rw))) = (ro, rw) else {
+                continue;
+            };
+            let dst = &mut b.channels[ch];
+            for (i, (o, w)) in ro.iter().zip(&rw).enumerate() {
+                dst[first + i] = o + wet[first + i] - w;
+            }
+        }
+        Some(b)
+    }
+
+    /// Puts `out`, an effect's result for `r` (from [`Doc::fx_target`] or
+    /// [`Doc::target`]), into the file as one undo step named `label`,
+    /// kept to the spectral selection when there is one. False when it
+    /// can't keep to it (the effect changed the length).
+    pub fn land_fx(&mut self, label: &str, r: Range, out: AudioBuffer) -> bool {
+        if self.spectral_area().is_none() {
+            return self.land_effect(label, r, out);
+        }
+        let out = self.chans.fit_len(out, r.len());
+        match self.fx_merge(r, &out) {
+            Some(b) => {
+                self.set_buffer_on(label, b);
                 true
             }
             None => false,
         }
     }
 
-    pub fn redo(&mut self) -> bool {
-        match self.history.redo(self.snapshot()) {
-            Some(s) => {
-                self.redo_labels.pop();
-                self.restore(s);
-                true
-            }
-            None => false,
+    // --- Undo -------------------------------------------------------------
+
+    pub fn undo(&mut self) -> bool {
+        let label = self.history.undo_label().map(str::to_owned);
+        if !self.step(true) {
+            return false;
         }
+        self.redo_labels.extend(label);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if !self.step(false) {
+            return false;
+        }
+        self.redo_labels.pop();
+        true
+    }
+
+    /// One step back (`undo`) or forward: the audio rebuilt from what the
+    /// step kept, the step keeping what it takes to go the other way.
+    fn step(&mut self, undo: bool) -> bool {
+        let (now, marks, mask) = (self.buf.clone(), self.markers.clone(), self.channel_mask);
+        let f = |s: Snapshot| {
+            let (b, keep) = s.audio.restore(&now);
+            (Snapshot { audio: keep, markers: marks, mask }, (b, s.markers, s.mask))
+        };
+        let step = if undo { self.history.undo_with(f) } else { self.history.redo_with(f) };
+        let Some((b, m, k)) = step else {
+            return false;
+        };
+        self.buf = b;
+        self.markers = m;
+        self.channel_mask = k;
+        self.after_change();
+        true
     }
 
     pub fn can_undo(&self) -> bool {
@@ -858,5 +1000,83 @@ mod tests {
         assert_eq!(d.frames(), 12);
         assert_eq!(left(&d)[9], 1.0, "9.5 clamped to full scale");
         assert_eq!(left(&d)[11], 0.5);
+    }
+
+    #[test]
+    fn undo_keeps_only_the_part_an_edit_changed() {
+        // A long stereo file (over the size kept whole) with a short edit.
+        let n = 1_000_000;
+        let mut b = AudioBuffer::new(48_000, 2, n);
+        for (i, v) in b.channels[0].iter_mut().enumerate() {
+            *v = (i % 100) as f32 / 100.0;
+        }
+        let mut d = Doc::new(None, b);
+        let orig = d.buf().clone();
+        d.set_selection(1.0, 1.1);
+        assert!(d.silence());
+        assert!(d.history_bytes() < 2 * 4 * 10_000, "{}", d.history_bytes());
+        d.undo();
+        assert_eq!(d.buf().channels, orig.channels);
+        d.redo();
+        assert!(d.buf().channels[0][50_000..52_000].iter().all(|v| *v == 0.0));
+        // Over the budget the oldest steps go, the newest stays.
+        d.select_all();
+        d.silence();
+        d.trim_history_to(1);
+        assert!(d.can_undo());
+        d.undo();
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn an_effect_on_a_spectral_selection_reaches_only_inside_it() {
+        use crate::spec_sel::{hz_to_u, SPoint};
+        let rate = 48_000u32;
+        let n = 96_000;
+        let mut buf = AudioBuffer::new(rate, 2, n);
+        for ch in &mut buf.channels {
+            for (i, v) in ch.iter_mut().enumerate() {
+                let t = i as f64 / rate as f64;
+                *v = (0.3 * (std::f64::consts::TAU * 1000.0 * t).sin()
+                    + 0.3 * (std::f64::consts::TAU * 7000.0 * t).sin()) as f32;
+            }
+        }
+        let level = |x: &[f32], hz: f64| {
+            let (mut s, mut c) = (0.0, 0.0);
+            for (i, &v) in x.iter().enumerate().take(50_000).skip(46_000) {
+                let ph = std::f64::consts::TAU * hz * i as f64 / 48_000.0;
+                s += v as f64 * ph.sin();
+                c += v as f64 * ph.cos();
+            }
+            2.0 * f64::hypot(s, c) / 4000.0
+        };
+        let mut d = Doc::new(None, buf);
+        d.spec_sel.push(Region::Box {
+            a: SPoint { t: 0.8, u: hz_to_u(700.0) },
+            b: SPoint { t: 1.2, u: hz_to_u(1400.0) },
+        });
+        let fft = d.edit_fft;
+        let r = d.fx_target();
+        assert_eq!((r.start, r.end), (38_400 - fft, 57_600 + fft));
+        let before = d.buf().clone();
+        // An "effect" that silences everything it is given.
+        assert!(d.land_fx("Silence", r, AudioBuffer::new(rate, 2, r.len())));
+        for (x, b) in d.buf().channels.iter().zip(&before.channels) {
+            assert!(level(x, 1000.0) < 0.003);
+            assert!((level(x, 7000.0) - 0.3).abs() < 0.003);
+            assert_eq!(&x[..30_000], &b[..30_000]);
+        }
+        // Through replace_target too (the whole file processed).
+        d.undo();
+        let mut half = (**d.buf()).clone();
+        half.channels.iter_mut().flatten().for_each(|v| *v *= 0.5);
+        assert!(d.replace_target("Amplify", half));
+        assert!((level(&d.buf().channels[0], 1000.0) - 0.15).abs() < 0.003);
+        assert!((level(&d.buf().channels[0], 7000.0) - 0.3).abs() < 0.003);
+        // One that changes the length can't keep to the shapes.
+        assert!(!d.land_fx("Longer", r, AudioBuffer::new(rate, 2, r.len() + 10)));
+        // A hidden spectrum: the usual target.
+        d.spectral = false;
+        assert_eq!(d.fx_target(), d.target());
     }
 }

@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "af2-drive"
+version = "0.1.0"
+dependencies = [
+ "af2-plugin",
+]
+
+[[package]]
 name = "af2-dsp"
 version = "2.5.2"
 dependencies = [
@@ -90,11 +97,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "af2-native"
+version = "2.5.2"
+dependencies = [
+ "af2-core",
+ "af2-dsp",
+ "af2-plugin",
+ "libloading",
+]
+
+[[package]]
 name = "af2-osdecode"
 version = "2.5.2"
 dependencies = [
  "windows 0.58.0",
 ]
+
+[[package]]
+name = "af2-plugin"
+version = "0.1.0"
 
 [[package]]
 name = "af2-separation"
@@ -141,7 +162,10 @@ dependencies = [
  "af2-fx",
  "af2-interop",
  "af2-io",
+ "af2-native",
+ "af2-plugin",
  "af2-vst3",
+ "af2_upstream_app",
  "serde",
  "serde_json",
  "zip",
@@ -152,18 +176,34 @@ name = "af2_bridge"
 version = "0.1.0"
 dependencies = [
  "af2-core",
+ "af2-drive",
  "af2-dsp",
  "af2-engine",
  "af2-fx",
  "af2-interop",
  "af2-io",
+ "af2-native",
+ "af2-plugin",
  "af2-separation",
  "af2-space",
  "af2-vst3",
  "af2_appcore",
+ "af2_upstream_app",
  "cxx",
  "midir",
  "rtrb",
+ "serde_json",
+]
+
+[[package]]
+name = "af2_upstream_app"
+version = "0.1.0"
+dependencies = [
+ "af2-core",
+ "af2-engine",
+ "af2-vst3",
+ "miniz_oxide 0.8.9",
+ "serde",
  "serde_json",
 ]
 
@@ -732,7 +772,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
 dependencies = [
  "crc32fast",
- "miniz_oxide",
+ "miniz_oxide 0.9.1",
  "zlib-rs",
 ]
 
@@ -1097,6 +1137,15 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "miniz_oxide"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
+dependencies = [
+ "adler2",
+]
 
 [[package]]
 name = "miniz_oxide"

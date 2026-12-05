@@ -37,6 +37,28 @@ bool Prefs::linkCrossfades() { return flag("linkCrossfades", true); }
 bool Prefs::askBeforeSave() { return flag("askBeforeSave", false); }
 bool Prefs::startInMultitrack() { return flag("startInMultitrack", false); }
 
+QList<double> Prefs::uiScales() { return {0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5}; }
+
+double Prefs::uiScale() {
+    // The listed size nearest the saved one.
+    const double want = QSettings().value("prefs/uiScale", 1.0).toDouble();
+    double best = 1.0;
+    for (double z : uiScales())
+        if (std::abs(z - want) < std::abs(best - want))
+            best = z;
+    return best;
+}
+
+void Prefs::setUiScale(double z) { QSettings().setValue("prefs/uiScale", z); }
+
+void Prefs::carryBackupsOn() {
+    QSettings s;
+    if (!s.value("prefs/backupsOnOnce", false).toBool()) {
+        s.setValue("prefs/backups", true);
+        s.setValue("prefs/backupsOnOnce", true);
+    }
+}
+
 Prefs::TimeFormat Prefs::timeFormat() {
     return static_cast<TimeFormat>(std::clamp(QSettings().value("prefs/timeFormat", 0).toInt(), 0, 4));
 }

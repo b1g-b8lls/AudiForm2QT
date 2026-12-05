@@ -156,6 +156,12 @@ public Q_SLOTS:
 
     void toggleChannel(int k);
     void soloChannel(int k);
+    // --- wave: a surround channel's speaker (upstream speakers.rs)
+    static QStringList speakerNames();      // index = WAV mask bit
+    bool speakersAssignable() const;        // three channels or more
+    int channelSpeaker(int k) const;        // -1: none
+    void assignSpeaker(int k, int bit);     // reorders the channels; one undo step
+    // --- end wave
 
     // Markers: each one undo step.
     void addMarker(double seconds);

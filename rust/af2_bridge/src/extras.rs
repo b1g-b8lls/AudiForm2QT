@@ -165,14 +165,16 @@ impl Editor {
         self.refresh_program();
     }
 
+    // (By the file's speaker layout, which a channel's right-click menu
+    // can change: upstream's waveform.rs, area wave.)
     pub(crate) fn channel_name(&self, k: u32) -> String {
-        let n = self.doc().map_or(1, |d| d.channels());
-        channels::channel_name(n, k as usize).to_owned()
+        let (n, mask) = self.doc().map_or((1, None), |d| (d.channels(), d.speaker_mask()));
+        channels::channel_name_in(n, mask, k as usize).to_owned()
     }
 
     pub(crate) fn channel_long_name(&self, k: u32) -> String {
-        let n = self.doc().map_or(1, |d| d.channels());
-        channels::channel_long_name_in(n, None, k as usize)
+        let (n, mask) = self.doc().map_or((1, None), |d| (d.channels(), d.speaker_mask()));
+        channels::channel_long_name_in(n, mask, k as usize)
     }
 
     // ------------------------------------------------------------ generate

@@ -6,10 +6,13 @@ releases, the update arrives in two halves that move at their own pace:
 | | What it is | How it arrives | Recorded in |
 |---|---|---|---|
 | **Core** | engine, DSP, effects, file formats, plug-in host, separation (`upstream/crates/*`) | move the submodule; nothing to port | the `upstream` submodule commit (the *core pin*) |
-| **Interface** | upstream's egui app (`upstream/app/src/*`) | carried into our Qt files by hand | `docs/upstream-ui-base` (the *UI base*) |
+| **Interface, in place** | upstream app files that don't draw: translations, chapters, the sun, transport rules, dropouts, piano-roll helpers (`rust/af2_upstream_app`) | compiled from the submodule, so they move with the core; nothing to port | the core pin |
+| **Translations** | `upstream/app/lang/*.lang` | read at run time by upstream's own i18n code: any Qt string worded as upstream's is translated | the core pin |
+| **Interface, drawn** | the rest of upstream's egui app (`upstream/app/src/*`) | carried into our Qt files by hand | `docs/upstream-ui-base` (the *UI base*) |
 
 So the core pin can run ahead of the UI base: the program gets upstream's
-engine fixes at once, and its new buttons and panels as they are ported.
+engine fixes, translations and in-place interface code at once, and its new
+buttons and panels as they are ported.
 
 All of it goes through `scripts/upstream-sync` (Python 3, no packages needed).
 
@@ -35,6 +38,10 @@ almost always one of:
 - **A new crate the bridge needs.** Add it to `rust/af2_bridge/Cargo.toml`
   (and `af2_appcore` if the model uses it).
 
+For one file at a time, `scripts/upstream-sync brief <file>` prints its map
+line, the commits that touched it and the upstream diff: what a person or an
+agent porting it needs to start.
+
 The report is a checklist in Markdown: the core crates that changed (and
 whether we use them), each changed `app/src` file with the Qt files that
 carry it, new upstream files (new features), removed ones, new assets and
@@ -56,11 +63,40 @@ and update `docs/parity-qt.md`'s "Checked … against" line.
 Big releases go well split by area (multitrack, effects, chrome…) between
 two to four people or agents, each with their own files and build directory.
 
+## In place: more of upstream, less to port
+
+`rust/af2_upstream_app` compiles upstream `app/src` files straight from the
+submodule. Its build script copies each one into the build folder, taking
+out only inner doc comments, top-level items that mention egui (a helper
+that draws) and out-of-line test modules; their own unit tests run in
+ours. A file can be used this way when it needs only the core crates and
+std; what it asks of upstream's app state is given by the small `state`
+module there (now just the data folder). Upstream's state-heavy files
+(`state.rs` and what leans on it) can't, and stay ported by hand.
+
+When porting a new upstream file, try this first: add it to `FILES` in
+`rust/af2_upstream_app/build.rs` and to `src/lib.rs`, build, and if it
+compiles use it from `af2_appcore`/`af2_bridge` instead of rewriting it; mark
+it `=` in the map. A bump that breaks such a file breaks the build, so it
+can't drift silently.
+
+## Translations
+
+`src/Translator.cpp` hands every `tr()` to upstream's i18n module, which
+reads upstream's language files (and `<data>/lang/*.lang`, so a user can add
+or correct one): Preferences › Appearance › Language, following the system
+by default as upstream does. The English text is the key, so a string we
+word exactly as upstream does is translated in all of its languages, and
+new languages and strings arrive with each bump. `scripts/upstream-sync
+strings` lists our strings upstream's files don't have; when porting, copy
+upstream's wording (Qt's `%1` matches its `{0}`, and `&` mnemonics are
+ignored).
+
 ## The map
 
 `docs/upstream-map.tsv` says, for every upstream `app/src` file, which of our
-files carry it (`-` = deliberately not carried over, `?` = not found in the
-port yet). It's how the report turns "upstream changed `files_panel.rs`" into
+files carry it (`=` = compiled in place, `-` = deliberately not carried
+over, `?` = not found in the port yet). It's how the report turns "upstream changed `files_panel.rs`" into
 "look at `src/widgets/FilesPanel.cpp`". When you port a new upstream file or
 move code between our files, update its line; `map-check` lists what's
 missing or points at files that are gone.
@@ -104,6 +140,8 @@ notification when a release is out (e.g. from cron or a login script), and
 - Use the core through its public API, and read its values (lists of
   models, effects, presets, defaults, ranges) at run time rather than
   copying them into C++, so new ones appear without a port.
-- Keep upstream-specific logic in `af2_appcore` / `af2_bridge` (Rust, close
-  to the core, cheap to adapt) and drawing and widgets in C++.
+- Prefer upstream's own code in place (`af2_upstream_app`) to a copy; failing
+  that, keep upstream-specific logic in `af2_appcore` / `af2_bridge` (Rust,
+  close to the core, cheap to adapt) and only drawing and widgets in C++.
+- Word interface text as upstream does, so its translations apply.
 - Avoid Qt APIs newer than 6.8 (CI's version).

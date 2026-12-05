@@ -19,6 +19,10 @@ our Qt files by hand. This script does both halves:
                       GUI tests; --commit commits upstream + Cargo.lock)
   mark-ported [REF]   after carrying the UI changes over: move the UI base
                       (docs/upstream-ui-base) to REF (default: the pinned core)
+  brief FILE          one upstream app/src file's change since the UI base,
+                      with our files that carry it: a porter's starting point
+  strings             our interface strings upstream's translations lack (they
+                      stay English in other languages until reworded)
   map-check           app/src files missing from the map, and map entries
                       pointing at files of ours that are gone
 
@@ -190,7 +194,7 @@ def cmd_report(args):
     # The interface: carried over by hand.
     st = status_names(a, b, "app/src")
     ns = numstat(a, b, "app/src")
-    rows = {"mapped": [], "unknown": [], "skipped": [], "new": [], "gone": []}
+    rows = {"mapped": [], "unknown": [], "skipped": [], "new": [], "gone": [], "inplace": []}
     for f, s in sorted(st.items()):
         rel = f[len("app/src/"):]
         ad, rm = ns.get(f, (0, 0))
@@ -201,6 +205,11 @@ def cmd_report(args):
         ours, note = m.get(rel, (None, ""))
         if ours is None:
             rows["new"].append(f"- [ ] `{rel}` ({size}) — new upstream; port it, then add it to the map")
+        elif ours[0] == "=":
+            users = ", ".join(f"`{o}`" for o in ours[1:])
+            rows["inplace"].append(f"- `{rel}` ({size}) — in place, arrives with the core"
+                                   + (f"; check what uses it: {users}" if users else "")
+                                   + (f" ({note.split(', ', 1)[1]})" if ", not" in note else ""))
         elif ours == ["?"]:
             rows["unknown"].append(f"- [ ] `{rel}` ({size}) — not found in the port")
         elif ours == ["-"]:
@@ -210,7 +219,9 @@ def cmd_report(args):
     w.append("## Interface (app/src, port by hand into the Qt files)\n")
     for key, title in (("new", "New upstream files"), ("mapped", "Changed, with our files"),
                        ("unknown", "Changed, no counterpart in the port yet"),
-                       ("gone", "Removed upstream"), ("skipped", "Changed, deliberately not carried over")):
+                       ("gone", "Removed upstream"),
+                       ("inplace", "Changed, compiled in place (af2_upstream_app): nothing to port"),
+                       ("skipped", "Changed, deliberately not carried over")):
         if rows[key]:
             w.append(f"### {title}\n")
             w.extend(rows[key])
@@ -285,7 +296,7 @@ def cmd_bump(args):
     td = ["--target-dir", args.target_dir] if args.target_dir else []
     ok = (check_patches()
           and run(["cargo", "check", "--workspace", "--all-targets", *td])
-          and run(["cargo", "test", "-p", "af2_appcore", "-p", "af2_bridge", *td])
+          and run(["cargo", "test", "-p", "af2_appcore", "-p", "af2_bridge", "-p", "af2_upstream_app", *td])
           and run(["cargo", "clippy", "--all-targets", *td, "--", "-D", "warnings"]))
     if ok and args.qt:
         bd = args.build_dir
@@ -338,12 +349,86 @@ def cmd_map_check(args):
         bad = True
     for f, (ours, _) in sorted(m.items()):
         for o in ours:
-            if o not in ("-", "?") and not os.path.exists(os.path.join(ROOT, o)):
+            if o not in ("-", "?", "=") and not os.path.exists(os.path.join(ROOT, o)):
                 print(f"{f}: our file {o} doesn't exist")
                 bad = True
     if not bad:
         print(f"Map covers all {len(files)} app/src files.")
     sys.exit(1 if bad and args.strict else 0)
+
+
+def cmd_brief(args):
+    """Everything a porter needs for one upstream file: the map line, the
+    upstream change since the UI base, and the commits that made it."""
+    m = read_map()
+    a = args.since or ui_base()
+    b = args.to or "HEAD"
+    rel = args.file[len("app/src/"):] if args.file.startswith("app/src/") else args.file
+    ours, note = m.get(rel, (None, ""))
+    path = f"app/src/{rel}"
+    print(f"# Porting upstream app/src/{rel}: {describe(a)} → {describe(b)}\n")
+    if ours is None:
+        print("New upstream file (not in docs/upstream-map.tsv): port it, then add its line.")
+    elif ours[0] == "=":
+        print("Compiled in place by af2_upstream_app: its change arrives with the core."
+              + (f" Uses: {' '.join(ours[1:])}." if ours[1:] else ""))
+    elif ours == ["-"]:
+        print(f"Deliberately not carried over{': ' + note if note else ''}.")
+    elif ours == ["?"]:
+        print("No counterpart found in the port yet.")
+    else:
+        print("Our files: " + " ".join(ours) + (f"  ({note})" if note else ""))
+    print("\n## Commits\n")
+    print(git("log", "--no-merges", "--reverse", "--format=- `%h` %s", f"{a}..{b}", "--", path) or "(none)")
+    print("\n## Upstream diff\n\n```diff")
+    print(git("diff", a, b, "--", path))
+    print("```")
+
+
+def tr_strings():
+    """Our tr()/translate() literals: {text: [file:line, ...]}."""
+    pat = re.compile(r'\b(?:tr|translate\(\s*"[^"]*"\s*,)\s*\(?\s*"((?:[^"\\]|\\.)*)"')
+    found = defaultdict(list)
+    for d, _, files in os.walk(os.path.join(ROOT, "src")):
+        for f in files:
+            if not f.endswith((".cpp", ".h")):
+                continue
+            p = os.path.join(d, f)
+            for n, line in enumerate(open(p, encoding="utf-8"), 1):
+                for mt in pat.finditer(line):
+                    text = re.sub(r'\\(.)', lambda e: {"n": "\n", "t": "\t"}.get(e.group(1), e.group(1)), mt.group(1))
+                    found[text].append(f"{os.path.relpath(p, ROOT)}:{n}")
+    return found
+
+
+def to_upstream(text):
+    """As src/Translator.cpp: no mnemonic '&', %1 → {0}."""
+    t = text.replace("&&", "\0").replace("&", "").replace("\0", "&")
+    return re.sub(r"%(\d)", lambda mt: "{%d}" % (int(mt.group(1)) - 1), t)
+
+
+def cmd_strings(args):
+    """Our interface strings upstream's translations don't have (so they
+    stay English in every language): reword them as upstream words the
+    same thing, and they are translated."""
+    keys = set()
+    for line in open(os.path.join(UP, "app", "lang", "en.lang"), encoding="utf-8"):
+        line = line.rstrip("\n")
+        if line.startswith(("#", "@")) or "=" not in line:
+            continue
+        # "English =" (the template has no translations); `\=` is an equals
+        # sign and `\n` a line break (docs/translating.md).
+        key = re.split(r"(?<!\\)=", line, maxsplit=1)[0].strip()
+        keys.add(key.replace("\\=", "=").replace("\\n", "\n"))
+    ours = tr_strings()
+    missing = {t: w for t, w in ours.items() if to_upstream(t) not in keys
+               and to_upstream(t).replace("\u2026", "...") not in keys
+               and re.search(r"[A-Za-z]{2}", t)}
+    print(f"{len(ours) - len(missing)} of {len(ours)} interface strings are in upstream's "
+          f"translations; {len(missing)} are not:\n")
+    for t in sorted(missing):
+        where = missing[t][0] + (f" (+{len(missing[t]) - 1})" if len(missing[t]) > 1 else "")
+        print(f"{where}\t" + t.replace("\n", "\\n"))
 
 
 def main():
@@ -368,11 +453,17 @@ def main():
     b.add_argument("--target-dir", help="cargo target dir")
     k = sub.add_parser("mark-ported")
     k.add_argument("ref", nargs="?")
+    br = sub.add_parser("brief")
+    br.add_argument("file", help="upstream file under app/src (e.g. files_panel.rs)")
+    br.add_argument("--since", help="from this upstream ref (default: the UI base)")
+    br.add_argument("--to", help="to this ref (default: the core pin)")
+    sub.add_parser("strings")
     c = sub.add_parser("map-check")
     c.add_argument("--strict", action="store_true", help="exit 1 on problems")
     args = p.parse_args()
     {"status": cmd_status, "report": cmd_report, "bump": cmd_bump,
-     "mark-ported": cmd_mark_ported, "map-check": cmd_map_check}[args.cmd](args)
+     "mark-ported": cmd_mark_ported, "map-check": cmd_map_check, "brief": cmd_brief,
+     "strings": cmd_strings}[args.cmd](args)
 
 
 if __name__ == "__main__":

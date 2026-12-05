@@ -106,7 +106,8 @@ You can also pass audio files to open: `./build/audiform2qt song.wav`.
 
 All of AudiForm 2's features are in, but a few details still differ:
 
-- **Plug-ins (VST3 / VST 2) load on Windows only.** This limit comes from
+- **Plug-ins (CLAP / VST3 / VST 2) load on Windows only.** Native (Rust)
+  plug-ins work everywhere. This limit comes from
   AudiForm 2's own plug-in host. On Linux and macOS the plug-in manager says
   so.
 - **No installers or packages yet**, only building from source.
@@ -119,9 +120,9 @@ All of AudiForm 2's features are in, but a few details still differ:
   - Japanese text in the Mall themes needs a Japanese font installed.
 - **Less tested:** live input monitoring, MIDI keyboards, and jingles haven't
   been checked by ear on real hardware yet.
-- **Not in AudiForm 2 either:** pitch shift and time stretch, punch-in recording,
-  batch processing, macros, a metadata editor, OMF/AAF, CLAP plug-ins and
-  latency compensation.
+- **Not in AudiForm 2 either:** pitch shift and time stretch,
+  batch processing, macros, a metadata editor, OMF/AAF and latency
+  compensation.
 
 The full, detailed list is in [docs/parity-qt.md](docs/parity-qt.md). Bug
 reports and feedback are welcome in
@@ -142,6 +143,9 @@ AudiForm 2's engine carry straight over.
 upstream/            AudiForm 2 (git submodule): the Rust core, used in place
 rust/af2_appcore/    UI-free editor model (documents, edits, undo, themes,
                      the sun for live themes), adapted from upstream's app crate
+rust/af2_upstream_app/  upstream's own interface code that doesn't draw
+                     (translations, chapters, transport rules...), compiled
+                     in place from the submodule
 rust/af2_bridge/     cxx bridge: everything the C++ side calls into Rust
 src/                 the Qt Widgets interface (C++)
   Session, Project   own the Rust editor; turn its state into Qt signals
@@ -177,7 +181,7 @@ issue to notify you. The process is in
 
 ```bash
 # Rust: the model and the bridge
-cargo test -p af2_appcore -p af2_bridge
+cargo test -p af2_appcore -p af2_bridge -p af2_upstream_app
 cargo clippy --all-targets -- -D warnings
 
 # GUI tests, offscreen

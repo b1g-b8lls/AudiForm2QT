@@ -10,6 +10,8 @@
 #include "views/TimeLaneView.h"
 
 class QFrame;
+class QMenu;
+class QWheelEvent;
 class QToolButton;
 
 // Every channel's spectrogram, stacked, over the shown time. Pictures are
@@ -21,9 +23,12 @@ class QToolButton;
 // With a spectral tool chosen (upstream's spectral_select.rs): Box, Lasso
 // and Brush Select draw shapes in time x frequency (Shift adds to the
 // selection), Spot Repair paints and repairs on release, and dragging an
-// edge or corner of the selection's outline stretches it. A selection
-// drawn in one channel's band shows in every band; a small bar over it
-// offers Play and the edits.
+// edge or corner of the selection's outline stretches it, and dragging
+// from inside it moves it (keeping its size in Hz). Alt with the brush
+// paints the selection away; the wheel sizes the brush. Shapes reach
+// behind the frequency scale. A selection drawn in one channel's band
+// shows in every band switched on (only those are edited); a small bar
+// over it offers Play and the edits.
 class SpectralView : public TimeLaneView {
     Q_OBJECT
 public:
@@ -60,6 +65,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;
     void leaveEvent(QEvent *) override;
+    void wheelEvent(QWheelEvent *) override;
     void resizeEvent(QResizeEvent *) override;
 
 private:
@@ -74,8 +80,11 @@ private:
     void request(const Key &key);
     void finished(const Key &key, const QImage &image);
     void drawScale(QPainter &p, double top, double h);
-    // Over the frequency scale's column (the tools leave it alone).
-    bool overScale(QPointF pos) const;
+    // The colour of the picture under the frequency scale near `y`
+    // (the right-hand columns, row by row: upstream's spectro_edge).
+    QList<QColor> groundAt(double y) const;
+    // Typed low and high edges of the selection, for the right-click menu.
+    void addEdgeEditors(QMenu &menu);
 
     // --- The spectral selection ---
     struct Edges {
@@ -99,12 +108,14 @@ private:
     bool m_busy = false;
 
     SpectralTools *m_tools;
-    enum class Gesture { None, Pending, Drawing, Stretching };
+    enum class Gesture { None, Pending, Drawing, Stretching, Moving };
     Gesture m_gesture = Gesture::None;
     int m_band = 0;           // the band the gesture started in
     QPointF m_pressPos;
     QPointF m_lastPos;        // last point added to a lasso or stroke
     bool m_shift = false;
+    bool m_erase = false;     // Alt with the brush: paints the selection away
+    std::vector<QColor> m_edge; // the picture's colour under the scale, per image row
     QPointF m_hover{-1, -1};  // for the brush outline
 
     // The selection drawn for one band, and what it was drawn for.

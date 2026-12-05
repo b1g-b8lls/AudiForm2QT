@@ -12,6 +12,13 @@
 //! session plays, each track recording its own source (tracks that share
 //! one share the capture). Takes are kept as files in the recordings
 //! folder, written in the background.
+//!
+//! While recording onto tracks, R on a track punches it in or out
+//! (upstream 2.5.2's `record_input::punch`): armed, it records from that
+//! moment; disarmed, its recording ends there. A track on an input not
+//! being recorded adds that input to the running take, lined up with the
+//! rest. Stopping places the takes at once; a take at another rate than
+//! the session's is converted in the background with its file.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -32,8 +39,19 @@ pub enum Target {
     Tracks(f64),
 }
 
-/// A take file being written: (document, path, result).
-type TakeSave = (u64, PathBuf, Receiver<Result<(), String>>);
+/// A take file being written: (document, path, result: the take at the
+/// session's rate when it had to be converted).
+type TakeSave = (u64, PathBuf, Receiver<Result<Option<AudioBuffer>, String>>);
+
+/// A track's stretch of a running take, from arming it (R) while
+/// recording to disarming it: seconds into take `take`.
+#[derive(Debug, Clone, PartialEq)]
+struct Punch {
+    take: usize,
+    track: TrackId,
+    from: f64,
+    to: Option<f64>,
+}
 
 #[derive(Default)]
 pub struct Recording {
@@ -41,14 +59,21 @@ pub struct Recording {
     /// editor and every track without its own).
     pub default: Option<RecordSource>,
     target: Option<Target>,
-    /// Per take (in source order), the tracks it goes to.
+    /// Per take (in source order), the tracks it goes to...
     plan: Vec<Vec<TrackId>>,
+    /// ...each take's source, in the same order.
+    plan_sources: Vec<RecordSource>,
+    /// Tracks armed or disarmed while the take ran: each gets only its
+    /// stretch of the take.
+    punches: Vec<Punch>,
     /// Where take files are written.
     pub dir: Option<PathBuf>,
     /// Take files being written: (document, path, result).
     saves: Vec<TakeSave>,
     /// Takes made so far (for their names).
     count: usize,
+    /// What a punch had to tell.
+    message: String,
 }
 
 /// The saved form of a source (upstream's), as a track's `record_from`.
@@ -189,10 +214,29 @@ impl Editor {
     }
 
     pub(crate) fn mt_set_armed(&mut self, track: u64, on: bool) -> bool {
-        self.multi
+        let ok = self
+            .multi
             .project
             .as_mut()
-            .is_some_and(|p| p.edit_track(track, if on { "Arm track" } else { "Disarm track" }, |t| t.armed = on))
+            .is_some_and(|p| p.edit_track(track, if on { "Arm track" } else { "Disarm track" }, |t| t.armed = on));
+        // While recording onto tracks, R punches an audio track in or out.
+        let audio = self
+            .multi
+            .project
+            .as_ref()
+            .and_then(|p| p.session.tracks.iter().find(|t| t.id == track))
+            .is_some_and(|t| t.kind == TrackKind::Audio);
+        if ok && audio && self.recording_onto_tracks().is_some() {
+            self.recording.message = self.punch(track, on);
+            self.program = None;
+            self.refresh_program();
+        }
+        ok
+    }
+
+    /// What the last punch had to tell ("" nothing), once.
+    pub(crate) fn rec_take_message(&mut self) -> String {
+        std::mem::take(&mut self.recording.message)
     }
 
     pub(crate) fn mt_armed(&self, track: u64) -> bool {
@@ -226,6 +270,8 @@ impl Editor {
             }
             let (id, at) = self.doc().map(|d| (d.id, d.cursor())).unwrap();
             self.recording.plan = vec![Vec::new()];
+            self.recording.plan_sources = vec![self.default_source()];
+            self.recording.punches.clear();
             return Ok((Target::File(id, at), vec![self.default_source()]));
         }
         let p = self.multi.project.as_ref().ok_or("No session is open.")?;
@@ -253,6 +299,8 @@ impl Editor {
             }
         }
         self.recording.plan = plan.iter().map(|(_, ts)| ts.clone()).collect();
+        self.recording.plan_sources = plan.iter().map(|(s, _)| s.clone()).collect();
+        self.recording.punches.clear();
         Ok((Target::Tracks(at), plan.into_iter().map(|(s, _)| s).collect()))
     }
 
@@ -284,6 +332,8 @@ impl Editor {
     /// Stops recording; the takes land. Returns what to tell the user.
     pub(crate) fn record_stop(&mut self) -> String {
         let stop_at = self.position();
+        // What was recorded over is heard again (see `heard_session`).
+        self.program = None;
         let Some(e) = &mut self.engine else { return String::new() };
         let takes = if e.is_recording() { e.stop_recording_all() } else { Vec::new() };
         e.stop();
@@ -321,6 +371,8 @@ impl Editor {
             }
         }
         let plan = std::mem::take(&mut self.recording.plan);
+        let punches = std::mem::take(&mut self.recording.punches);
+        self.recording.plan_sources.clear();
         let to_tracks = matches!(target, Some(Target::Tracks(_)));
         let session_rate = self.mt_rate();
         let before = self.multi.project.as_ref().map(|p| p.session.clone());
@@ -331,9 +383,12 @@ impl Editor {
                     buf = m;
                 }
             }
-            if to_tracks && session_rate > 0 && buf.rate != session_rate {
-                buf = fit_take(buf.clone(), session_rate, buf.num_channels());
-            }
+            // A take at another rate than the session's is converted with
+            // its file, in the background (seconds for a long take, which
+            // froze the window when Stop did it); until then the clip
+            // plays at the take's own rate.
+            let convert = (to_tracks && session_rate > 0 && buf.rate != session_rate && buf.frames() > 0)
+                .then_some(session_rate);
             self.recording.count += 1;
             let n = self.recording.count;
             let name = if source.is_system() {
@@ -348,12 +403,14 @@ impl Editor {
             let id = doc.id;
             self.docs.push(doc);
             let index = self.docs.len() - 1;
-            self.save_take(id);
+            self.save_take(id, convert);
             if let Some(Target::Tracks(at)) = target {
-                for &t in plan.get(i).map(Vec::as_slice).unwrap_or(&[]) {
+                let whole = plan.get(i).map(Vec::as_slice).unwrap_or(&[]).iter().map(|&t| (t, 0.0, None));
+                let parts = punches.iter().filter(|p| p.take == i).map(|p| (p.track, p.from, p.to));
+                for (t, from, to) in whole.chain(parts).collect::<Vec<_>>() {
                     let row = self.multi.project.as_ref().and_then(|p| p.session.track_index(t));
                     if let Some(row) = row {
-                        self.place_take(index as u32, row as u32, at, chans);
+                        self.place_take(index as u32, row as u32, at, chans, from, to);
                         placed = true;
                     }
                 }
@@ -371,16 +428,24 @@ impl Editor {
 
     /// Places take `doc` on track `row` at `at` (no undo step of its own:
     /// the recording is one); many plain inputs spread left to right.
-    fn place_take(&mut self, doc: u32, row: u32, at: f64, chans: usize) {
+    /// A punched track (`from` > 0 or `to` set: seconds into the take)
+    /// gets only its stretch of it.
+    fn place_take(&mut self, doc: u32, row: u32, at: f64, chans: usize, from: f64, to: Option<f64>) {
         let Some(d) = self.docs.get(doc as usize) else { return };
         let (name, dur, rate, id) = (d.name.clone(), d.duration(), d.rate(), d.id);
         let Some(p) = self.multi.project.as_mut() else { return };
         let media = p.media_for(&name, None, dur, rate, chans as u16);
         let Some(tid) = p.session.tracks.get(row as usize).map(|t| t.id) else { return };
-        if let Some(c) = p.session.add_clip(tid, media, at) {
-            if chans > 2 {
-                if let Some((ti, ci)) = p.session.find_clip(c) {
-                    p.session.tracks[ti].clips[ci].props.channel_map = Some(inputs_map(chans));
+        if let Some(c) = p.session.add_clip(tid, media, at + from) {
+            if let Some((ti, ci)) = p.session.find_clip(c) {
+                let c = &mut p.session.tracks[ti].clips[ci];
+                if from > 0.0 || to.is_some() {
+                    let end = to.unwrap_or(c.length).min(c.length);
+                    c.offset = from.min(c.length);
+                    c.length = (end - c.offset).max(0.0);
+                }
+                if chans > 2 {
+                    c.props.channel_map = Some(inputs_map(chans));
                 }
             }
             p.select(Some(c));
@@ -390,7 +455,7 @@ impl Editor {
 
     /// Writes a take's file in the background (FLAC, 24-bit; WAV past
     /// eight channels); the file takes its path when it is written.
-    fn save_take(&mut self, doc: u64) {
+    fn save_take(&mut self, doc: u64, convert: Option<u32>) {
         let Some(dir) = self.recording.dir.clone() else { return };
         let Some(d) = self.docs.iter().find(|d| d.id == doc) else { return };
         let buf = d.buf().clone();
@@ -411,7 +476,10 @@ impl Editor {
                 dither: false,
                 ..Options::default()
             };
-            let r = export::export_buffer(&p, &buf, &opts, &export::Meta::default()).map(|_| ());
+            let conv = convert.map(|r| fit_take((*buf).clone(), r, buf.num_channels()));
+            let whole: &AudioBuffer = &buf;
+            let r = export::export_buffer(&p, conv.as_ref().unwrap_or(whole), &opts, &export::Meta::default())
+                .map(|_| conv);
             let _ = tx.send(r);
         });
         self.recording.saves.push((doc, path, rx));
@@ -425,7 +493,11 @@ impl Editor {
         let mut msg = String::new();
         for (doc, path, rx) in std::mem::take(&mut self.recording.saves) {
             match rx.try_recv() {
-                Ok(Ok(())) => {
+                Ok(Ok(conv)) => {
+                    if let Some(b) = conv {
+                        self.take_converted(doc, b);
+                        changed = true;
+                    }
                     if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
                         if d.path.is_none() {
                             d.path = Some(path);
@@ -441,6 +513,119 @@ impl Editor {
         }
         self.recording.saves = left;
         (changed, msg)
+    }
+
+    /// A take's buffer swapped for its copy at the session's rate (the
+    /// same sound and length; not an undo step).
+    fn take_converted(&mut self, doc: u64, b: AudioBuffer) {
+        let rate = b.rate;
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) {
+            let mut n = af2_appcore::Doc::new(d.path.clone(), b);
+            n.id = d.id;
+            n.name = std::mem::take(&mut d.name);
+            n.dirty = d.dirty;
+            *d = n;
+        }
+        if let Some(&m) = self.multi.media_docs.iter().find(|(_, &d)| d == doc).map(|(m, _)| m) {
+            if let Some(p) = self.multi.project.as_mut() {
+                if let Some(item) = p.session.media.iter_mut().find(|i| i.id == m) {
+                    item.rate = rate;
+                }
+            }
+        }
+        self.program = None;
+        if self.is_playing() {
+            self.refresh_program();
+        }
+    }
+
+    /// While recording onto tracks: each track take `i` goes to, with the
+    /// stretch of it that is that track's (seconds into the take; None: on
+    /// to the end). Tracks punched in or out with R have more than one, or
+    /// part.
+    pub(crate) fn spans_of_take(&self, i: usize) -> Vec<(TrackId, f64, Option<f64>)> {
+        let r = &self.recording;
+        let whole = r.plan.get(i).map(Vec::as_slice).unwrap_or(&[]).iter().map(|&t| (t, 0.0, None));
+        let parts = r.punches.iter().filter(|p| p.take == i).map(|p| (p.track, p.from, p.to));
+        whole.chain(parts).collect()
+    }
+
+    /// How many takes the running recording has.
+    pub(crate) fn take_count(&self) -> usize {
+        self.recording.plan.len()
+    }
+
+    /// Where the running recording onto tracks began (None: not recording
+    /// onto tracks).
+    pub(crate) fn recording_onto_tracks(&self) -> Option<f64> {
+        match self.recording.target {
+            Some(Target::Tracks(at)) if self.engine.as_ref().is_some_and(|e| e.is_recording()) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// R on a track while recording onto tracks: armed, it records from
+    /// now on (punch in); disarmed, its recording ends here (punch out).
+    /// The take keeps running for the other tracks; each gets its stretch
+    /// when recording stops. A track on an input not yet recorded adds
+    /// that input to the running take. Returns what to tell ("" nothing).
+    pub(crate) fn punch(&mut self, track: TrackId, on: bool) -> String {
+        if self.recording_onto_tracks().is_none() {
+            return String::new();
+        }
+        let now = self.recording_secs();
+        if on {
+            let src = self.source_for(track);
+            if !self.recording.plan_sources.iter().any(|s| same_source(s, &src)) {
+                let Some(e) = self.engine.as_mut() else { return String::new() };
+                match e.add_recording_source(&src) {
+                    Ok(i) => self.recording.add_take(i, src),
+                    Err(err) => return format!("{}: {err}", src.label()),
+                }
+            }
+        }
+        let src = self.source_for(track);
+        if !self.recording.punch_at(track, &src, on, now) {
+            return "That track's input isn't being recorded: it records from the next take.".into();
+        }
+        String::new()
+    }
+}
+
+impl Recording {
+    /// A source added to the running recording as take `i` (the engine
+    /// numbers takes in the order sources were given, these last).
+    fn add_take(&mut self, i: usize, source: RecordSource) {
+        debug_assert_eq!(i, self.plan_sources.len());
+        self.plan_sources.push(source);
+        self.plan.push(Vec::new());
+    }
+
+    /// [`Editor::punch`] at `now` seconds into the take, for a track
+    /// recording `src`; false when arming a track whose input is not
+    /// being recorded.
+    fn punch_at(&mut self, track: TrackId, src: &RecordSource, on: bool, now: f64) -> bool {
+        if on {
+            let Some(take) = self.plan_sources.iter().position(|s| same_source(s, src)) else {
+                return false;
+            };
+            let already = self.plan[take].contains(&track)
+                || self.punches.iter().any(|p| p.track == track && p.to.is_none());
+            if !already {
+                self.punches.push(Punch { take, track, from: now, to: None });
+            }
+        } else {
+            for (take, ts) in self.plan.iter_mut().enumerate() {
+                if let Some(k) = ts.iter().position(|&t| t == track) {
+                    ts.remove(k);
+                    self.punches.push(Punch { take, track, from: 0.0, to: Some(now) });
+                }
+            }
+            for p in self.punches.iter_mut().filter(|p| p.track == track && p.to.is_none()) {
+                p.to = Some(now);
+            }
+        }
+        true
     }
 }
 
@@ -529,6 +714,87 @@ mod tests {
         e.mt_set_armed(tracks[2], false);
         e.mt_select_track(-1);
         assert!(e.plan_recording().is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn r_while_recording_punches_tracks_in_and_out() {
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        let tracks: Vec<u64> = e.mt_tracks().iter().map(|t| t.id).collect();
+        let (t1, t2) = (tracks[0], tracks[1]);
+        assert!(e.mt_set_armed(t1, true));
+        let (target, sources) = e.plan_recording().unwrap();
+        assert_eq!(sources, vec![RecordSource::Input]);
+        let input = RecordSource::Input;
+        // 2 s in: arm track 2. 5 s in: disarm track 1. 6 s: track 2 off,
+        // 7 s: back on (a second clip).
+        assert!(e.recording.punch_at(t2, &input, true, 2.0));
+        assert!(e.recording.punch_at(t1, &input, false, 5.0));
+        assert!(e.recording.punch_at(t2, &input, false, 6.0));
+        assert!(e.recording.punch_at(t2, &input, true, 7.0));
+        let mut spans = e.spans_of_take(0);
+        spans.sort_by(|a, b| a.1.total_cmp(&b.1));
+        assert_eq!(spans, vec![(t1, 0.0, Some(5.0)), (t2, 2.0, Some(6.0)), (t2, 7.0, None)]);
+        // A track on an input not in the take: refused until it is added.
+        let other = RecordSource::SystemExceptSelf;
+        assert!(!e.recording.punch_at(tracks[2], &other, true, 3.0));
+        e.recording.add_take(1, other.clone());
+        assert!(e.recording.punch_at(tracks[2], &other, true, 3.0));
+        assert_eq!(e.spans_of_take(1), vec![(tracks[2], 3.0, None)]);
+        e.finish_takes(
+            vec![(take(48_000, 8.0, 1), RecordSource::Input, None), (take(48_000, 8.0, 1), other, None)],
+            Some(target),
+        );
+        let p = e.multi.project.as_ref().unwrap();
+        let clips = |id: u64| {
+            let mut v: Vec<(f64, f64, f64)> = p
+                .session
+                .tracks
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| (c.start, c.offset, c.length))
+                .collect();
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+            v
+        };
+        let near = |a: &[(f64, f64, f64)], b: &[(f64, f64, f64)]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x.0 - y.0).abs() < 1e-6 && (x.1 - y.1).abs() < 1e-6 && (x.2 - y.2).abs() < 1e-3)
+        };
+        assert!(near(&clips(t1), &[(0.0, 0.0, 5.0)]), "{:?}", clips(t1));
+        assert!(near(&clips(t2), &[(2.0, 2.0, 4.0), (7.0, 7.0, 1.0)]), "{:?}", clips(t2));
+        assert!(near(&clips(tracks[2]), &[(3.0, 3.0, 5.0)]), "{:?}", clips(tracks[2]));
+    }
+
+    #[test]
+    fn a_take_at_another_rate_is_placed_at_once_and_converted_behind() {
+        let dir = std::env::temp_dir().join(format!("af2qt-rec-rate-{}", std::process::id()));
+        let mut e = crate::new_editor_for_tests();
+        e.rec_set_dir(dir.to_str().unwrap());
+        e.set_multitrack(true);
+        let rate = e.mt_rate();
+        let other = if rate == 44_100 { 48_000 } else { 44_100 };
+        let t = e.mt_tracks()[0].id;
+        assert!(e.mt_set_armed(t, true));
+        let (target, _) = e.plan_recording().unwrap();
+        e.finish_takes(vec![(take(other, 2.0, 1), RecordSource::Input, None)], Some(target));
+        let c = &e.mt_clips()[0];
+        assert!((c.length - 2.0).abs() < 1e-3, "placed straight away");
+        assert_eq!(e.docs.last().unwrap().rate(), other, "at its own rate until converted");
+        for _ in 0..2000 {
+            e.poll_takes();
+            if e.recording.saves.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let d = e.docs.last().unwrap();
+        assert_eq!(d.rate(), rate, "converted to the session's rate");
+        assert!((d.duration() - 2.0).abs() < 1e-3);
+        assert!(d.path.as_ref().is_some_and(|p| p.exists()), "and saved");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

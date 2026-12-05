@@ -22,6 +22,8 @@
 #include "Project.h"
 #include "multitrack/MultitrackView.h"
 #include "multitrack/OverviewStrip.h"
+#include "multitrack/Snapping.h"
+#include <QMenu>
 #include "multitrack/TrackHeaders.h"
 #include "views/TimeRuler.h"
 #include "views/TimeView.h"
@@ -80,10 +82,22 @@ HeaderStrip::HeaderStrip(Project *project, TrackHeaders *headers, QWidget *paren
             m_project->notifyEdited();
     });
     h->addWidget(m_metronome);
-    QToolButton *snap = stripButton(this, Chrome::Glyph::Snap, tr("Snapping: clip edges, the playhead and markers pull a dragged clip"));
+    // Snapping: a click turns ruler marks on and off; right-click: what
+    // clip edges snap to and how strongly (upstream 2.5.2).
+    QToolButton *snap = stripButton(this, Chrome::Glyph::Snap, tr("Snapping"));
     snap->setObjectName("StripSnap");
-    snap->setChecked(QSettings().value("multitrack/snap", true).toBool());
-    connect(snap, &QToolButton::toggled, this, [](bool on) { QSettings().setValue("multitrack/snap", on); });
+    snap->setChecked(Snapping::ruler());
+    connect(snap, &QToolButton::clicked, this, [](bool on) { Snapping::setRuler(on); });
+    connect(Snapping::instance(), &Snapping::changed, snap, [snap] {
+        const QSignalBlocker b(snap);
+        snap->setChecked(Snapping::ruler());
+    });
+    snap->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(snap, &QWidget::customContextMenuRequested, snap, [snap](const QPoint &at) {
+        QMenu menu(snap);
+        Snapping::fillMenu(&menu);
+        menu.exec(snap->mapToGlobal(at));
+    });
     h->addWidget(snap);
     h->addStretch(1);
     connect(project, &Project::changed, this, &HeaderStrip::sync);

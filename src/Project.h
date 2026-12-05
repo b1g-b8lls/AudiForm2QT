@@ -44,6 +44,11 @@ struct MtClip {
     QColor color;
     int channels = 0;
     bool midi = false;
+    // Unfolded layers (upstream layers.rs): its layer (0 the bottom) of
+    // `layers`; `layers` 0 on a folded track. `covered`: wholly under the
+    // clips on top of it, so nothing of it shows.
+    int layer = 0, layers = 0;
+    bool covered = false;
     double end() const { return start + length; }
 };
 
@@ -156,9 +161,12 @@ public Q_SLOTS:
 
     // Gestures (see af2_bridge): begin, drag, end as one undo step.
     bool beginMove(quint64 clip, double t, bool copy);
-    void dragMove(double t, int row, double tol, double step);
+    // Snapping: edges (clips, markers, the playhead) with `objects`, ruler
+    // marks `step` apart (0: none), within `tol` seconds; `layer` is the
+    // band under the pointer on an unfolded track (-1 elsewhere).
+    void dragMove(double t, int row, double tol, double step, bool objects = true, int layer = -1);
     bool beginTrim(quint64 clip, bool left);
-    void dragTrim(double t, double tol, double step);
+    void dragTrim(double t, double tol, double step, bool objects = true);
     bool beginFade(quint64 clip, bool fadeIn);
     void dragFade(double t, float dy);
     bool beginGain(quint64 clip);
@@ -180,6 +188,16 @@ public Q_SLOTS:
     void setClipGain(quint64 clip, float db);
     void renameClip(quint64 clip, const QString &name);
     int clipDocument(quint64 clip) const;
+    // The Move tool's box selection.
+    void selectClips(const QList<quint64> &ids);
+    // A double-clicked handle back to a new clip's: 0 the fade in, 1 the
+    // fade out, 2 the gain (one undo step).
+    void resetHandle(quint64 clip, int which);
+    // Unfolded layers: how many layers a track's clips make, whether it
+    // is unfolded, and unfolding or folding it (a view change).
+    int layerCount(quint64 track) const;
+    bool unfolded(quint64 track) const;
+    void toggleLayers(quint64 track);
 
     quint64 addTrack(bool bus);
     quint64 addMidiTrack();

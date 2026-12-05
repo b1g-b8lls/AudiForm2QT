@@ -57,12 +57,14 @@ pub(crate) struct Drag {
     pub(crate) snap: Option<f64>,
 }
 
-/// Where snapping looks: within `tol` seconds of an edge, else (with
-/// `ruler_step`) the nearest ruler mark within `tol`.
+/// Where snapping looks: within `tol` seconds of an edge (clips, the
+/// cursor, markers; with `objects`, upstream's Snap to Clips, Markers and
+/// Playhead), else (with `ruler_step`) the nearest ruler mark within `tol`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Snap {
     pub tol: f64,
     pub ruler_step: Option<f64>,
+    pub objects: bool,
 }
 
 /// A number no other session open in any run is likely to have.
@@ -92,6 +94,11 @@ pub struct Project {
     selected: Vec<ClipId>,
     pub selected_track: Option<TrackId>,
     pub(crate) drag: Option<Drag>,
+    /// Tracks unfolded into their layers (a view setting).
+    pub layers: crate::layers::LayersUi,
+    /// The layer band under the pointer in a drag over an unfolded track
+    /// (set by [`Project::drag_move_layer`]).
+    drag_layer: Option<usize>,
     /// A partial overlap made by a move or trim becomes a crossfade.
     pub auto_crossfade: bool,
     /// The two halves of a crossfade bend together.
@@ -114,6 +121,8 @@ impl Project {
             selected: Vec::new(),
             selected_track: None,
             drag: None,
+            layers: Default::default(),
+            drag_layer: None,
             auto_crossfade: true,
             link_crossfades: true,
         }
@@ -401,6 +410,7 @@ impl Project {
     /// `t` snapped to the nearest edge within the tolerance, else to a
     /// ruler mark; None when nothing is near.
     pub fn snap_time(t: f64, edges: &[f64], snap: Snap) -> Option<f64> {
+        let edges = if snap.objects { edges } else { &[] };
         let near = edges
             .iter()
             .copied()
@@ -447,9 +457,15 @@ impl Project {
                 }
                 let mut tucked = drag.tucked.clone();
                 if let Some((ti, _)) = self.session.find_clip(clip) {
-                    let clips = &mut self.session.tracks[ti].clips;
-                    overlap::prune_tucked(clips, clip, &mut tucked);
-                    overlap::restack(clips, clip, &tucked);
+                    if let Some(to) = self.drag_layer.filter(|_| self.layers.unfolded(&self.session, ti)) {
+                        // Unfolded: the band under the pointer is the
+                        // layer it goes to (upstream's layers.rs).
+                        crate::layers::move_to_layer(&mut self.session.tracks[ti].clips, clip, to);
+                    } else {
+                        let clips = &mut self.session.tracks[ti].clips;
+                        overlap::prune_tucked(clips, clip, &mut tucked);
+                        overlap::restack(clips, clip, &tucked);
+                    }
                 }
                 if self.auto_crossfade {
                     overlap::auto_crossfade_drag(&mut self.session, &drag.before, clip);
@@ -495,6 +511,82 @@ impl Project {
             }
             _ => {}
         }
+    }
+
+    /// [`Project::drag_move`] with the layer band under the pointer, for a
+    /// drag over an unfolded track (None elsewhere).
+    pub fn drag_move_layer(&mut self, t: f64, row: Option<usize>, layer: Option<usize>, snap: Snap) {
+        self.drag_layer = layer;
+        self.drag_move(t, row, snap);
+        self.drag_layer = None;
+    }
+
+    /// Whether a clip move is being dragged (playback keeps the clips
+    /// where they were until they are dropped).
+    pub fn moving_clips(&self) -> bool {
+        matches!(
+            self.drag.as_ref().map(|d| &d.kind),
+            Some(DragKind::Move { .. } | DragKind::Group { .. } | DragKind::MidiMove { .. })
+        )
+    }
+
+    /// Whether notes are being dragged in the Piano Roll.
+    pub fn dragging_notes(&self) -> bool {
+        matches!(self.drag.as_ref().map(|d| &d.kind), Some(DragKind::Notes { .. }))
+    }
+
+    /// Unfolds track `ti` into its layers, or folds it back (a view
+    /// change: nothing to undo).
+    pub fn toggle_layers(&mut self, ti: usize) {
+        self.layers.toggle(&mut self.session, ti);
+        self.version += 1;
+    }
+
+    /// Selects `ids` (the Move tool's box), the first one's track too.
+    pub fn select_many(&mut self, ids: Vec<ClipId>) {
+        if let Some((ti, _)) = ids
+            .first()
+            .and_then(|&c| self.session.find_clip(c).or_else(|| self.session.find_midi(c)))
+        {
+            self.selected_track = Some(self.session.tracks[ti].id);
+        }
+        self.selected = ids;
+    }
+
+    /// A double-clicked handle back to how a new clip has it (upstream's
+    /// multitrack.rs reset_handle): `which` 0 the fade in, 1 the fade out
+    /// (each with its curve), 2 the gain to 0 dB. One undo step, and none
+    /// when there is nothing to reset.
+    pub fn reset_handle(&mut self, clip: ClipId, which: u8) -> bool {
+        let Some(c) = self.clip(clip) else {
+            return false;
+        };
+        let (label, changed) = match which {
+            0 => ("Fade", c.fade_in > 0.0 || c.props.fade_in_skew != 0.0 || c.props.fade_in_bell),
+            1 => ("Fade", c.fade_out > 0.0 || c.props.fade_out_skew != 0.0 || c.props.fade_out_bell),
+            2 => ("Clip gain", c.gain_db != 0.0),
+            _ => return false,
+        };
+        if !changed {
+            return false;
+        }
+        self.edit(label, |s| {
+            let Some((ti, ci)) = s.find_clip(clip) else { return };
+            let c = &mut s.tracks[ti].clips[ci];
+            match which {
+                0 => {
+                    c.fade_in = 0.0;
+                    c.props.fade_in_skew = 0.0;
+                    c.props.fade_in_bell = false;
+                }
+                1 => {
+                    c.fade_out = 0.0;
+                    c.props.fade_out_skew = 0.0;
+                    c.props.fade_out_bell = false;
+                }
+                _ => c.gain_db = 0.0,
+            }
+        })
     }
 
     fn takes_audio(&self, ti: usize) -> bool {
@@ -1036,7 +1128,7 @@ mod tests {
         p.session.tracks[ti].clips[0].clone()
     }
 
-    const NO_SNAP: Snap = Snap { tol: 0.0, ruler_step: None };
+    const NO_SNAP: Snap = Snap { tol: 0.0, ruler_step: None, objects: true };
 
     #[test]
     fn media_is_shared_by_path_and_clips_go_on_top() {
@@ -1061,7 +1153,7 @@ mod tests {
         assert!(p.begin_move(id, 2.0, false));
         // Grabbed 1 s in; dropped near 2.05 s on track 1: its start snaps
         // to the other clip's end (2 s) within 0.1 s.
-        p.drag_move(3.05, Some(1), Snap { tol: 0.1, ruler_step: None });
+        p.drag_move(3.05, Some(1), Snap { tol: 0.1, ruler_step: None, objects: true });
         assert_eq!(p.snap_line(), Some(2.0));
         assert!(p.end_drag(""));
         assert_eq!(p.undo_label(), Some("Move clip"));
@@ -1219,9 +1311,67 @@ mod tests {
 
     #[test]
     fn ruler_snapping() {
-        let s = Snap { tol: 0.05, ruler_step: Some(0.5) };
+        let s = Snap { tol: 0.05, ruler_step: Some(0.5), objects: true };
         assert_eq!(Project::snap_time(1.03, &[], s), Some(1.0));
         assert_eq!(Project::snap_time(1.2, &[], s), None);
         assert_eq!(Project::snap_time(1.03, &[1.06], s), Some(1.06), "edges first");
+    }
+    #[test]
+    fn snapping_to_clips_markers_and_playhead_can_be_turned_off() {
+        let off = Snap { tol: 0.05, ruler_step: None, objects: false };
+        assert_eq!(Project::snap_time(1.03, &[1.06], off), None, "edges off");
+        let ruler = Snap { ruler_step: Some(0.5), ..off };
+        assert_eq!(Project::snap_time(1.03, &[1.06], ruler), Some(1.0), "the ruler still");
+    }
+
+    #[test]
+    fn double_click_reset_takes_a_fade_away_and_gain_to_zero() {
+        let (mut p, _) = project();
+        let id = first(&p, 0).id;
+        p.edit("set", |s| {
+            let c = &mut s.tracks[0].clips[0];
+            c.fade_in = 1.0;
+            c.fade_out = 0.5;
+            c.props.fade_in_skew = 40.0;
+            c.props.fade_in_bell = true;
+            c.gain_db = -6.0;
+        });
+        assert!(p.reset_handle(id, 0));
+        let c = first(&p, 0);
+        assert_eq!((c.fade_in, c.props.fade_in_skew, c.props.fade_in_bell), (0.0, 0.0, false));
+        assert_eq!(c.fade_out, 0.5, "the other fade stays");
+        assert!(!p.reset_handle(id, 0), "nothing left to reset");
+        assert!(p.reset_handle(id, 2));
+        assert_eq!(first(&p, 0).gain_db, 0.0);
+        assert_eq!(p.undo_label(), Some("Clip gain"));
+        p.undo();
+        assert_eq!(first(&p, 0).gain_db, -6.0);
+        p.undo();
+        assert_eq!(first(&p, 0).fade_in, 1.0);
+    }
+
+    #[test]
+    fn a_box_selects_clips_and_an_unfolded_drag_restacks_by_band() {
+        let (mut p, a) = project();
+        let ids: Vec<ClipId> = p.session.tracks.iter().map(|t| t.clips[0].id).collect();
+        p.select_many(ids.clone());
+        assert_eq!(p.selected(), &ids[..]);
+        // Two clips overlapping on track 0: the later lies on top.
+        let before = p.session.clone();
+        let top = p.add_clip(before, 0, a, 2.0).unwrap();
+        let low = first(&p, 0).id;
+        assert_eq!(crate::layers::layers(&p.session.tracks[0].clips), vec![0, 1]);
+        p.toggle_layers(0);
+        assert!(p.layers.unfolded(&p.session, 0));
+        // Dragged into the bottom band (layer 0), in place: under the other.
+        p.select(Some(top));
+        assert!(p.begin_move(top, 2.5, false));
+        p.drag_move_layer(2.5, Some(0), Some(0), NO_SNAP);
+        assert!(p.moving_clips());
+        assert!(p.end_drag(""));
+        let order: Vec<ClipId> = p.session.tracks[0].clips.iter().map(|c| c.id).collect();
+        assert_eq!(order, vec![top, low]);
+        p.toggle_layers(0);
+        assert!(!p.layers.unfolded(&p.session, 0));
     }
 }

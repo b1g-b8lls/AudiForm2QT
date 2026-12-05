@@ -239,7 +239,17 @@ void Session::copy() {
 
 void Session::cut() { afterEdit(m_editor->cut(), tr("Select some audio to cut.")); }
 void Session::paste() { afterEdit(m_editor->paste(), tr("Nothing to paste: copy some audio first.")); }
-void Session::deleteSelection() { afterEdit(m_editor->delete_selection(), tr("Select some audio to delete.")); }
+void Session::deleteSelection() {
+    // --- wave: Delete with a spectral selection removes the selected area
+    // (upstream spectral_select.rs delete_key).
+    if (hasSpecSelection()) {
+        if (!isSpecBusy())
+            runSpectral(2, tr("Remove Selected Area"));
+        return;
+    }
+    // --- end wave
+    afterEdit(m_editor->delete_selection(), tr("Select some audio to delete."));
+}
 void Session::crop() { afterEdit(m_editor->crop(), tr("Select the audio to keep.")); }
 void Session::silence() { afterEdit(m_editor->silence(), tr("Select some audio to silence.")); }
 void Session::insertSilence(double seconds) { afterEdit(m_editor->insert_silence(seconds)); }
@@ -323,6 +333,17 @@ void Session::soloChannel(int k) {
     m_editor->solo_channel(static_cast<uint32_t>(k));
     Q_EMIT channelsChanged();
 }
+
+// --- wave: a surround channel's speaker (upstream speakers.rs) ---
+QStringList Session::speakerNames() { return toQStringList(af2::speaker_names()); }
+bool Session::speakersAssignable() const { return !m_multitrack && m_editor->speakers_assignable(); }
+int Session::channelSpeaker(int k) const { return k < 0 ? -1 : m_editor->channel_speaker(static_cast<uint32_t>(k)); }
+void Session::assignSpeaker(int k, int bit) {
+    if (k < 0 || bit < 0)
+        return;
+    afterEdit(m_editor->assign_speaker(static_cast<uint32_t>(k), static_cast<uint32_t>(bit)));
+}
+// --- end wave
 
 // --- Markers -----------------------------------------------------------------------
 
@@ -562,6 +583,12 @@ bool Session::applyEffect(const QString &id, const QList<float> &values, const Q
     const bool ok = m_editor->apply_effect(rust::Str(b.constData(), static_cast<size_t>(b.size())),
                                            rust::Slice<const float>(v.data(), v.size()),
                                            rust::Str(d.constData(), static_cast<size_t>(d.size())));
+    // --- fx: an effect that changes the length can't keep to a spectral selection
+    if (const rust::String why = af2::fx_take_toast(); !why.empty()) {
+        Q_EMIT message(QString::fromUtf8(why.data(), static_cast<qsizetype>(why.size())));
+        return false;
+    }
+    // --- end fx
     afterEdit(ok, tr("Open a file and select the audio first."));
     return ok;
 }
@@ -582,7 +609,12 @@ void Session::previewEffect(const QString &id, const QList<float> &values, const
 }
 
 void Session::applyFileRack() {
-    afterEdit(m_editor->rack_apply_file(), tr("The rack has no effects to apply."));
+    // --- fx: the toast when it can't keep to a spectral selection
+    const bool applied = m_editor->rack_apply_file();
+    const rust::String why = af2::fx_take_toast();
+    afterEdit(applied, why.empty() ? tr("The rack has no effects to apply.")
+                                   : QString::fromUtf8(why.data(), static_cast<qsizetype>(why.size())));
+    // --- end fx
     Q_EMIT fileRackChanged();
 }
 

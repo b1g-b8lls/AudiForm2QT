@@ -47,6 +47,7 @@ endif()
 qt_add_library(af2qt_ui STATIC
     src/MainWindow.cpp src/MainWindow.h src/MainWindowExtras.cpp
     src/Prefs.cpp src/Prefs.h
+    src/Translator.cpp src/Translator.h
     src/Project.cpp src/Project.h
     src/Session.cpp src/Session.h
     src/Theme.cpp src/Theme.h
@@ -57,6 +58,10 @@ qt_add_library(af2qt_ui STATIC
     src/fx/FxWidgets.cpp src/fx/FxWidgets.h
     src/fx/FxFaces.cpp src/fx/FxFaces.h
     src/fx/FxPanels.cpp src/fx/FxPanels.h
+    # --- fx: the effect list with search, plug-in device panels
+    src/fx/EffectMenu.cpp src/fx/EffectMenu.h
+    src/fx/PluginFace.cpp src/fx/PluginFace.h
+    # --- end fx
     src/fx/FxParts.cpp src/fx/FxParts.h
     src/fx/panels/Panels.h
     src/fx/panels/Dynamics.cpp
@@ -81,6 +86,13 @@ qt_add_library(af2qt_ui STATIC
     src/dialogs/PreferencesDialog.cpp src/dialogs/PreferencesDialog.h
     src/dialogs/SpatializeDialog.cpp src/dialogs/SpatializeDialog.h
     src/dialogs/SpokenWordDialog.cpp src/dialogs/SpokenWordDialog.h
+    # --- shell: the window around the editors (ui.rs 2.5), keyboard shortcuts (keymap.rs, shortcuts_ui.rs)
+    src/MainWindowShell.cpp src/Shortcuts.cpp src/Shortcuts.h
+    src/dialogs/ShortcutsDialog.cpp src/dialogs/ShortcutsDialog.h
+    # --- end shell
+    # --- shell-guide: Getting Started (guide.rs)
+    src/dialogs/GuideDialog.cpp src/dialogs/GuideDialog.h src/dialogs/GuideScenes.cpp src/dialogs/GuideScenes.h
+    # --- end shell-guide
     src/multitrack/MixerPanel.cpp src/multitrack/MixerPanel.h
     src/multitrack/MultitrackEditor.cpp src/multitrack/MultitrackEditor.h
     src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h
@@ -88,6 +100,9 @@ qt_add_library(af2qt_ui STATIC
     src/multitrack/PianoRoll.cpp src/multitrack/PianoRoll.h
     src/multitrack/SpacePanel.cpp src/multitrack/SpacePanel.h
     src/multitrack/TrackHeaders.cpp src/multitrack/TrackHeaders.h
+    # --- multi: snapping choices (upstream 2.5.2)
+    src/multitrack/Snapping.cpp src/multitrack/Snapping.h
+    # --- end multi
     src/views/SpectralTools.h
     src/views/SpectralView.cpp src/views/SpectralView.h
     src/views/TimeLaneView.cpp src/views/TimeLaneView.h
@@ -104,6 +119,9 @@ qt_add_library(af2qt_ui STATIC
     src/widgets/EqGraph.cpp src/widgets/EqGraph.h
     src/widgets/FileInfoPanel.cpp src/widgets/FileInfoPanel.h
     src/widgets/HistoryPanel.cpp src/widgets/HistoryPanel.h
+    # --- wave: dropped sound on the status bar (dropouts.rs); words on pictures (theme.rs readable)
+    src/widgets/DropoutsLabel.cpp src/widgets/DropoutsLabel.h src/views/Readable.h
+    # --- end wave
     src/widgets/FilesPanel.cpp src/widgets/FilesPanel.h
     src/widgets/MarkersPanel.cpp src/widgets/MarkersPanel.h
     src/widgets/RackPanel.cpp src/widgets/RackPanel.h

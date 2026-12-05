@@ -26,6 +26,10 @@
 #include <QStandardPaths>
 #include <QToolButton>
 #include <QToolTip>
+#include <QFileInfo>
+#include <QMainWindow>
+#include <QStatusBar>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -37,6 +41,7 @@
 #include "dialogs/EffectDialog.h"
 #include "dialogs/InstrumentDialog.h"
 #include "dialogs/PluginControlsDialog.h"
+#include "fx/EffectMenu.h"
 #include "widgets/Chrome.h"
 #include "widgets/Knob.h"
 
@@ -505,6 +510,23 @@ RackPanel::RackPanel(Session *session, Project *project, QWidget *parent)
     b->addStretch(0);
 
     buildEffectMenu();
+    // Native plug-ins (upstream's native_plugins::tick): a crash is told
+    // once, a changed delay lines the mix up again, and libraries rebuilt
+    // on disk load again while nothing plays; Reload Native Plug-ins asks
+    // for a load at once.
+    auto *nativeTick = new QTimer(this);
+    nativeTick->setInterval(400);
+    connect(nativeTick, &QTimer::timeout, this, [this] {
+        const bool asked = EffectMenu::takeReloadAsk();
+        const rust::String msg = asked ? m_session->editor().native_reload(true)
+                                       : m_session->editor().native_tick(m_session->isPlaying());
+        if (msg.empty())
+            return;
+        if (auto *w = qobject_cast<QMainWindow *>(window()))
+            w->statusBar()->showMessage(qs(msg), 8000);
+        refresh();
+    });
+    nativeTick->start();
     connect(m_slots, &RackSlots::powerClicked, this, [this](int slot) {
         const rust::Vec<af2::SlotInfo> s = m_session->editor().rack_slots(static_cast<uint8_t>(m_kind), m_id);
         if (slot < static_cast<int>(s.size()) &&
@@ -668,35 +690,12 @@ RackPanel::RackPanel(Session *session, Project *project, QWidget *parent)
 }
 
 void RackPanel::buildEffectMenu() {
-    // What can run live, by group, then plug-ins (listed when shown: a
-    // scan may have found more). Picking adds on the row the menu is for.
+    // Upstream's one effect list (fx_menu::effect_list), live: the search,
+    // the categories with what can't run live greyed out, then CLAP, VST3
+    // and VST2, Native (Rust) and the Plug-In Manager. Picking adds on the
+    // row the menu is for.
     m_fxMenu = new QMenu(this);
-    for (const af2::FxCategory &cat : af2::fx_catalog()) {
-        QMenu *sub = m_fxMenu->addMenu(qs(cat.name));
-        for (const af2::FxEntry &e : cat.entries) {
-            const QString id = qs(e.id);
-            sub->addAction(qs(e.name), this, [this, id] { addEffectAt(id, m_pickRow, m_pickReplace, true); });
-        }
-    }
-    QMenu *plugs = m_fxMenu->addMenu(tr("Plug-ins"));
-    plugs->setObjectName("RackPlugins");
-    connect(plugs, &QMenu::aboutToShow, this, [this, plugs] {
-        plugs->clear();
-        QHash<QString, QMenu *> cats;
-        for (const af2::PluginEntry &p : af2::plugin_list()) {
-            if (p.instrument || !p.enabled)
-                continue;
-            const QString cat = qs(p.category);
-            QMenu *c = cats.value(cat);
-            if (!c)
-                cats.insert(cat, c = plugs->addMenu(cat));
-            const QString id = qs(p.id);
-            c->addAction(qs(p.name) + QStringLiteral(" (") + qs(p.maker) + QStringLiteral(")"), this,
-                         [this, id] { addEffectAt(id, m_pickRow, m_pickReplace, true); });
-        }
-        if (plugs->isEmpty())
-            plugs->addAction(tr("None found: Effects > Audio Plug-in Manager scans for them"))->setEnabled(false);
-    });
+    EffectMenu::fill(m_fxMenu, true, [this](const QString &id) { addEffectAt(id, m_pickRow, m_pickReplace, true); });
 }
 
 void RackPanel::showSlotMenu(int row, const QPoint &pos, bool withPicker) {
@@ -711,17 +710,53 @@ void RackPanel::showSlotMenu(int row, const QPoint &pos, bool withPicker) {
     QMenu menu(this);
     if (withPicker) {
         // Picking an effect puts it in this slot in place of what is there.
-        menu.addActions(m_fxMenu->actions());
+        EffectMenu::fill(&menu, true, [this](const QString &id) { addEffectAt(id, m_pickRow, m_pickReplace, true); });
         menu.addSeparator();
     }
     const rust::Vec<af2::SlotInfo> s = m_session->editor().rack_slots(static_cast<uint8_t>(m_kind), m_id);
     const bool off = slot < static_cast<int>(s.size()) && s[slot].bypass;
-    const bool plugin = slot < static_cast<int>(s.size()) && qs(s[slot].effect).startsWith(QStringLiteral("vst3:"));
+    const QString effect = slot < static_cast<int>(s.size()) ? qs(s[slot].effect) : QString();
+    const bool native = effect.startsWith(QStringLiteral("native:"));
+    const bool plugin = effect.startsWith(QStringLiteral("vst3:")) || native;
     menu.addAction(plugin ? tr("Open Window") : tr("Open"), this, [this, slot] { openSlot(slot); });
     menu.addAction(off ? tr("Turn On") : tr("Bypass"), this, [this, slot, off] {
         if (m_session->editor().rack_set_bypass(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(slot), !off))
             edited();
     });
+    // --- A plug-in slot's own items (upstream's plugins::slot_menu and
+    // native_plugins::slot_menu): a crashed one reloads; a native one's presets.
+    if (plugin) {
+        const af2::PluginFace face =
+            m_session->editor().rack_plugin_face(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(slot));
+        if (face.run == 2)
+            menu.addAction(tr("Crashed: Click to Reload"), this, [this, slot] {
+                m_session->editor().rack_plugin_reload(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(slot));
+            });
+    }
+    if (native) {
+        const QByteArray e = effect.toUtf8();
+        QMenu *presets = menu.addMenu(tr("Presets"));
+        const rust::Vec<rust::String> list = af2::native_presets(rs(e));
+        if (list.empty())
+            presets->addAction(tr("No presets yet."))->setEnabled(false);
+        for (const rust::String &p : list) {
+            const QString path = qs(p);
+            presets->addAction(QFileInfo(path).completeBaseName(), this, [this, slot, path] {
+                const QByteArray b = path.toUtf8();
+                try {
+                    m_session->editor().rack_native_load_preset(static_cast<uint8_t>(m_kind), m_id,
+                                                                static_cast<uint32_t>(slot), rs(b));
+                    edited();
+                } catch (const rust::Error &err) {
+                    QMessageBox::information(this, tr("Presets"), QString::fromUtf8(err.what()));
+                }
+            });
+        }
+        menu.addAction(tr("Save Preset..."), this, [this, slot, effect] {
+            PluginControlsDialog::saveNativePreset(m_session, m_kind, m_id, slot, effect, this);
+        });
+    }
+    menu.addSeparator();
     menu.addAction(tr("Remove"), this, [this, slot] {
         if (m_session->editor().rack_remove(static_cast<uint8_t>(m_kind), m_id, static_cast<uint32_t>(slot)))
             edited();
@@ -945,7 +980,8 @@ void RackPanel::openSlot(int index) {
     if (index < 0)
         return;
     const rust::Vec<af2::SlotInfo> slots = m_session->editor().rack_slots(m_kind, m_id);
-    if (index < static_cast<int>(slots.size()) && qs(slots[index].effect).startsWith(QStringLiteral("vst3:"))) {
+    const QString effect = index < static_cast<int>(slots.size()) ? qs(slots[index].effect) : QString();
+    if (effect.startsWith(QStringLiteral("vst3:")) || effect.startsWith(QStringLiteral("native:"))) {
         // A plug-in: its own window, from its host process.
         const QByteArray title = qs(slots[index].name).toUtf8();
         if (!m_session->editor().rack_open_plugin_window(m_kind, m_id, static_cast<uint32_t>(index),

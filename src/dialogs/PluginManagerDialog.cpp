@@ -5,7 +5,11 @@
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDialogButtonBox>
+#include <QLineEdit>
+#include "fx/EffectMenu.h"
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -26,9 +30,41 @@ PluginManagerDialog::PluginManagerDialog(QWidget *parent) : QDialog(parent) {
     resize(760, 480);
     auto *tabs = new QTabWidget(this);
 
-    m_table = new QTableWidget(0, 5, this);
+    // Find, format and kind (upstream's list header).
+    auto *listPage = new QWidget(this);
+    auto *lv = new QVBoxLayout(listPage);
+    auto *filters = new QHBoxLayout;
+    m_find = new QLineEdit(listPage);
+    m_find->setObjectName("PluginFind");
+    m_find->setPlaceholderText(tr("\U0001F50D Find a plug-in, maker or category"));
+    m_find->setClearButtonEnabled(true);
+    m_format = new QComboBox(listPage);
+    m_format->setObjectName("PluginFormat");
+    m_format->addItem(tr("Any format"), QString());
+    for (const char *f : {"VST3", "VST2", QT_TR_NOOP("Native"), "CLAP"})
+        m_format->addItem(tr(f), QString::fromLatin1(f));
+    m_kind = new QComboBox(listPage);
+    m_kind->addItems({tr("All"), tr("Effects"), tr("Instruments")});
+    m_twins = new QCheckBox(tr("Show Duplicates in Other Formats"), listPage);
+    m_twins->setToolTip(tr("A plug-in installed in more than one format is offered once: as CLAP, else VST3, else "
+                           "VST2. Tick to list every format."));
+    m_twins->setChecked(af2::plugin_show_twins());
+    connect(m_twins, &QCheckBox::toggled, this, [this](bool on) {
+        af2::plugin_set_show_twins(on);
+        reload();
+    });
+    connect(m_find, &QLineEdit::textChanged, this, &PluginManagerDialog::applyFilter);
+    connect(m_format, &QComboBox::currentIndexChanged, this, &PluginManagerDialog::applyFilter);
+    connect(m_kind, &QComboBox::currentIndexChanged, this, &PluginManagerDialog::applyFilter);
+    filters->addWidget(m_find, 1);
+    filters->addWidget(m_format);
+    filters->addWidget(m_kind);
+    lv->addLayout(filters);
+    lv->addWidget(m_twins);
+
+    m_table = new QTableWidget(0, 6, this);
     m_table->setObjectName("PluginTable");
-    m_table->setHorizontalHeaderLabels({tr("On"), tr("Name"), tr("Maker"), tr("Category"), tr("Kind")});
+    m_table->setHorizontalHeaderLabels({tr("On"), tr("Name"), tr("Maker"), tr("Category"), tr("Kind"), tr("Format")});
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_table->verticalHeader()->hide();
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -40,10 +76,44 @@ PluginManagerDialog::PluginManagerDialog(QWidget *parent) : QDialog(parent) {
         const QByteArray id = it->data(Qt::UserRole).toString().toUtf8();
         af2::plugin_set_enabled(rust::Str(id.constData(), static_cast<size_t>(id.size())), it->checkState() == Qt::Checked);
     });
-    tabs->addTab(m_table, tr("Plug-ins"));
+    lv->addWidget(m_table, 1);
+    tabs->addTab(listPage, tr("Plug-ins"));
 
     auto *folderPage = new QWidget(this);
     auto *fv = new QVBoxLayout(folderPage);
+    // Native (Rust) plug-ins: their own folder (upstream's native_folder).
+    auto *nativeHead = new QLabel(QStringLiteral("<b>%1</b>").arg(tr("Native (Rust) plug-ins")), folderPage);
+    fv->addWidget(nativeHead);
+    auto *nativeRow = new QHBoxLayout;
+    auto *nativePath = new QLabel(QString::fromUtf8(af2::native_folder().c_str()), folderPage);
+    nativePath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_nativeCount = new QLabel(folderPage);
+    m_nativeCount->setForegroundRole(QPalette::PlaceholderText);
+    nativeRow->addWidget(nativePath, 1);
+    nativeRow->addWidget(m_nativeCount);
+    fv->addLayout(nativeRow);
+    auto *nativeButtons = new QHBoxLayout;
+    auto *openNative = new QPushButton(tr("Open Plug-ins Folder"), folderPage);
+    connect(openNative, &QPushButton::clicked, this, [] { EffectMenu::openNativeFolder(); });
+    auto *reloadNative = new QPushButton(tr("Reload Native Plug-ins"), folderPage);
+    reloadNative->setToolTip(tr("Load plug-ins added or rebuilt since; running ones keep their settings"));
+    connect(reloadNative, &QPushButton::clicked, this, [this] {
+        EffectMenu::askReload();
+        QTimer::singleShot(600, this, &PluginManagerDialog::reload);
+    });
+    nativeButtons->addWidget(openNative);
+    nativeButtons->addWidget(reloadNative);
+    nativeButtons->addStretch();
+    fv->addLayout(nativeButtons);
+    auto *nativeNote = new QLabel(
+        tr("Libraries built with the af2-plugin SDK (.dll on Windows, .so on Linux, .dylib on macOS), in this folder "
+           "or a folder inside it. AudiForm 2 loads a copy, so the file can be rebuilt while it runs; a changed file "
+           "is reloaded by itself while nothing plays. See docs/native-plugins.md."),
+        folderPage);
+    nativeNote->setWordWrap(true);
+    nativeNote->setForegroundRole(QPalette::PlaceholderText);
+    fv->addWidget(nativeNote);
+    fv->addSpacing(10);
     fv->addWidget(new QLabel(tr("Scanned besides the system's own folders:"), folderPage));
     m_folders = new QListWidget(folderPage);
     m_folders->setObjectName("PluginFolders");
@@ -87,19 +157,27 @@ PluginManagerDialog::PluginManagerDialog(QWidget *parent) : QDialog(parent) {
     connect(m_scan, &QPushButton::clicked, this, [this] { scan(false); });
     connect(m_rescan, &QPushButton::clicked, this, [this] { scan(true); });
     connect(m_stop, &QPushButton::clicked, this, [] { af2::plugin_scan_stop(); });
+    auto *reloadNative2 = new QPushButton(tr("Reload Native Plug-ins"), this);
+    reloadNative2->setToolTip(tr("Load native (Rust) plug-ins added or rebuilt since; running ones keep their settings"));
+    connect(reloadNative2, &QPushButton::clicked, this, [this] {
+        EffectMenu::askReload();
+        QTimer::singleShot(600, this, &PluginManagerDialog::reload);
+    });
     auto *bar = new QHBoxLayout;
     bar->addWidget(m_status, 1);
     bar->addWidget(m_scan);
     bar->addWidget(m_rescan);
     bar->addWidget(m_stop);
+    bar->addWidget(reloadNative2);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     auto *v = new QVBoxLayout(this);
     if (!af2::plugins_supported()) {
-        auto *note = new QLabel(tr("<b>Plug-ins cannot be loaded on this system yet.</b> AudiForm 2's plug-in host "
-                                   "(which this app uses) loads VST3 and VST 2 plug-ins on Windows only so far; "
-                                   "here a scan lists each bundle under Could Not Be Read."),
+        auto *note = new QLabel(tr("<b>VST3, VST 2 and CLAP plug-ins cannot be loaded on this system yet.</b> AudiForm "
+                                   "2's plug-in host (which this app uses) loads them on Windows only so far; here "
+                                   "a scan lists each bundle under Could Not Be Read. Native (Rust) plug-ins load "
+                                   "here: see the Folders page."),
                                 this);
         note->setObjectName("PluginUnsupported");
         note->setWordWrap(true);
@@ -136,12 +214,39 @@ void PluginManagerDialog::reload() {
         m_table->setItem(r, 2, new QTableWidgetItem(qs(p.maker)));
         m_table->setItem(r, 3, new QTableWidgetItem(qs(p.category)));
         m_table->setItem(r, 4, new QTableWidgetItem(p.instrument ? tr("Instrument") : tr("Effect")));
+        const QString format = qs(p.format);
+        auto *fmt = new QTableWidgetItem(format == QLatin1String("Native") ? tr("Native") : format);
+        fmt->setData(Qt::UserRole, format);
+        if (p.hidden)
+            fmt->setForeground(palette().brush(QPalette::PlaceholderText)); // offered in another format
+        m_table->setItem(r, 5, fmt);
+        m_table->item(r, 4)->setData(Qt::UserRole, p.instrument);
     }
     m_table->setSortingEnabled(true);
     m_loading = false;
     m_failed->clear();
     for (const rust::String &f : af2::plugin_failed())
         m_failed->addItem(qs(f));
+    // Native plug-ins that did not load (upstream lists them first).
+    for (const rust::String &f : af2::native_errors())
+        m_failed->addItem(tr("Native plug-ins not loaded") + QStringLiteral(": ") + qs(f));
+    m_nativeCount->setText(tr("%1 loaded").arg(af2::native_count()));
+    applyFilter();
+}
+
+void PluginManagerDialog::applyFilter() {
+    const QString needle = m_find->text().trimmed().toLower();
+    const QString format = m_format->currentData().toString();
+    const int kind = m_kind->currentIndex();
+    for (int r = 0; r < m_table->rowCount(); ++r) {
+        const QString hay = (m_table->item(r, 1)->text() + ' ' + m_table->item(r, 2)->text() + ' ' +
+                             m_table->item(r, 3)->text()).toLower();
+        const bool instrument = m_table->item(r, 4)->data(Qt::UserRole).toBool();
+        const bool show = (needle.isEmpty() || hay.contains(needle)) &&
+                          (format.isEmpty() || m_table->item(r, 5)->data(Qt::UserRole).toString() == format) &&
+                          (kind == 0 || (kind == 2) == instrument);
+        m_table->setRowHidden(r, !show);
+    }
 }
 
 void PluginManagerDialog::scan(bool all) {

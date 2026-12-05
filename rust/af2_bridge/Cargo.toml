@@ -18,9 +18,19 @@ af2-engine = { path = "../../upstream/crates/af2-engine" }
 af2-fx = { path = "../../upstream/crates/af2-fx" }
 af2-interop = { path = "../../upstream/crates/af2-interop" }
 af2_appcore = { path = "../af2_appcore" }
+af2_upstream_app = { path = "../af2_upstream_app" }
 serde_json = "1"
 af2-vst3 = { path = "../../upstream/crates/af2-vst3" }
 af2-separation = { path = "../../upstream/crates/af2-separation" }
 midir = "0.10.4"
 rtrb = "0.3"
 af2-space = { path = "../../upstream/crates/af2-space" }
+# --- fx: native (Rust) plug-ins
+af2-native = { path = "../../upstream/crates/af2-native" }
+af2-plugin = { path = "../../upstream/crates/af2-plugin" }
+# --- end fx
+
+# --- fx: the example native plug-in, for tests
+[dev-dependencies]
+af2-drive = { path = "../../upstream/plugins/drive" }
+# --- end fx

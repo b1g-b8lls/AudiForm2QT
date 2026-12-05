@@ -10,6 +10,7 @@
 #include <cmath>
 
 #include "Session.h"
+#include "views/Readable.h"
 #include "views/TimeView.h"
 
 namespace {
@@ -90,21 +91,48 @@ void WaveformView::drawDbScale(QPainter &p, int ch, const QRectF &lane) {
     p.setFont(f);
     const double mid = lane.center().y(), half = lane.height() / 2.0 - 2.0;
     const double right = lane.right() - 2;
-    QColor c = pal.color(QPalette::PlaceholderText);
-    p.setPen(c);
+    // Upstream 2.5: the words sit straight on the lane, nothing drawn
+    // behind them, each in the colour that reads on what is under it: the
+    // lane's ground, or the waveform where the sound reaches that level.
+    const QColor ground = pal.color(QPalette::Base), dim = pal.color(QPalette::PlaceholderText);
+    const QColor text = pal.color(QPalette::WindowText), panel = pal.color(QPalette::Window);
+    const Theme::Colors &tc = Theme::instance()->colors();
+    const QColor wave = tc.system ? pal.color(QPalette::Highlight) : tc.wave;
+    const QColor centre = tc.system || !tc.waveCentre.isValid() ? wave : tc.waveCentre;
+    QColor dimWash = dim;
+    dimWash.setAlpha(170);
+    const QColor onGround = Readable::pick({ground}, {Readable::over(ground, dimWash), dim, text, panel});
+    const QColor onWave = Readable::pick({wave, centre}, {ground, text, dim, panel});
+    // How far the waveform reaches under the words (y, top and bottom).
+    double underTop = 1e9, underBottom = -1e9;
+    if (const double rate = m_session->rate(); rate > 0) {
+        const double f0 = std::max(0.0, xToTime(right - 30)) * rate;
+        const double f1 = std::max(0.0, xToTime(right - 6)) * rate + 1;
+        const std::vector<float> mm = m_session->overview(ch, f0, std::max(1.0, f1 - f0), 1);
+        if (mm.size() >= 2 && !std::isnan(mm[0])) {
+            const double k = m_amp * half;
+            underTop = mid - std::max(0.0f, mm[1]) * k;
+            underBottom = mid - std::min(0.0f, mm[0]) * k;
+        }
+    }
+    auto colourAt = [&](double y) { return y >= underTop && y <= underBottom ? onWave : onGround; };
     double lastY = -100;
     for (int db : {0, -3, -6, -12, -24}) {
         const double a = std::pow(10.0, db / 20.0) * m_amp;
         if (a > 1.0)
             continue;
         const double y = mid - a * half;
+        p.setPen(colourAt(y));
         p.drawLine(QPointF(right - 4, y), QPointF(right, y));
+        p.setPen(colourAt(2 * mid - y));
         p.drawLine(QPointF(right - 4, 2 * mid - y), QPointF(right, 2 * mid - y));
         if (y - lastY >= p.fontMetrics().height() * 0.9 && mid - y >= p.fontMetrics().height() * 0.6) {
+            p.setPen(colourAt(y));
             p.drawText(QRectF(right - 40, y - 7, 34, 14), Qt::AlignRight | Qt::AlignVCenter, QString::number(db));
             lastY = y;
         }
     }
+    p.setPen(onGround);
     p.drawText(QRectF(right - 64, lane.top() + 2, 30, 14), Qt::AlignRight | Qt::AlignTop, channelName(ch));
     p.restore();
 }

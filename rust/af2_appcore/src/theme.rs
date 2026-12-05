@@ -195,6 +195,14 @@ pub struct Theme {
     /// or empty for none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jingle: String,
+    /// The colours a track's Mute, Solo and Record keys fill with when on
+    /// (None: the meter's middle colour, the accent and the second accent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_keys: Option<[Rgb; 3]>,
+    /// Draw the Mute, Solo and Record keys as little pictures (a struck-out
+    /// speaker, headphones, a dot) instead of their letters M, S and R.
+    #[serde(skip_serializing_if = "is_false")]
+    pub key_symbols: bool,
 }
 
 fn is_false(x: &bool) -> bool {
@@ -316,6 +324,8 @@ impl Theme {
             font: String::new(),
             icon: String::new(),
             jingle: "zero-point".into(),
+            track_keys: None,
+            key_symbols: false,
         }
     }
 
@@ -324,6 +334,8 @@ impl Theme {
         Theme {
             name: "Solar Flare".into(),
             jingle: "solar-flare".into(),
+            track_keys: None,
+            key_symbols: false,
             icon: "solar".into(),
             background: [8, 4, 2],
             panel: [16, 9, 4],
@@ -362,6 +374,8 @@ impl Theme {
         Theme {
             name: "Neon Abyss".into(),
             jingle: "neon-abyss".into(),
+            track_keys: None,
+            key_symbols: false,
             icon: "abyss".into(),
             author: "AudiForm 2".into(),
             dark: true,
@@ -429,6 +443,8 @@ impl Theme {
         Theme {
             name: "Synth Sunset".into(),
             jingle: "synth-sunset".into(),
+            track_keys: None,
+            key_symbols: false,
             icon: "sunset".into(),
             background: [18, 8, 28],
             panel: [28, 12, 40],

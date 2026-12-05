@@ -35,8 +35,86 @@ QColor mix(const QColor &a, const QColor &b, double t) {
                             a.blueF() + (b.blueF() - a.blueF()) * t);
 }
 
+// A zoom button's picture in a 24 x 16 box, as upstream's zoom_glyph
+// (ui.rs): a magnifier (with + or − in it), and beside or over it what it
+// zooms: an up-down arrow for the amplitude, a left-right one for time,
+// corners for the whole, braces for the selection, lanes for the track
+// heights.
+void drawZoom(QPainter &p, Glyph z, const QColor &col) {
+    const QPointF c(12, 8);
+    const QPen thin(col, 1.3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+    p.setPen(thin);
+    p.setBrush(Qt::NoBrush);
+    auto arrow = [&](QPointF a, QPointF b) {
+        p.drawLine(a, b);
+        QPointF d = b - a;
+        const double len = std::hypot(d.x(), d.y());
+        d = d / len * 3.0;
+        const QPointF n(-d.y(), d.x());
+        for (const auto &[tip, back] : {std::pair{b, -d}, std::pair{a, d}}) {
+            p.drawLine(tip, tip + back + n);
+            p.drawLine(tip, tip + back - n);
+        }
+    };
+    QPointF lens = c;
+    int sign = 0; // 1 plus, -1 minus, 0 none
+    switch (z) {
+    case Glyph::ZoomAmpIn: case Glyph::ZoomTracksIn: lens = c + QPointF(3, 0); sign = 1; break;
+    case Glyph::ZoomAmpOut: case Glyph::ZoomTracksOut: lens = c + QPointF(3, 0); sign = -1; break;
+    case Glyph::ZoomTimeIn: lens = c + QPointF(0, 3); sign = 1; break;
+    case Glyph::ZoomTimeOut: lens = c + QPointF(0, 3); sign = -1; break;
+    default: break;
+    }
+    const double r = 4.2;
+    p.drawEllipse(lens, r, r);
+    const QPointF h0 = lens + QPointF(r, r) * M_SQRT1_2;
+    p.setPen(QPen(col, 2.0, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(h0, h0 + QPointF(3.2, 3.2));
+    p.setPen(thin);
+    if (sign != 0) {
+        p.drawLine(lens - QPointF(2.2, 0), lens + QPointF(2.2, 0));
+        if (sign > 0)
+            p.drawLine(lens - QPointF(0, 2.2), lens + QPointF(0, 2.2));
+    }
+    switch (z) {
+    case Glyph::ZoomAmpIn: case Glyph::ZoomAmpOut:
+        arrow(c + QPointF(-7, -7), c + QPointF(-7, 7));
+        break;
+    case Glyph::ZoomTimeIn: case Glyph::ZoomTimeOut:
+        arrow(c + QPointF(-8, -6.5), c + QPointF(8, -6.5));
+        break;
+    case Glyph::ZoomTracksIn: case Glyph::ZoomTracksOut:
+        for (double y : {-5.0, 0.0, 5.0})
+            p.drawLine(c + QPointF(-10, y), c + QPointF(-4, y));
+        break;
+    case Glyph::ZoomOutFull:
+        // Four corners pointing out.
+        for (const auto &[sx, sy] : {std::pair{-1.0, -1.0}, std::pair{1.0, -1.0}, std::pair{-1.0, 1.0}, std::pair{1.0, 1.0}}) {
+            const QPointF k = c + QPointF(10 * sx, 7 * sy);
+            p.drawLine(k, k - QPointF(3.5 * sx, 0));
+            p.drawLine(k, k - QPointF(0, 3.5 * sy));
+        }
+        break;
+    case Glyph::ZoomToSelection:
+        // Braces either side: tips toward the lens, points away.
+        for (double sx : {-1.0, 1.0}) {
+            const double x = c.x() + 10 * sx, tip = x - 2 * sx, point = x + 1.5 * sx;
+            p.drawPolyline(QPolygonF({QPointF(tip, c.y() - 7), QPointF(x, c.y() - 5), QPointF(x, c.y() - 1.5),
+                                      QPointF(point, c.y()), QPointF(x, c.y() + 1.5), QPointF(x, c.y() + 5),
+                                      QPointF(tip, c.y() + 7)}));
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 // Draws glyph `g` in a 16 x 16 box.
 void drawGlyph(QPainter &p, Glyph g, const QColor &c) {
+    if (isWide(g)) {
+        drawZoom(p, g, c);
+        return;
+    }
     QPen pen(c, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
     p.setPen(pen);
     p.setBrush(Qt::NoBrush);
@@ -273,6 +351,8 @@ void drawGlyph(QPainter &p, Glyph g, const QColor &c) {
     case Glyph::Minus:
         p.drawLine(QPointF(3.5, 8), QPointF(12.5, 8));
         break;
+    default: // the wide zoom pictures (drawZoom)
+        break;
     }
 }
 
@@ -288,9 +368,11 @@ public:
             c = pal.color(QPalette::Highlight);
         p->save();
         p->setRenderHint(QPainter::Antialiasing);
-        const double side = std::min(rect.width(), rect.height());
-        p->translate(rect.x() + (rect.width() - side) / 2.0, rect.y() + (rect.height() - side) / 2.0);
-        p->scale(side / 16.0, side / 16.0);
+        // Square glyphs in 16 x 16, the zoom pictures in 24 x 16.
+        const double boxW = isWide(m_g) ? 24.0 : 16.0;
+        const double k = std::min(rect.width() / boxW, rect.height() / 16.0);
+        p->translate(rect.x() + (rect.width() - boxW * k) / 2.0, rect.y() + (rect.height() - 16.0 * k) / 2.0);
+        p->scale(k, k);
         drawGlyph(*p, m_g, c);
         p->restore();
     }
@@ -314,6 +396,16 @@ private:
 };
 
 } // namespace
+
+bool isWide(Glyph g) {
+    switch (g) {
+    case Glyph::ZoomAmpIn: case Glyph::ZoomAmpOut: case Glyph::ZoomTimeIn: case Glyph::ZoomTimeOut:
+    case Glyph::ZoomOutFull: case Glyph::ZoomToSelection: case Glyph::ZoomTracksIn: case Glyph::ZoomTracksOut:
+        return true;
+    default:
+        return false;
+    }
+}
 
 // A small close button, as on upstream's tabs.
 QToolButton *closeButton(QWidget *parent) {

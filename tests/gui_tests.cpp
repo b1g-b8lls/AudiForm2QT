@@ -39,6 +39,7 @@
 #include <QStackedWidget>
 
 #include "Brand.h"
+#include "Translator.h"
 #include <QPainter>
 #include <QJsonDocument>
 #include <QBuffer>
@@ -69,6 +70,10 @@
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
 #include "dialogs/PreferencesDialog.h"
+#include "dialogs/GuideDialog.h" // shell-guide
+#include "dialogs/GuideScenes.h" // shell-guide
+#include <QSet>        // shell-guide
+#include <QStatusBar>  // shell-guide
 #include "Prefs.h"
 #include "widgets/AnalysisPanels.h"
 #include "widgets/DiagnosticsPanel.h"
@@ -77,9 +82,11 @@
 #include "multitrack/SpacePanel.h"
 #include "dialogs/InstrumentDialog.h"
 #include "dialogs/PluginControlsDialog.h"
+#include "fx/PluginFace.h" // --- fx
 #include "dialogs/SpatializeDialog.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
+#include "multitrack/Snapping.h" // --- multi: snapping choices
 #include "widgets/Knob.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -100,7 +107,11 @@
 #include "views/WaveformView.h"
 #include "widgets/FilesPanel.h"
 #include "widgets/HistoryPanel.h"
+#include "views/Readable.h" // --- wave
+#include <QContextMenuEvent> // --- wave
 #include "widgets/MarkersPanel.h"
+#include "dialogs/ShortcutsDialog.h" // --- shell
+#include "widgets/Chrome.h" // --- shell
 
 namespace {
 // A 16-bit stereo WAV: `secs` of a tone (L, 440 Hz unless asked) and
@@ -255,6 +266,21 @@ private Q_SLOTS:
         m_win = nullptr;
     }
 
+    void translationsUseUpstreamKeys() {
+        // Qt's form of a string is looked up as upstream's English key.
+        QCOMPARE(Translator::toUpstream("Zoom to &Selection"), QStringLiteral("Zoom to Selection"));
+        QCOMPARE(Translator::toUpstream("Rock && Roll"), QStringLiteral("Rock & Roll"));
+        QCOMPARE(Translator::toUpstream("Saved %1 of %2"), QStringLiteral("Saved {0} of {1}"));
+        QCOMPARE(Translator::fromUpstream("Guardado {0} de {1}"), QStringLiteral("Guardado %1 de %2"));
+        // The Language choice lists upstream's languages, the system's first.
+        PreferencesDialog prefs(m_win->session(), m_win);
+        auto *box = prefs.findChild<QComboBox *>("PrefLanguage");
+        QVERIFY(box);
+        QVERIFY(box->count() >= 11);
+        QCOMPARE(box->itemData(0).toString(), QString());
+        QVERIFY(box->findData(QStringLiteral("es")) > 0);
+    }
+
     void toolKeysBelongToTheEditorInFront() {
         // At start the Waveform editor: T is its Time tool, and the
         // Multitrack's tools are not on show.
@@ -262,7 +288,10 @@ private Q_SLOTS:
         QVERIFY(mtMove && !mtMove->isVisible());
         m_win->editor()->tools()->setTool(SpectralTools::BoxSelect);
         key(Qt::Key_T);
-        QCOMPARE(m_win->editor()->tools()->tool(), SpectralTools::TimeSelect);
+        // (Upstream 2.5.2: the spectrum keeps its Box Select beside the
+        // waveform's tool; both lit.)
+        QCOMPARE(m_win->editor()->tools()->tool(), SpectralTools::BoxSelect);
+        QVERIFY(m_win->findChild<QAction *>(QStringLiteral("Tool%1").arg(int(SpectralTools::TimeSelect)))->isChecked());
     }
 
     void opensWholeFile() {
@@ -346,7 +375,7 @@ private Q_SLOTS:
         auto *list = m_win->findChild<HistoryPanel *>()->findChild<QListWidget *>();
         QVERIFY(list);
         QCOMPARE(list->count(), 3); // Opened, Delete, Silence
-        QCOMPARE(list->item(1)->text(), QStringLiteral("Delete"));
+        QCOMPARE(list->item(1)->text(), QStringLiteral("• Delete")); // (upstream 2.5.2 wording)
 
         // Back to as opened, then forward to after Delete.
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(0)).center());
@@ -584,9 +613,9 @@ private Q_SLOTS:
         QVERIFY2(brightest(half, img.height()) < 40, "the silent channel (R) stays dark");
         shot("spectral");
 
-        // The frequency scale: a column of its own at the right, in the
-        // panel colour (upstream's), with each band's "Hz" heading; the
-        // marks come from upstream's picker.
+        // The frequency scale: since upstream 2.5 nothing behind it, the
+        // spectrogram showing through to the right edge (area wave), with
+        // each band's "Hz" heading; the marks come from upstream's picker.
         {
             const QImage g = sv->grab().toImage();
             const QColor panel = sv->palette().color(QPalette::Window);
@@ -594,7 +623,7 @@ private Q_SLOTS:
             int same = 0;
             for (int y = 0; y < g.height(); y += 4)
                 same += QColor(g.pixel(x, y)) == panel;
-            QVERIFY2(same > g.height() / 4 * 0.9, "the scale's column is the panel colour");
+            QVERIFY2(same < g.height() / 4 * 0.5, "the spectrogram reaches the right edge");
             const auto ticks = af2::spectral_ticks(24000.0, 1, 200.0f, 16.0f);
             QVERIFY(ticks.size() >= 3);
             QVERIFY(std::any_of(ticks.begin(), ticks.end(), [](const af2::SpecTick &t) { return t.label == "1k"; }));
@@ -818,7 +847,7 @@ private Q_SLOTS:
 
     void spectralBoxSelectAndRemove() {
         auto *tools = m_win->editor()->tools();
-        m_win->findChild<QAction *>(QStringLiteral("Tool%1").arg(int(SpectralTools::BoxSelect)))->trigger();
+        // Box Select is the spectrum's tool from the start (upstream 2.5.2).
         QCOMPARE(tools->tool(), SpectralTools::BoxSelect);
         // A box around the 440 Hz tone, 1 s to 2 s, in the left band.
         specDrag(0, 1.0, 300.0, 2.0, 650.0);
@@ -899,6 +928,134 @@ private Q_SLOTS:
         QVERIFY(m_win->editor()->isSpectralVisible());
         tools->setTool(SpectralTools::TimeSelect);
     }
+
+    // --- wave: upstream 2.3.0 -> 2.5.2 in the Waveform editor
+    void waveChannelSpeakersAndAltSolo() {
+        const int laneH = wave()->height() / 2;
+        // Alt+click a channel's name: that channel alone, again: all.
+        QTest::mouseClick(wave(), Qt::LeftButton, Qt::AltModifier, {10, laneH + 5});
+        QVERIFY(!s()->isChannelOn(0) && s()->isChannelOn(1));
+        QTest::mouseClick(wave(), Qt::LeftButton, Qt::AltModifier, {10, laneH + 5});
+        QVERIFY(s()->isChannelOn(0) && s()->isChannelOn(1));
+        QVERIFY(!s()->speakersAssignable()); // stereo has no speaker menu
+        // A 5.1 file: right-click a name, pick a speaker.
+        s()->newDocument(8000, 6);
+        QVERIFY(s()->speakersAssignable());
+        QCOMPARE(s()->channelLongName(2), QStringLiteral("Centre"));
+        QCOMPARE(s()->channelSpeaker(0), 0);
+        QTimer::singleShot(50, this, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            QAction *centre = menu->findChild<QAction *>("Speaker2");
+            QVERIFY(centre && !centre->isChecked());
+            centre->trigger();
+            menu->close();
+        });
+        const int h = wave()->height() / 6;
+        QContextMenuEvent ev(QContextMenuEvent::Mouse, QPoint(10, h / 2), wave()->mapToGlobal(QPoint(10, h / 2)));
+        QApplication::sendEvent(wave(), &ev);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Assign Channel 1 to Centre"));
+        s()->assignSpeaker(4, 9); // the back pair's left as the left side
+        QCOMPARE(s()->channelLongName(5), QStringLiteral("Left surround"));
+        QCOMPARE(s()->channelLongName(4), QStringLiteral("Right back"));
+        s()->undo();
+        QCOMPARE(s()->channelLongName(4), QStringLiteral("Left surround"));
+    }
+
+    void waveSpectralMoveEraseDeleteAndTools() {
+        auto *tools = m_win->editor()->tools();
+        QCOMPARE(tools->tool(), SpectralTools::BoxSelect);
+        specDrag(0, 1.0, 300.0, 2.0, 650.0);
+        const SpecBounds b = s()->specBounds();
+        QVERIFY(b.valid);
+        // Dragged from inside: it moves, keeping its size in Hz.
+        specDrag(0, 1.5, 440.0, 2.0, 840.0);
+        const SpecBounds m = s()->specBounds();
+        QVERIFY2(std::abs(m.t0 - (b.t0 + 0.5)) < 0.03, qPrintable(QString::number(m.t0)));
+        const double span = Session::uToHz(b.u1) - Session::uToHz(b.u0);
+        QVERIFY(std::abs((Session::uToHz(m.u1) - Session::uToHz(m.u0)) - span) < 1.0);
+        QVERIFY(Session::uToHz(m.u0) > Session::uToHz(b.u0) + 300);
+        // Typed edges (the right-click menu's Low/High edge).
+        s()->editor().spec_set_freq_edges(200.0, 900.0);
+        s()->specSelectionEdited();
+        QVERIFY(std::abs(Session::uToHz(s()->specBounds().u0) - 200.0) < 1.0);
+        // A box drawn behind the frequency scale reaches the right edge.
+        s()->clearSpecSelection();
+        const QPoint a = spectral()->toScreen(0, 2.0, Session::hzToU(300)).toPoint();
+        const QPoint e(spectral()->width() - 3, spectral()->toScreen(0, 2.0, Session::hzToU(900)).toPoint().y());
+        QTest::mousePress(spectral(), Qt::LeftButton, {}, a);
+        QTest::mouseMove(spectral(), (a + e) / 2);
+        QTest::mouseMove(spectral(), e);
+        QTest::mouseRelease(spectral(), Qt::LeftButton, {}, e);
+        QVERIFY2(s()->specBounds().t1 > 2.9, qPrintable(QString::number(s()->specBounds().t1)));
+        // Alt with the brush paints it away (the box stays, emptied there);
+        // a lone erase stroke selects nothing.
+        s()->clearSpecSelection();
+        specDrag(0, 1.0, 420.0, 1.3, 470.0);
+        QVERIFY(s()->editor().spec_covers(1.15, Session::hzToU(445.0)));
+        tools->setTool(SpectralTools::BrushSelect);
+        tools->setBrushPx(120);
+        specDrag(0, 0.8, 445.0, 1.5, 445.0, Qt::AltModifier);
+        QVERIFY(!s()->editor().spec_covers(1.15, Session::hzToU(445.0)));
+        s()->clearSpecSelection();
+        specDrag(0, 0.8, 445.0, 1.5, 445.0, Qt::AltModifier);
+        QVERIFY(!s()->hasSpecSelection());
+        // The wheel over the spectrum sizes the brush.
+        tools->setBrushPx(24);
+        const QPoint c = spectral()->toScreen(0, 1.5, Session::hzToU(440)).toPoint();
+        QWheelEvent wheel(c, spectral()->mapToGlobal(c), {}, {0, 120}, Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        QApplication::sendEvent(spectral(), &wheel);
+        QVERIFY(tools->brushPx() > 24);
+        // Delete with a spectral selection removes the selected area.
+        tools->setTool(SpectralTools::BoxSelect);
+        specDrag(0, 1.0, 300.0, 2.0, 650.0);
+        const double before = rmsAt(0, 1.5);
+        key(Qt::Key_Delete);
+        QVERIFY(waitForSpectralEdit());
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Remove Selected Area"));
+        QVERIFY(rmsAt(0, 1.5) < before * 0.05);
+        QVERIFY(std::abs(s()->duration() - 3.0) < kEps);
+        // A click on the lit spectral tool turns it off: the spectrum
+        // then selects time; Time stays lit.
+        auto *box = m_win->findChild<QAction *>(QStringLiteral("Tool%1").arg(int(SpectralTools::BoxSelect)));
+        box->trigger();
+        QCOMPARE(tools->tool(), SpectralTools::TimeSelect);
+        QVERIFY(!box->isChecked());
+        QVERIFY(m_win->findChild<QAction *>(QStringLiteral("Tool%1").arg(int(SpectralTools::TimeSelect)))->isChecked());
+        box->trigger();
+        QCOMPARE(tools->tool(), SpectralTools::BoxSelect);
+        QVERIFY(box->isChecked());
+    }
+
+    void waveSoloedSelectionsAndHistoryRows() {
+        // Only the channels on are edited by a spectral edit (the tone is
+        // on the left: with it switched off, it stays).
+        s()->toggleChannel(0); // L off
+        specDrag(1, 1.0, 300.0, 2.0, 650.0);
+        const double left = rmsAt(0, 1.5);
+        QVERIFY(left > 0.2 && s()->hasSpecSelection());
+        s()->runSpectral(2, QStringLiteral("Remove Selected Area"));
+        QVERIFY(waitForSpectralEdit());
+        QVERIFY(std::abs(rmsAt(0, 1.5) - left) < 1e-6);
+        s()->toggleChannel(0); // both on: now it goes
+        s()->runSpectral(2, QStringLiteral("Remove Selected Area"));
+        QVERIFY(waitForSpectralEdit());
+        QVERIFY(rmsAt(0, 1.5) < left * 0.05);
+        // The History panel: the file as opened, then each step; the point
+        // the file is at marked.
+        auto *list = m_win->findChild<HistoryPanel *>()->findChild<QListWidget *>();
+        QCOMPARE(list->item(0)->text(), QStringLiteral("🗁 Open"));
+        QVERIFY(list->item(2)->text().startsWith(QStringLiteral("▶ • Remove Selected Area")));
+        QVERIFY(list->item(2)->font().bold() && !list->item(1)->font().bold());
+        // The dropouts note waits hidden on the status bar.
+        auto *drops = m_win->findChild<QLabel *>("Dropouts");
+        QVERIFY(drops && drops->isHidden());
+        // Words on pictures take a colour that reads there.
+        QCOMPARE(Readable::pick({Qt::black}, {QColor(20, 20, 20), Qt::white}), QColor(Qt::white));
+        QVERIFY(Readable::contrast(Readable::pick({Qt::white}, {QColor(250, 250, 250)}), Qt::white) >= 4.5);
+    }
+    // --- end wave
 
     void multitrackModeAndPlacingFiles() {
         key(Qt::Key_2, Qt::AltModifier);
@@ -982,6 +1139,9 @@ private Q_SLOTS:
         QVERIFY(std::abs(c.start - 1.0) < kEps);
         QVERIFY(c.id == id);
         // Dragging empty space selects time.
+        // --- multi: the Move tool boxes clips there now (upstream 2.4); Time Selection selects time
+        lanes()->setTool(MultitrackView::TimeSelect);
+        // --- end multi
         drag(lanes(), at(6.0, 2), at(8.0, 2));
         QVERIFY(pr()->hasSelection());
         QVERIFY(std::abs(pr()->selectionStart() - 6.0) < 0.05);
@@ -2102,7 +2262,12 @@ private Q_SLOTS:
         auto *snap = m_win->findChild<QToolButton *>("StripSnap");
         QVERIFY(snap->isChecked());
         snap->click();
+        // --- multi: the button is ruler marks now (upstream 2.5.2); clips, markers and the playhead still pull
+        QCOMPARE(lanes()->rulerStep(), 0.0);
+        Snapping::setObjects(false);
         QCOMPARE(lanes()->snapTol(), 0.0);
+        Snapping::setObjects(true);
+        // --- end multi
         snap->click();
         QVERIFY(lanes()->snapTol() > 0.0);
         shot("multitrack-headers");
@@ -2112,17 +2277,17 @@ private Q_SLOTS:
         // Workspaces: Mastering shows the loudness panels, hides the Mixer.
         QVERIFY(m_win->applyWorkspace("Mastering"));
         QApplication::processEvents();
-        QVERIFY(m_win->findChild<QDockWidget *>("LoudnessDock")->isVisible());
-        QVERIFY(!m_win->isCenterTabShown(m_win->mixer()));
+        QVERIFY(m_win->findChild<QDockWidget *>("StatisticsDock")->isVisible());
+        QVERIFY(!m_win->isCenterTabShown(m_win->pianoRoll()));
         // A layout of your own comes back.
-        m_win->findChild<QDockWidget *>("MarkersDock")->show();
-        m_win->findChild<QDockWidget *>("MarkersDock")->raise();
+        m_win->findChild<QDockWidget *>("DiagnosticsDock")->show();
+        m_win->findChild<QDockWidget *>("DiagnosticsDock")->raise();
         QApplication::processEvents();
         m_win->saveWorkspace("Mine");
         QVERIFY(m_win->applyWorkspace("Focused Edit"));
-        QVERIFY(!m_win->findChild<QDockWidget *>("MarkersDock")->isVisible());
+        QVERIFY(!m_win->findChild<QDockWidget *>("DiagnosticsDock")->isVisible());
         QVERIFY(m_win->applyWorkspace("Mine"));
-        QVERIFY(m_win->findChild<QDockWidget *>("MarkersDock")->isVisible());
+        QVERIFY(m_win->findChild<QDockWidget *>("DiagnosticsDock")->isVisible());
         QVERIFY(!m_win->applyWorkspace("No Such"));
         // Favorites: ☆ in an effect's window puts it on the bar.
         {
@@ -2138,16 +2303,13 @@ private Q_SLOTS:
         // Keyboard shortcuts: every command listed; a new key sticks.
         const auto cmds = m_win->commandActions();
         QVERIFY(cmds.size() > 60);
-        QTimer::singleShot(0, this, [this] {
-            QDialog *dlg = m_win->shortcutsDialog();
-            QVERIFY(dlg);
-            auto *table = dlg->findChild<QTableWidget *>("ShortcutsTable");
-            for (int r = 0; r < table->rowCount(); ++r)
-                if (table->item(r, 0)->text() == QStringLiteral("Effects › Diagnostics"))
-                    qobject_cast<QKeySequenceEdit *>(table->cellWidget(r, 1))->setKeySequence(QKeySequence("Ctrl+Alt+D"));
-            dlg->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
-        });
+        // --- shell: the new Keyboard Shortcuts window (upstream's shortcuts_ui.rs)
         QMetaObject::invokeMethod(m_win, "openShortcuts");
+        auto *sdlg = qobject_cast<ShortcutsDialog *>(m_win->shortcutsDialog());
+        QVERIFY(sdlg);
+        QVERIFY(sdlg->assign(QStringLiteral("qt:Effects/Diagnostics"), 0, QKeySequence("Ctrl+Alt+D")));
+        sdlg->close();
+        // --- end shell
         QAction *diag = nullptr;
         for (const auto &[path, a] : m_win->commandActions())
             if (path == QStringLiteral("Effects/Diagnostics"))
@@ -2156,6 +2318,128 @@ private Q_SLOTS:
         QCOMPARE(diag->shortcut(), QKeySequence("Ctrl+Alt+D"));
         QCOMPARE(QSettings().value("shortcuts/Effects/Diagnostics").toString(), QStringLiteral("Ctrl+Alt+D"));
     }
+
+    // --- shell: keyboard shortcuts (keymap.rs, shortcuts_ui.rs), Help, Settings, zoom buttons, workspaces
+    void shortcutsPresetsClashesAndUndo() {
+        QMetaObject::invokeMethod(m_win, "openShortcuts");
+        auto *dlg = qobject_cast<ShortcutsDialog *>(m_win->shortcutsDialog());
+        QVERIFY(dlg);
+        Shortcuts &k = dlg->keys();
+        // Upstream's commands, with its names, on this program's actions.
+        const Shortcuts::Command *save = k.command("Save");
+        QVERIFY(save && save->upstream && save->action);
+        QCOMPARE(save->label, QStringLiteral("Save"));
+        QVERIFY(k.command("KeyboardShortcuts"));
+        QCOMPARE(k.keys("KeyboardShortcuts"), QList<QKeySequence>{QKeySequence("Alt+K")});
+        QVERIFY(k.command("ShowLevels")); // a command with no menu item
+        QCOMPARE(k.preset(), Shortcuts::audiformName());
+        QVERIFY(!k.isCustom());
+        // A free key goes on at once; a taken one asks first.
+        QVERIFY(dlg->assign("Save", 1, QKeySequence("Ctrl+Alt+F9")));
+        QVERIFY(save->action->shortcuts().contains(QKeySequence("Ctrl+Alt+F9")));
+        QVERIFY(k.isCustom());
+        QVERIFY(!dlg->assign("Save", 1, QKeySequence("Alt+K")));
+        QVERIFY(dlg->pendingText().contains(QStringLiteral("is already used by")));
+        dlg->answerPending(true);
+        QVERIFY(k.keys("KeyboardShortcuts").isEmpty());
+        QVERIFY(k.keys("Save").contains(QKeySequence("Alt+K")));
+        QCOMPARE(QSettings().value("shortcuts/cmd/KeyboardShortcuts").toString(), QString());
+        dlg->undo();
+        QCOMPARE(k.keys("KeyboardShortcuts"), QList<QKeySequence>{QKeySequence("Alt+K")});
+        // Search, by a key as well as a name.
+        dlg->setSearch("Alt+K");
+        QVERIFY(dlg->shownCommands().contains("KeyboardShortcuts"));
+        dlg->setSearch(QString());
+        // The keyboard picture: a picked key, cleared off every command.
+        dlg->pickKey(Qt::Key_F9);
+        dlg->clearPicked();
+        QVERIFY(!k.keys("Save").contains(QKeySequence("Ctrl+Alt+F9")));
+        // Audition Style, and back.
+        dlg->choosePreset(Shortcuts::auditionName());
+        QCOMPARE(k.base(), QStringLiteral("Audition"));
+        QCOMPARE(QSettings().value("shortcuts/_preset").toString(), Shortcuts::auditionName());
+        dlg->choosePreset(Shortcuts::audiformName());
+        QVERIFY(!k.isCustom());
+        QCOMPARE(save->action->shortcuts(), save->defaults);
+        // A preset of your own: saved, chosen, deleted.
+        QVERIFY(dlg->assign("Save", 1, QKeySequence("Ctrl+Alt+F8")));
+        QVERIFY(dlg->saveAs("Mine (test)"));
+        QVERIFY(Shortcuts::userPresets().contains("Mine (test)"));
+        QVERIFY(!k.isCustom());
+        dlg->choosePreset(Shortcuts::audiformName());
+        QVERIFY(!k.keys("Save").contains(QKeySequence("Ctrl+Alt+F8")));
+        dlg->choosePreset("Mine (test)");
+        QVERIFY(k.keys("Save").contains(QKeySequence("Ctrl+Alt+F8")));
+        dlg->deletePreset("Mine (test)");
+        QVERIFY(!Shortcuts::userPresets().contains("Mine (test)"));
+        dlg->choosePreset(Shortcuts::audiformName());
+        // Saved keys come back in a new window's model.
+        QVERIFY(dlg->assign("Save", 1, QKeySequence("Ctrl+Alt+F7")));
+        dlg->close();
+        QApplication::processEvents();
+        QVERIFY(Shortcuts::load(m_win).keys("Save").contains(QKeySequence("Ctrl+Alt+F7")));
+        // Upstream's caps: | sits on Shift+\, + on Shift+=.
+        QCOMPARE(ShortcutsDialog::capOf(QKeySequence(Qt::Key_Bar)).key, int(Qt::Key_Backslash));
+        QVERIFY(ShortcutsDialog::capOf(QKeySequence(Qt::Key_Plus)).shift);
+        QCOMPARE(ShortcutsDialog::fromPress(Qt::Key_Bar, Qt::ShiftModifier), QKeySequence(Qt::Key_Bar));
+    }
+
+    void helpMenuDiscordAndSettings() {
+        auto *discord = m_win->findChild<QPushButton *>("DiscordButton");
+        QVERIFY(discord);
+        QCOMPARE(discord->text(), QStringLiteral("Discord"));
+        QCOMPARE(m_win->menuBar()->cornerWidget(Qt::TopRightCorner), discord);
+        for (const char *n : {"GettingStarted", "ReportProblem", "JoinDiscord", "About"})
+            QVERIFY2(m_win->findChild<QAction *>(n), n);
+        auto *prefs = m_win->findChild<QAction *>("Preferences");
+        QVERIFY(prefs->text().remove('&').startsWith(QStringLiteral("Settings")));
+        // Interface Size: saved for the next start.
+        QTimer::singleShot(0, this, [] {
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (auto *d = qobject_cast<PreferencesDialog *>(w)) {
+                    auto *zoom = d->findChild<QComboBox *>("PrefInterfaceSize");
+                    QVERIFY(zoom);
+                    QCOMPARE(zoom->count(), 9);
+                    QCOMPARE(zoom->currentText(), QStringLiteral("100%"));
+                    zoom->setCurrentIndex(zoom->findData(1.25));
+                    QVERIFY(d->findChild<QPushButton *>("PrefShowBackups"));
+                    d->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                }
+        });
+        prefs->trigger();
+        QCOMPARE(Prefs::uiScale(), 1.25);
+        Prefs::setUiScale(1.0);
+    }
+
+    void zoomButtonsAndWorkspaceColumns() {
+        for (const char *n : {"ZoomAmpIn", "ZoomAmpOut", "ZoomTimeIn", "ZoomTimeOut", "ZoomOutFull", "ZoomToSelection",
+                              "ZoomTracksIn", "ZoomTracksOut"})
+            QVERIFY2(m_win->findChild<QToolButton *>(n), n);
+        QVERIFY(Chrome::isWide(Chrome::Glyph::ZoomTimeIn));
+        // Levels under the Editor only; Range at the foot of the right column.
+        QCOMPARE(m_win->corner(Qt::BottomRightCorner), Qt::RightDockWidgetArea);
+        QVERIFY(m_win->applyWorkspace("Music"));
+        QCOMPARE(m_win->dockWidgetArea(m_win->findChild<QDockWidget *>("RangeDock")), Qt::RightDockWidgetArea);
+        QCOMPARE(m_win->dockWidgetArea(m_win->findChild<QDockWidget *>("LevelsDock")), Qt::BottomDockWidgetArea);
+        QVERIFY(m_win->applyWorkspace("Focused Edit"));
+        QCOMPARE(m_win->dockWidgetArea(m_win->findChild<QDockWidget *>("RangeDock")), Qt::LeftDockWidgetArea);
+    }
+
+    void filesPanelPicksSeveral() {
+        const QString second = m_dir.filePath("second.wav");
+        QVERIFY(writeWav(second, 8000, 1.0));
+        QVERIFY(m_win->openFile(second));
+        auto *files = m_win->findChild<FilesPanel *>()->list();
+        QCOMPARE(files->count(), 2);
+        // Ctrl+A in the list picks every file.
+        files->setFocus();
+        QTest::keyClick(files, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(files->selectedItems().size(), 2);
+        // A picked row's name reads on the wash.
+        auto *name = files->itemWidget(files->item(0))->findChild<QLabel *>();
+        QCOMPARE(name->foregroundRole(), QPalette::HighlightedText);
+    }
+    // --- end shell
 
     void clipAutomationLanes() {
         multitrackWithClip();
@@ -3110,6 +3394,327 @@ private Q_SLOTS:
         const float hum = MallLife::hum(10.0, 1.0f);
         QVERIFY(hum > 0.8f && hum <= 1.0f);
     }
+
+    // --- shell-guide: Getting Started (src/dialogs/GuideDialog, GuideScenes)
+    void guideTourPagesAndThemePick() {
+        QSettings().remove("guide/seen");
+        QVERIFY(GuideDialog::tourDue());
+        GuideDialog::startTour(m_win);
+        QPointer<GuideDialog> g = GuideDialog::current();
+        QVERIFY(g && g->isVisible() && g->isTour());
+        QCOMPARE(g->windowTitle(), QStringLiteral("Getting Started"));
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+            g->grab().save(dir + "/guide-tour.png");
+        QVERIFY(g->pageCount() > 2);
+        // Page one offers the themes (none of the secret ones).
+        auto *combo = g->findChild<QComboBox *>("GuideTheme");
+        QVERIFY(combo && combo->isVisible());
+        QVERIFY(g->findChild<QLabel *>("GuidePickLabel"));
+        QStringList listed;
+        for (int i = 0; i < combo->count(); ++i)
+            if (!combo->itemData(i).toString().isEmpty())
+                listed << combo->itemData(i).toString();
+        QVERIFY(listed.contains("Analog"));
+        // Choosing a theme shows it at once.
+        const int at = combo->findData("Analog");
+        QVERIFY(at >= 0);
+        combo->setCurrentIndex(at);
+        Q_EMIT combo->activated(at);
+        QCOMPARE(Theme::instance()->current(), QStringLiteral("Analog"));
+        // Next: page two has no picker; Back returns; Done on the last page.
+        QTest::mouseClick(g->findChild<QPushButton *>("GuideNext"), Qt::LeftButton);
+        QApplication::processEvents();
+        QCOMPARE(g->page(), 1);
+        QVERIFY(!g->findChild<QComboBox *>("GuideTheme"));
+        QTest::mouseClick(g->findChild<QPushButton *>("GuideBack"), Qt::LeftButton);
+        QApplication::processEvents();
+        QCOMPARE(g->page(), 0);
+        QVERIFY(g->findChild<QComboBox *>("GuideTheme"));
+        g->setPage(g->pageCount() - 1);
+        auto *next = g->findChild<QPushButton *>("GuideNext");
+        QCOMPARE(next->text(), QStringLiteral("Done"));
+        QVERIFY(GuideDialog::tourDue());
+        QTest::mouseClick(next, Qt::LeftButton);
+        QApplication::processEvents();
+        QVERIFY(!GuideDialog::tourDue());
+        QVERIFY(!g || !g->isVisible());
+        // Skipping (closing the window) also ends it, with a word on where it is.
+        QSettings().remove("guide/seen");
+        GuideDialog::startTour(m_win);
+        QTRY_VERIFY(GuideDialog::current());
+        GuideDialog::current()->close();
+        QApplication::processEvents();
+        QVERIFY(!GuideDialog::tourDue());
+        QVERIFY(m_win->statusBar()->currentMessage().contains("Getting Started"));
+        QVERIFY(Theme::instance()->apply("System"));
+    }
+
+    void guideTopicsList() {
+        GuideDialog::showGuide(m_win);
+        QPointer<GuideDialog> g = GuideDialog::current();
+        QVERIFY(g && !g->isTour());
+        QCOMPARE(g->windowTitle(), QStringLiteral("Getting Started: Guide"));
+        auto *list = g->findChild<QListWidget *>("GuideTopics");
+        QVERIFY(list);
+        int sections = 0, topics = 0;
+        for (const af2::GuideSection &sec : af2::guide_sections()) {
+            ++sections;
+            topics += static_cast<int>(sec.topics.size());
+        }
+        QVERIFY(sections >= 5);
+        QCOMPARE(list->count(), sections + topics);
+        auto title = [&] { return g->findChild<QLabel *>("GuideTitle")->text(); };
+        const QString first = title();
+        QCOMPARE(first, QStringLiteral("Welcome to AudiForm 2"));
+        // A topic picked shows its words and picture.
+        QListWidgetItem *pick = nullptr;
+        for (int i = 0; i < list->count(); ++i)
+            if (list->item(i)->text() == QLatin1String("The Piano Roll"))
+                pick = list->item(i);
+        QVERIFY(pick);
+        list->setCurrentItem(pick);
+        QApplication::processEvents();
+        QCOMPARE(title(), QStringLiteral("The Piano Roll"));
+        QVERIFY(g->findChildren<QLabel *>("GuideStep").size() >= 3);
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+            g->grab().save(dir + "/guide-topics.png");
+        // The box brings the tour back at start-up.
+        auto *box = g->findChild<QCheckBox *>("GuideAtStart");
+        QSettings().setValue("guide/seen", true);
+        box->setChecked(true);
+        QVERIFY(GuideDialog::tourDue());
+        box->setChecked(false);
+        QVERIFY(!GuideDialog::tourDue());
+        // Take the Tour turns the same window into the tour.
+        QTest::mouseClick(g->findChild<QPushButton *>("GuideTourButton"), Qt::LeftButton);
+        QTRY_VERIFY(g->isTour());
+        QCOMPARE(g->page(), 0);
+        g->close();
+        QApplication::processEvents();
+    }
+
+    void guideScenesPaint() {
+        QImage img(580, 200, QImage::Format_ARGB32_Premultiplied);
+        for (const char *theme : {"System", "Analog"}) {
+            QVERIFY(Theme::instance()->apply(theme));
+            const GuideScenes::Colors th = GuideScenes::Colors::current();
+            for (const QString &name : GuideScenes::names())
+                for (double t : {0.0, 0.7, 2.9, 100.3}) {
+                    img.fill(Qt::transparent);
+                    QPainter p(&img);
+                    GuideScenes::draw(p, QRectF(0, 0, 580, 200), name, th, t);
+                    p.end();
+                    // Something is drawn besides the background.
+                    QSet<QRgb> colours;
+                    for (int y = 20; y < 180; y += 4)
+                        for (int x = 20; x < 560; x += 4)
+                            colours.insert(img.pixel(x, y));
+                    QVERIFY2(colours.size() > 2, qPrintable(name));
+                }
+        }
+        // Every tour page names a picture there is.
+        for (const af2::GuideTopic &t : af2::guide_tour())
+            QVERIFY(GuideScenes::names().contains(QString::fromUtf8(t.scene.data(), t.scene.size())));
+        QVERIFY(Theme::instance()->apply("System"));
+    }
+    // --- end shell-guide
+
+    // --- fx: effects, racks, plug-ins and AI separation, 2.3.0 -> 2.5.2
+    void fxEffectsMenuSearchesEffectsAndPlugins() {
+        // The Effects menu's search box lists what matches in place of the
+        // categories (upstream's fx_menu::effect_list).
+        auto *search = m_win->findChild<QLineEdit *>("FxSearch");
+        QVERIFY(search);
+        QVERIFY(m_win->findChild<QAction *>("Effect:af.reverb"));
+        QVERIFY(m_win->findChild<QMenu *>("FxNative"));
+        search->setText("reverb");
+        QAction *hit = m_win->findChild<QAction *>("FxHit:af.reverb");
+        QVERIFY(hit);
+        QVERIFY(hit->isEnabled());
+        QVERIFY(!qobject_cast<QWidget *>(m_win->findChild<QAction *>("Effect:af.reverb")->parent())->isHidden() ||
+                !m_win->findChild<QMenu *>("FxPlugins")->menuAction()->isVisible());
+        search->setText("zzzz no such effect");
+        QVERIFY(!m_win->findChild<QAction *>("FxHit:af.reverb"));
+        search->clear();
+        QVERIFY(m_win->findChild<QMenu *>("FxPlugins")->menuAction()->isVisible());
+        // The rack's list: what can't run live is there, greyed out.
+        multitrackWithClip();
+        auto *rack = m_win->findChild<RackPanel *>();
+        auto *rackSearch = rack->findChild<QLineEdit *>("RackFxSearch");
+        QVERIFY(rackSearch);
+        rackSearch->setText("normalize");
+        QAction *offline = rack->findChild<QAction *>("FxHit:normalize");
+        QVERIFY(offline);
+        QVERIFY(!offline->isEnabled());
+        QVERIFY(rack->findChild<QAction *>("RackEffect:af.reverb")->isEnabled());
+        // Native (Rust) plug-ins have their menu, with the folder's buttons.
+        auto *native = rack->findChild<QMenu *>("RackNative");
+        QVERIFY(native);
+        Q_EMIT native->aboutToShow();
+        QVERIFY(native->actions().size() >= 2);
+    }
+
+    void fxPluginDevicePanelSaysWhatIsMissing() {
+        multitrackWithClip();
+        const quint64 t = pr()->tracks()[0].id;
+        // A native plug-in that is not in the folder: kept, and its window
+        // says so (with the folder's button).
+        const int slot = s()->editor().rack_add(0, t, "native:com.example.gone");
+        QVERIFY(slot >= 0);
+        const af2::PluginFace f = s()->editor().rack_plugin_face(0, t, static_cast<uint32_t>(slot));
+        QCOMPARE(int(f.run), 3);
+        QVERIFY(f.native);
+        PluginControlsDialog dlg(s(), pr(), 0, t, slot, "Gone", m_win);
+        QCOMPARE(dlg.controlCount(), 0);
+        QVERIFY(dlg.findChild<PluginFace *>());
+        // A native library given for the run (AF2QT_NATIVE_PLUGIN, say the
+        // Drive example built from upstream/plugins/drive): its device panel.
+        const QString lib = qEnvironmentVariable("AF2QT_NATIVE_PLUGIN");
+        if (lib.isEmpty())
+            return;
+        const QString data = m_dir.filePath("native-data");
+        QDir().mkpath(data + "/plugins");
+        QFile::copy(lib, data + "/plugins/" + QFileInfo(lib).fileName());
+        const QByteArray d = data.toUtf8();
+        af2::native_init(rust::Str(d.constData(), static_cast<size_t>(d.size())));
+        QString id;
+        for (const af2::PluginEntry &p : af2::plugin_list())
+            if (QString::fromUtf8(p.format.data(), p.format.size()) == "Native")
+                id = QString::fromUtf8(p.id.data(), p.id.size());
+        QVERIFY(!id.isEmpty());
+        auto *rack = m_win->findChild<RackPanel *>();
+        rack->setTarget(0);
+        const int at = rack->addEffect(id, false);
+        QVERIFY(at >= 0);
+        PluginControlsDialog panel(s(), pr(), 0, t, at, "Native", m_win);
+        QVERIFY(panel.controlCount() > 0);
+        QVERIFY(panel.findChild<QComboBox *>("NativePresets"));
+        auto *knob = panel.findChild<QAbstractSlider *>("PluginKnob");
+        QVERIFY(knob);
+        knob->setValue(knob->maximum() / 4);
+        const af2::PluginFace after = s()->editor().rack_plugin_face(0, t, static_cast<uint32_t>(at));
+        bool moved = false;
+        for (const af2::PluginParam &p : after.params)
+            moved |= std::abs(p.value - 0.25) < 0.01;
+        QVERIFY(moved);
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            panel.show();
+            QApplication::processEvents();
+            panel.grab().save(dir + "/fx-native-device-panel.png");
+        }
+    }
+
+    void fxStemsPanelHasEnhanceModelsAndTheirSettings() {
+        m_win->findChild<QAction *>("AiStems")->trigger();
+        auto *panel = m_win->findChild<StemsPanel *>();
+        QVERIFY(panel);
+        auto *tabs = panel->findChild<QTabWidget *>();
+        QVERIFY(tabs);
+        auto *enhance = panel->findChild<QTreeWidget *>("StemModelsEnhance");
+        QVERIFY(enhance);
+        tabs->setCurrentWidget(enhance);
+        // Pick an Enhance model with an input cutoff (a super-resolution one).
+        QTreeWidgetItem *sr = nullptr;
+        for (const af2::SepModel &m : s()->editor().sep_models())
+            if (m.native && m.cutoff_max > m.cutoff_min)
+                for (int i = 0; i < enhance->topLevelItemCount() && !sr; ++i)
+                    if (enhance->topLevelItem(i)->data(0, Qt::UserRole).toString() ==
+                        QString::fromUtf8(m.id.data(), m.id.size()))
+                        sr = enhance->topLevelItem(i);
+        if (!sr)
+            QSKIP("upstream's catalogue has no super-resolution model");
+        enhance->setCurrentItem(sr);
+        auto *run = panel->findChild<QPushButton *>("StemsSeparate");
+        QCOMPARE(run->text(), QStringLiteral("Enhance"));
+        QVERIFY(panel->findChild<QLabel *>("StemsRunNote")->text().startsWith("Inside AudiForm 2"));
+        // The input cutoff shows, measured on the file in front.
+        QVERIFY(!panel->findChild<QWidget *>("StemsCutoff")->isHidden());
+        QVERIFY(panel->findChild<QLabel *>("StemsCutoffMeasured")->text().contains("kHz"));
+        // A separation model: Separate, and no cutoff.
+        auto *vocals = panel->findChild<QTreeWidget *>("StemModelsVocals");
+        tabs->setCurrentWidget(vocals);
+        QCOMPARE(run->text(), QStringLiteral("Separate"));
+        QVERIFY(panel->findChild<QWidget *>("StemsCutoff")->isHidden());
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            tabs->setCurrentWidget(enhance);
+            panel->findChild<QToolButton *>("StemsSettingsHead")->setChecked(true);
+            QApplication::processEvents();
+            panel->grab().save(dir + "/fx-stems-enhance.png");
+        }
+    }
+    // --- end fx
+
+    // --- multi: the Multitrack, 2.3.0 -> 2.5.2 (box, resets, layers, snapping, keys)
+    void multitrackBoxResetsAndLayers() {
+        multitrackWithClip();
+        QVERIFY(pr()->addFileClip(0, 1, 5.0));
+        QApplication::processEvents();
+        lanes()->setTool(MultitrackView::Move);
+        // The Move tool's box in empty space selects every clip it touches.
+        pr()->selectClip(-1);
+        drag(lanes(), at(0.3, 2, 0.5), at(6.0, 0, 0.2));
+        QCOMPARE(pr()->selectedClips().size(), 2);
+        QVERIFY(!pr()->hasSelection());
+        // A double-click on the gain handle puts it back to 0 dB, one step.
+        MtClip c = pr()->clips()[0];
+        QRectF r = lanes()->clipRect(c);
+        const QPoint g(static_cast<int>(r.center().x()), static_cast<int>(r.top() + 15 + 3));
+        drag(lanes(), g, g - QPoint(0, 30));
+        QVERIFY(pr()->clips()[0].gainDb > 2.0);
+        QTest::mouseDClick(lanes(), Qt::LeftButton, {}, g);
+        QVERIFY(QTest::qWaitFor([&] { return std::abs(pr()->clips()[0].gainDb) < 1e-6; }, 500));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Clip gain"));
+        // Two clips overlapping on one track make layers: the menu and the
+        // header's Layers key unfold them into bands.
+        const quint64 tid = pr()->tracks()[0].id;
+        QVERIFY(pr()->addFileClip(0, 0, 2.0));
+        QApplication::processEvents();
+        QCOMPARE(pr()->layerCount(tid), 2);
+        TrackHeader *h = m_win->multitrack()->headers()->header(0);
+        QVERIFY(QTest::qWaitFor([&] { return !h->layersButton()->isHidden(); }, 500));
+        h->layersButton()->click();
+        QApplication::processEvents();
+        QVERIFY(pr()->unfolded(tid));
+        QList<MtClip> on0;
+        for (const MtClip &k : pr()->clips())
+            if (k.track == 0)
+                on0 << k;
+        QCOMPARE(on0.size(), 2);
+        QCOMPARE(on0[0].layers, 2);
+        QVERIFY(lanes()->clipRect(on0[1]).bottom() <= lanes()->clipRect(on0[0]).top() + 1);
+        shot("multitrack-layers");
+        h->layersButton()->click();
+        QApplication::processEvents();
+        QVERIFY(!pr()->unfolded(tid));
+        // M, S and R keys.
+        QVERIFY(h->soloButton()->icon().isNull());
+    }
+
+    void multitrackSnappingChoices() {
+        Snapping::setRuler(true);
+        Snapping::setObjects(true);
+        Snapping::setStrength(Snapping::Normal);
+        QCOMPARE(Snapping::reach(8), 8.0);
+        Snapping::setStrength(Snapping::Strong);
+        QCOMPARE(Snapping::reach(8), 16.0);
+        QMenu m;
+        Snapping::fillMenu(&m);
+        QAction *objects = m.findChild<QAction *>("SnapObjects");
+        QVERIFY(objects && objects->isChecked());
+        objects->trigger();
+        QVERIFY(!Snapping::objects());
+        QCOMPARE(objects->text(), QCoreApplication::translate("Snapping", "Snap to Clips, Markers and Playhead"));
+        // The strip's Snapping button turns ruler marks off.
+        key(Qt::Key_2, Qt::AltModifier);
+        auto *b = m_win->multitrack()->findChild<QToolButton *>("StripSnap");
+        QVERIFY(b && b->isChecked());
+        b->click();
+        QVERIFY(!Snapping::ruler());
+        Snapping::setRuler(true);
+        Snapping::setObjects(true);
+        Snapping::setStrength(Snapping::Normal);
+    }
+    // --- end multi
 
 };
 

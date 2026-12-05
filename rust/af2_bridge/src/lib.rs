@@ -31,6 +31,7 @@ mod midi_in;
 mod themes;
 mod plugins;
 mod stems;
+mod native; // --- fx: native (Rust) plug-ins and plug-in device panels
 mod prefs;
 mod af1;
 mod analysis;
@@ -42,8 +43,28 @@ mod prerender;
 mod monitor;
 mod jingles; // theme start-up jingles (src/chrome/Jingles)
 use jingles::{jingle_frames, theme_file_bytes};
+mod i18n; // the interface's languages, upstream's translations (src/Translator)
+use i18n::{i18n_current, i18n_init, i18n_languages, i18n_system, i18n_tr};
 mod live; // live themes: day into night by the sun (src/Theme.cpp, src/chrome/Skin)
+// --- multi: the Multitrack's 2.4-2.5.2 additions (layers, box, resets, live takes)
+mod multi3;
+// --- end multi
 use live::{theme_live_key, theme_set_sky, theme_sun_elevation};
+// --- shell-guide: the Getting Started guide (src/dialogs/GuideDialog)
+mod guide;
+use guide::{guide_sections, guide_tour};
+// --- end shell-guide
+// --- wave: channel speakers (src/views; upstream speakers.rs, waveform.rs)
+mod wave;
+use wave::{dropouts_poll, speaker_names};
+// --- end wave
+// --- shell: keyboard shortcuts (src/dialogs/ShortcutsDialog; upstream keymap.rs)
+mod keymap;
+use keymap::{
+    keymap_audition_taken, keymap_commands, keymap_delete_preset, keymap_read_preset, keymap_upstream_text,
+    keymap_user_presets, keymap_write_preset,
+};
+// --- end shell
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
 use extras::{
@@ -56,6 +77,12 @@ use plugins::{
 };
 use prefs::audio_devices;
 use stems::sep_folders;
+// --- fx: separation and enhancement (2.5)
+use stems::{sep_consent, sep_tabs};
+use native::{native_count, native_errors, native_folder, native_init, native_preset_folder, native_presets};
+use racks::{fx_is_live, fx_search, fx_take_toast};
+use plugins::{plugin_set_show_twins, plugin_show_twins};
+// --- end fx
 use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use midi_in::midi_inputs;
 use af1::{af1_find, af1_find_in, af1_import_plugins, af1_settings};
@@ -437,6 +464,14 @@ mod ffi {
         missing: bool,
         /// A MIDI clip (its notes through `mt_midi_notes`).
         midi: bool,
+        // --- multi: unfolded layers (upstream layers.rs)
+        /// On an unfolded track: its layer (0 the bottom) of `layers`;
+        /// `layers` 0 on a folded track.
+        layer: u32,
+        layers: u32,
+        /// Wholly under the clips on top of it: nothing of it shows.
+        covered: bool,
+        // --- end multi
     }
 
     /// A note of a MIDI clip, in the clip's own beats.
@@ -591,6 +626,21 @@ mod ffi {
         author: String,
         licence: String,
         page: String,
+        // --- fx: separation and enhancement (2.5)
+        /// Runs inside AudiForm 2 (an Enhance model), not in the engine.
+        native: bool,
+        /// Super-resolution models: the input cutoffs taken, Hz (0, 0: none).
+        cutoff_min: f32,
+        cutoff_max: f32,
+        /// Diffusion models: the step counts offered (the middle one usual).
+        steps: Vec<u32>,
+        /// Upstream's tip for the model.
+        hover: String,
+        /// Its file no longer matches the published checksum.
+        stale: bool,
+        /// A copy is in Audiform's folder.
+        shared: bool,
+        // --- end fx
     }
 
     struct SepStatus {
@@ -607,6 +657,20 @@ mod ffi {
         source: String,
         /// Stems of clips are waiting: offer tracks for them.
         offer_tracks: bool,
+        // --- fx: separation and enhancement (2.5)
+        engine_version: String,
+        engine_size: String,
+        /// The downloaded engine is new enough for this version.
+        engine_ok: bool,
+        /// 0 not checked, 1 up to date, 2 a newer one is published.
+        engine_update: u8,
+        engine_shared: bool,
+        engine_removable: bool,
+        /// The graphics card failed: ask to go on with the processor.
+        ask_cpu: bool,
+        /// The running job's notes.
+        notes: String,
+        // --- end fx
     }
 
     /// A scanned plug-in. `id` is its effect id (`vst3:<class id>`).
@@ -619,16 +683,67 @@ mod ffi {
         enabled: bool,
         has_editor: bool,
         bundle: String,
+        // --- fx: formats (2.4/2.5)
+        /// VST3, VST2, CLAP or Native.
+        format: String,
+        /// The menus' group for its category (upstream's menu_group).
+        group: String,
+        /// Left out of menus: installed in a preferred format too.
+        hidden: bool,
+        // --- end fx
     }
 
     /// A plug-in control for the generic window: value 0..1; steps 0
     /// continuous, 1 a switch, more a stepped control.
+    // --- fx: the effects search, plug-in device panels
+    struct FxSearchHit {
+        id: String,
+        label: String,
+        /// Can be picked here (a rack takes only what runs live).
+        ok: bool,
+    }
+
+    #[derive(Default)]
+    struct FaceGroup {
+        /// "" when the list has no sections.
+        name: String,
+        /// Indices into the panel's params.
+        members: Vec<u32>,
+    }
+
+    /// A plug-in slot's device panel (upstream's plugin_face.rs).
+    #[derive(Default)]
+    struct PluginFace {
+        name: String,
+        maker: String,
+        kind: String,
+        version: String,
+        format: String,
+        /// 0 running, 1 starting, 2 stopped, 3 not installed.
+        run: u8,
+        failure: String,
+        /// Its delay in samples (-1 unknown).
+        latency: i32,
+        has_editor: bool,
+        native: bool,
+        params: Vec<PluginParam>,
+        groups: Vec<FaceGroup>,
+    }
+    // --- end fx
+
     struct PluginParam {
         id: u32,
         title: String,
         units: String,
         steps: i32,
         value: f64,
+        // --- fx: the device panel
+        /// Its name in its section, cut to fit under a knob.
+        short_name: String,
+        /// The value as the plug-in words it ("" when it doesn't).
+        text: String,
+        default_value: f64,
+        // --- end fx
     }
 
     #[derive(Default)]
@@ -698,6 +813,57 @@ mod ffi {
         settings: bool,
         plugins: u32,
         folders: u32,
+    }
+
+    // --- shell-guide: Getting Started topics (English; translated in Qt)
+    /// A guide topic: title, its picture (upstream's Scene name, such as
+    /// "Welcome"), what it is for, and its steps.
+    struct GuideTopic {
+        title: String,
+        scene: String,
+        intro: String,
+        steps: Vec<String>,
+    }
+
+    /// A group of topics in the guide's list.
+    struct GuideSection {
+        title: String,
+        topics: Vec<GuideTopic>,
+    }
+    // --- end shell-guide
+
+    // --- shell: keyboard shortcuts (upstream keymap.rs)
+    /// One of upstream's commands: its name in keymap files ("Save"), its
+    /// label and group (English), and its keys as Qt writes them in
+    /// AudiForm 2 Default and (when Audition has it) Audition Style.
+    struct KeyCommand {
+        id: String,
+        label: String,
+        group: String,
+        defaults: Vec<String>,
+        audition: Vec<String>,
+        in_audition: bool,
+    }
+
+    /// A command's keys in a preset.
+    struct KeyBinds {
+        id: String,
+        keys: Vec<String>,
+    }
+
+    /// A saved preset: the built-in set it started from ("AudiForm",
+    /// "Audition") and every command's keys.
+    struct KeyPreset {
+        found: bool,
+        base: String,
+        binds: Vec<KeyBinds>,
+    }
+    // --- end shell
+
+    /// A language: its code ("de", "pt-BR") and its name in itself.
+    struct LangEntry {
+        code: String,
+        name: String,
     }
 
     /// A theme in the list: its group ("" for the first, unheaded one).
@@ -941,6 +1107,33 @@ mod ffi {
         /// The internal frequency axis spectral selections are kept on.
         fn hz_to_u(hz: f64) -> f64;
         fn u_to_hz(u: f64) -> f64;
+        // --- wave: spectral selections and channel speakers (upstream 2.5.2)
+        /// The spectral display shown or hidden (a spectral selection
+        /// keeps effects to its sounds only while it shows).
+        fn set_spectral_shown(&mut self, on: bool);
+        /// Whether `t`, `u` lies in the spectral selection.
+        fn spec_covers(&self, t: f64, u: f64) -> bool;
+        /// Moving the selection by a drag from inside it (false: `t`, `u`
+        /// is outside it); it keeps its size in Hz.
+        fn spec_move_begin(&mut self, t: f64, u: f64) -> bool;
+        fn spec_move(&mut self, t: f64, u: f64);
+        fn spec_move_end(&mut self);
+        /// The selection's low and high edges in Hz ([] without one), and
+        /// typed in.
+        fn spec_freq_edges(&self) -> Vec<f64>;
+        fn spec_set_freq_edges(&mut self, lo: f64, hi: f64);
+        /// The speakers a channel can be given (index = WAV mask bit).
+        fn speaker_names() -> Vec<String>;
+        /// Whether the open file's channels can be given speakers.
+        fn speakers_assignable(&self) -> bool;
+        /// The speaker channel `k` is for, or -1.
+        fn channel_speaker(&self, k: u32) -> i32;
+        /// Channel `k` for speaker `bit` (the channels reorder), one undo step.
+        fn assign_speaker(&mut self, k: u32, bit: u32) -> bool;
+        /// Dropped sound for the status bar while a burst shows: [label,
+        /// meaning, count, ...]; empty otherwise (upstream dropouts.rs).
+        fn dropouts_poll() -> Vec<String>;
+        // --- end wave
 
         // --- Generate ---
         /// Generates into the file in front (a new one if none is open):
@@ -1261,11 +1454,29 @@ mod ffi {
         fn sep_status(&mut self) -> SepStatus;
         /// Err("download") when the engine or model must be downloaded
         /// first and `download` is false.
-        fn sep_separate(&mut self, id: &str, gpu: bool, overlap: u32, download: bool) -> Result<()>;
+        // --- fx: separation and enhancement (2.5): cutoff (Hz, <= 0 measured) and steps (0 usual)
+        fn sep_separate(
+            &mut self,
+            id: &str,
+            gpu: bool,
+            overlap: u32,
+            download: bool,
+            cutoff_hz: f32,
+            steps: u32,
+        ) -> Result<()>;
+        fn sep_tabs() -> Vec<String>;
+        fn sep_consent() -> &'static str;
+        fn sep_measured_cutoff(&mut self) -> f32;
+        fn sep_download_question(&mut self, id: &str) -> String;
+        fn sep_check_engine(&mut self);
+        fn sep_check_model(&mut self, id: &str) -> bool;
+        fn sep_use_cpu(&mut self, yes: bool);
+        fn sep_offer_text(&self) -> String;
+        // --- end fx
         fn sep_install_engine(&mut self);
         fn sep_download_model(&mut self, id: &str) -> bool;
-        fn sep_remove_model(&mut self, id: &str) -> Result<()>;
-        fn sep_remove_engine(&mut self) -> Result<()>;
+        fn sep_remove_model(&mut self, id: &str) -> Result<String>;
+        fn sep_remove_engine(&mut self) -> Result<String>;
         fn sep_cancel(&mut self);
         /// Answers the offer of tracks for separated clips.
         fn sep_add_tracks(&mut self, yes: bool) -> bool;
@@ -1293,6 +1504,31 @@ mod ffi {
         /// A plug-in slot's controls for the generic window.
         fn rack_plugin_params(&self, kind: u8, target: u64, slot: u32) -> Vec<PluginParam>;
         fn rack_plugin_set_param(&mut self, kind: u8, target: u64, slot: u32, id: u32, value: f64) -> bool;
+        // --- fx: device panels, native (Rust) plug-ins, the effects search
+        fn rack_plugin_face(&self, kind: u8, target: u64, slot: u32) -> PluginFace;
+        fn rack_plugin_value_text(&self, kind: u8, target: u64, slot: u32, id: u32, v: f64) -> String;
+        /// Starts a crashed plug-in slot again with its saved settings.
+        fn rack_plugin_reload(&mut self, kind: u8, target: u64, slot: u32) -> bool;
+        fn rack_native_load_preset(&mut self, kind: u8, target: u64, slot: u32, path: &str) -> Result<()>;
+        fn rack_native_save_preset(&self, kind: u8, target: u64, slot: u32, path: &str) -> Result<()>;
+        /// Loads the native plug-ins folder (`<data>/plugins`); once, at start.
+        fn native_init(data: &str);
+        fn native_folder() -> String;
+        fn native_errors() -> Vec<String>;
+        fn native_count() -> u32;
+        fn native_presets(effect: &str) -> Vec<String>;
+        fn native_preset_folder(effect: &str) -> String;
+        /// Loads native plug-ins added or rebuilt; what to tell the user.
+        fn native_reload(&mut self, asked: bool) -> String;
+        /// Crashes, delay changes, and rebuilt libraries (while not playing).
+        fn native_tick(&mut self, playing: bool) -> String;
+        fn plugin_show_twins() -> bool;
+        fn plugin_set_show_twins(on: bool);
+        fn fx_is_live(id: &str) -> bool;
+        fn fx_search(query: &str, live: bool) -> Vec<FxSearchHit>;
+        /// What the last effect could not do ("" for none), said once.
+        fn fx_take_toast() -> String;
+        // --- end fx
         fn mt_instrument_plugin(&self, track: u64) -> String;
 
         // --- 3D Space ---
@@ -1345,6 +1581,32 @@ mod ffi {
         /// The sun's height theme `name`'s blend would be for (NaN when
         /// it shows as it is): apply again when it changes.
         fn theme_live_key(data: &str, name: &str, elevation: f64, phase: &str) -> f64;
+
+        // --- Languages: upstream's translations (src/Translator) ---
+        /// Sets the data folder and shows `code` ("" = the system's language).
+        fn i18n_init(data: &str, code: &str);
+        fn i18n_current() -> String;
+        fn i18n_system() -> String;
+        fn i18n_languages() -> Vec<LangEntry>;
+        /// `english` translated; empty when there is no entry.
+        fn i18n_tr(english: &str) -> String;
+
+        // --- shell-guide: Getting Started (upstream's guide.rs in place)
+        fn guide_sections() -> Vec<GuideSection>;
+        fn guide_tour() -> Vec<GuideTopic>;
+        // --- end shell-guide
+
+        // --- shell: keyboard shortcuts (upstream keymap.rs; `data` is the data folder)
+        fn keymap_commands() -> Vec<KeyCommand>;
+        /// Every key Audition Style gives some command.
+        fn keymap_audition_taken() -> Vec<String>;
+        fn keymap_user_presets(data: &str) -> Vec<String>;
+        fn keymap_read_preset(data: &str, name: &str) -> KeyPreset;
+        fn keymap_write_preset(data: &str, name: &str, base: &str, binds: Vec<KeyBinds>) -> Result<()>;
+        fn keymap_delete_preset(data: &str, name: &str);
+        /// Qt's text for a key as upstream writes it ("" for none).
+        fn keymap_upstream_text(qt: &str) -> String;
+        // --- end shell
 
         // --- Theme start-up jingles and a theme file's own files (src/chrome) ---
         /// Frames `bytes` decode to as `ext` ("flac", "wav"...): 0 when they
@@ -1556,6 +1818,36 @@ mod ffi {
         /// Every tick: the inputs to monitor, the feedback guard, renders.
         fn mt_poll_live(self: &mut Editor) -> LivePoll;
     }
+
+    // --- multi: the Multitrack's 2.4-2.5.2 additions (multi3.rs, record.rs)
+    /// A take's stretch on a track while recording, in timeline seconds.
+    struct LiveTake {
+        track: u64,
+        take: u32,
+        start: f64,
+        end: f64,
+    }
+
+    extern "Rust" {
+        /// Clip drags with the snapping choices (`objects`: clips, markers
+        /// and the playhead; `step` > 0: ruler marks); `layer` the band
+        /// under the pointer on an unfolded track (-1 elsewhere).
+        fn mt_drag_move_snap(self: &mut Editor, t: f64, row: i32, layer: i32, tol: f64, step: f64, objects: bool);
+        fn mt_drag_trim_snap(self: &mut Editor, t: f64, tol: f64, step: f64, objects: bool);
+        /// The Move tool's box selection.
+        fn mt_select_clips(self: &mut Editor, ids: &[u64]);
+        /// Double-click on a handle: 0 fade in, 1 fade out, 2 gain.
+        fn mt_reset_handle(self: &mut Editor, clip: u64, which: u8) -> bool;
+        fn mt_layer_count(self: &Editor, track: u64) -> u32;
+        fn mt_unfolded(self: &Editor, track: u64) -> bool;
+        fn mt_toggle_layers(self: &mut Editor, track: u64) -> bool;
+        /// While recording onto tracks: the takes so far, per track.
+        fn mt_live_takes(self: &Editor) -> Vec<LiveTake>;
+        fn mt_live_peaks(self: &Editor, take: u32, t0: f64, per_col: f64, columns: u32) -> Vec<f32>;
+        /// What the last R punch while recording had to tell ("" nothing).
+        fn rec_take_message(self: &mut Editor) -> String;
+    }
+    // --- end multi
 }
 
 use ffi::{FileSummary, Peaks, SaveReport};

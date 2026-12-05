@@ -32,7 +32,7 @@ jobs:
         with:
           key: rust
       - name: Tests
-        run: cargo test -p af2_appcore -p af2_bridge
+        run: cargo test -p af2_appcore -p af2_bridge -p af2_upstream_app
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 

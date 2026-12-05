@@ -38,6 +38,7 @@ private:
     void refresh();
     void refreshSessions();
     void applyFilter();
+    void paintPicked();
 
     Session *m_session;
     Project *m_project;

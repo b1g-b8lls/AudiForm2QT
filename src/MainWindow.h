@@ -6,6 +6,7 @@
 #include <QList>
 #include <QMainWindow>
 #include <QPair>
+#include <functional>
 
 #include "Session.h"
 
@@ -212,4 +213,11 @@ private:
     QLabel *m_selectionLabel = nullptr;
     QLabel *m_deviceLabel = nullptr;
     QProgressBar *m_progress = nullptr;
+    // --- shell: the window around the editors (src/MainWindowShell.cpp)
+    void buildHelpMenu();  // Help, and the Discord button at the top row's right
+    void tagCommands();    // upstream's command names on the actions (keyboard shortcuts)
+    void buildCommands();  // upstream's commands with no menu item: keys only
+    QAction *command(const char *id, const QString &label, std::function<void()> run);
+    bool m_commandsBuilt = false;
+    // --- end shell
 };

@@ -50,8 +50,11 @@ pub fn plugins_init(data: &str) {
     });
 }
 
-fn entry(f: &af2_vst3::Found, instrument: bool, off: bool) -> PluginEntry {
+fn entry(f: &af2_vst3::Found, instrument: bool, off: bool, hidden: bool) -> PluginEntry {
     PluginEntry {
+        format: f.format_name().into(),
+        group: af2_appcore::fx::plugin_menu_group(&f.category()).into(),
+        hidden,
         id: format!("{}{}", af2_vst3::PREFIX, f.info.cid),
         name: f.label(),
         maker: f.maker(),
@@ -63,13 +66,29 @@ fn entry(f: &af2_vst3::Found, instrument: bool, off: bool) -> PluginEntry {
     }
 }
 
-/// Every scanned plug-in (effects, then instruments), with those turned off.
+/// Every scanned plug-in (effects, then instruments), with those turned
+/// off and the copies menus leave out (installed in a preferred format
+/// too: CLAP over VST3 over VST2), then the native (Rust) plug-ins.
 pub fn plugin_list() -> Vec<PluginEntry> {
     let reg = manager().registry();
+    let hidden = af2_upstream_app::plugin_view::hidden_in_menus(&reg.plugins);
+    let hid = |f: &af2_vst3::Found| hidden.contains(&f.info.cid.to_ascii_uppercase());
     let mut out: Vec<PluginEntry> =
-        reg.effects().into_iter().map(|f| entry(f, false, reg.is_disabled(&f.info.cid))).collect();
-    out.extend(reg.instruments().into_iter().map(|f| entry(f, true, reg.is_disabled(&f.info.cid))));
+        reg.effects().into_iter().map(|f| entry(f, false, reg.is_disabled(&f.info.cid), hid(f))).collect();
+    out.extend(reg.instruments().into_iter().map(|f| entry(f, true, reg.is_disabled(&f.info.cid), hid(f))));
+    // --- fx: native plug-ins (upstream's plugin_manager.rs lists them too)
+    out.extend(crate::native::entries(&|id| reg.is_disabled(id)));
     out
+}
+
+/// Whether menus list a plug-in's every format (upstream's "Show
+/// Duplicates in Other Formats").
+pub fn plugin_show_twins() -> bool {
+    af2_upstream_app::plugin_view::prefs().show_vst2_twins
+}
+
+pub fn plugin_set_show_twins(on: bool) {
+    af2_upstream_app::plugin_view::edit(|p| p.show_vst2_twins = on);
 }
 
 /// Bundles that could not be read, with why.
@@ -78,7 +97,8 @@ pub fn plugin_failed() -> Vec<String> {
 }
 
 pub fn plugin_set_enabled(id: &str, on: bool) {
-    if let Some(cid) = af2_vst3::cid_of(id) {
+    // A native plug-in is kept by its effect id in the same list.
+    if let Some(cid) = af2_vst3::cid_of(id).or(af2_core::plugin::is_native(id).then_some(id)) {
         manager().registry().set_disabled(cid, !on);
         let _ = manager().save_registry();
     }
@@ -140,6 +160,10 @@ pub fn plugin_scan_stop() {
 /// A slot's running copy: its settings now (what the plug-in's window
 /// changed) into the slot.
 fn capture(slot: &mut EffectSlot) {
+    if af2_core::plugin::is_native(&slot.effect) {
+        crate::native::capture(slot);
+        return;
+    }
     if !is_plugin(&slot.effect) {
         return;
     }
@@ -178,7 +202,11 @@ impl Editor {
     /// rack calls), slot `slot`. False when it has none or isn't running.
     pub(crate) fn rack_open_plugin_window(&mut self, kind: u8, target: u64, slot: u32, title: &str) -> bool {
         let Some(s) = self.rack_slot(kind, target, slot) else { return false };
-        if !is_plugin(&s.effect) || af2_appcore::fx::plugin_found(&s.effect).is_some_and(|f| !f.info.has_editor) {
+        // (A native plug-in has no window of the system's: its device panel.)
+        if !is_plugin(&s.effect)
+            || af2_core::plugin::is_native(&s.effect)
+            || af2_appcore::fx::plugin_found(&s.effect).is_some_and(|f| !f.info.has_editor)
+        {
             return false;
         }
         let rate = self.engine.as_ref().map_or(48_000, |e| e.rate);
@@ -191,28 +219,7 @@ impl Editor {
     /// copy, else as scanned; values as running, else as saved, else the
     /// control's default (0..1).
     pub(crate) fn rack_plugin_params(&self, kind: u8, target: u64, slot: u32) -> Vec<PluginParam> {
-        let Some(s) = self.rack_slot(kind, target, slot) else { return Vec::new() };
-        if !is_plugin(&s.effect) {
-            return Vec::new();
-        }
-        let d: PluginData = s.plugin_data();
-        let inst = manager().get(&d.inst).filter(|i| i.running());
-        let params = match &inst {
-            Some(i) if !i.params().is_empty() => i.params(),
-            _ => af2_appcore::fx::plugin_found(&s.effect).map(|f| f.info.params.clone()).unwrap_or_default(),
-        };
-        let saved: std::collections::HashMap<u32, f64> = d.pairs().into_iter().collect();
-        params
-            .into_iter()
-            .filter(|p| !p.hidden)
-            .map(|p| PluginParam {
-                id: p.id,
-                title: p.title.clone(),
-                units: p.units.clone(),
-                steps: p.steps,
-                value: inst.as_ref().and_then(|i| i.value(p.id)).or(saved.get(&p.id).copied()).unwrap_or(p.default),
-            })
-            .collect()
+        self.rack_plugin_face(kind, target, slot).params
     }
 
     /// Sets a plug-in control (0..1): to the running copy, and into the slot
@@ -220,7 +227,9 @@ impl Editor {
     pub(crate) fn rack_plugin_set_param(&mut self, kind: u8, target: u64, slot: u32, id: u32, value: f64) -> bool {
         let Some(s) = self.rack_slot(kind, target, slot) else { return false };
         let mut d: PluginData = s.plugin_data();
-        if let Some(i) = manager().get(&d.inst).filter(|i| i.running()) {
+        if af2_core::plugin::is_native(&s.effect) {
+            self.native_set_param(&s, id, value.clamp(0.0, 1.0));
+        } else if let Some(i) = manager().get(&d.inst).filter(|i| i.running()) {
             i.set_param(id, value.clamp(0.0, 1.0));
         }
         d.set_param(id, value.clamp(0.0, 1.0));
@@ -265,7 +274,7 @@ mod tests {
         // A plug-in that is not installed: a slot that says so, skipped by the mix.
         let slot = af2_appcore::fx::new_slot("vst3:0123456789ABCDEF0123456789ABCDEF");
         assert!(slot.plugin_data().inst.len() > 8);
-        assert_eq!(af2_appcore::fx::name(&slot.effect), "Missing plug-in");
+        assert_eq!(af2_appcore::fx::name(&slot.effect), "VST3 plug-in (not installed)");
         assert!(af2_appcore::fx::is_live(&slot.effect));
         let mut e = crate::new_editor_for_tests();
         e.set_multitrack(true);

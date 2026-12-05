@@ -4,6 +4,7 @@
 
 #include "Prefs.h"
 #include "Theme.h"
+#include "Translator.h"
 #include "Session.h"
 #include "chrome/Jingles.h" // Start-up: splash screens and jingles
 #include <QDoubleSpinBox>
@@ -19,6 +20,7 @@
 #include <QRadioButton>
 #include <QButtonGroup>
 #include <QComboBox>
+#include <QFileInfo>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGroupBox>
@@ -93,7 +95,7 @@ void PreferencesDialog::applySaved(Session *session) {
 }
 
 PreferencesDialog::PreferencesDialog(Session *session, QWidget *parent) : QDialog(parent), m_session(session) {
-    setWindowTitle(tr("Preferences"));
+    setWindowTitle(tr("Settings")); // --- shell: upstream 2.5 calls it Settings
     resize(640, 420);
     m_pages = new QListWidget(this);
     m_pages->setObjectName("PreferencesPages");
@@ -277,6 +279,19 @@ QWidget *PreferencesDialog::generalPage() {
 QWidget *PreferencesDialog::appearancePage() {
     auto *page = new QWidget(this);
     auto *v = new QVBoxLayout(page);
+    // --- shell: Interface Size (upstream's ui_scale), applied at start through QT_SCALE_FACTOR
+    {
+        QGroupBox *zg = group(page, v, tr("Interface Size"));
+        auto *zoom = new QComboBox(zg);
+        zoom->setObjectName("PrefInterfaceSize");
+        zoom->setMaximumWidth(110);
+        for (double z : Prefs::uiScales())
+            zoom->addItem(QStringLiteral("%1%").arg(qRound(z * 100)), z);
+        zg->layout()->addWidget(zoom);
+        zg->layout()->addWidget(note(zg, tr("Makes everything in the window bigger or smaller. Ctrl+Plus, Ctrl+Minus and Ctrl+0 change it too.")));
+        zg->layout()->addWidget(note(zg, tr("Takes effect when the app starts again.")));
+    }
+    // --- end shell
     QGroupBox *g = group(page, v, tr("Theme"));
     m_theme = new QComboBox(g);
     m_theme->setObjectName("PrefTheme");
@@ -284,6 +299,26 @@ QWidget *PreferencesDialog::appearancePage() {
         m_theme->addItem(t.group.isEmpty() ? t.name : QStringLiteral("%1 — %2").arg(t.group, t.name), t.name);
     g->layout()->addWidget(m_theme);
     g->layout()->addWidget(note(g, tr("Also in View > Theme, with Save Current Theme As and Import.")));
+    // --- Language (upstream's Settings > Appearance > Language): AudiForm
+    // 2's own translations, through src/Translator.
+    {
+        QGroupBox *lg = group(page, v, tr("Language"));
+        auto *lang = new QComboBox(lg);
+        lang->setObjectName("PrefLanguage");
+        auto u = [](const rust::String &t) { return QString::fromUtf8(t.data(), static_cast<qsizetype>(t.size())); };
+        const QString sys = u(af2::i18n_system());
+        QString sysName = sys;
+        for (const af2::LangEntry &l : af2::i18n_languages())
+            if (u(l.code) == sys)
+                sysName = u(l.name);
+        lang->addItem(tr("System (%1)").arg(sysName), QString());
+        for (const af2::LangEntry &l : af2::i18n_languages())
+            lang->addItem(u(l.name), u(l.code));
+        lang->setCurrentIndex(std::max(0, lang->findData(Translator::preference())));
+        lg->layout()->addWidget(lang);
+        lg->layout()->addWidget(note(lg, tr("AudiForm 2's translations. Takes effect when the app starts again.")));
+    }
+    // --- end Language
     v->addStretch();
     return page;
 }
@@ -477,6 +512,22 @@ QWidget *PreferencesDialog::autosavePage() {
     bf->addRow(tr("Keep the newest:"), m_keep);
     auto *bnote = new QLabel(tr("In a Backups folder beside the session."), back);
     bf->addRow(bnote);
+    // --- shell: one-file backups note and Show Backups Folder (upstream 2.5)
+    {
+        auto *pack = new QLabel(tr("A one-file session's backup holds only its session part, a few KB: its audio stays in the session file, and audio a later save leaves out is kept beside the backups while one still needs it. File > Restore From Backup... opens one as a new session."), back);
+        pack->setWordWrap(true);
+        bf->addRow(pack);
+        const QString session = qs(m_session->editor().mt_session_path());
+        const QString dir = session.isEmpty() ? QString() : QFileInfo(session).absolutePath() + QStringLiteral("/Backups");
+        auto *show = new QPushButton(tr("Show Backups Folder"), back);
+        show->setObjectName("PrefShowBackups");
+        const bool has = !dir.isEmpty() && QFileInfo(dir).isDir();
+        show->setEnabled(has);
+        show->setToolTip(has ? tr("The Backups folder beside the session in front") : tr("The session in front has no backups yet"));
+        connect(show, &QPushButton::clicked, this, [dir] { QDesktopServices::openUrl(QUrl::fromLocalFile(dir)); });
+        bf->addRow(show);
+    }
+    // --- end shell
     connect(m_backups, &QCheckBox::toggled, m_keep, &QWidget::setEnabled);
 
     auto *wave = new QGroupBox(tr("Saving in the Waveform editor"), page);
@@ -624,6 +675,8 @@ void PreferencesDialog::load() {
     m_backups->setChecked(s.value("prefs/backups", kBackups).toBool());
     m_keep->setValue(s.value("prefs/backupsKeep", kKeep).toInt());
     m_keep->setEnabled(m_backups->isChecked());
+    if (auto *zoom = findChild<QComboBox *>(QStringLiteral("PrefInterfaceSize"))) // --- shell: Interface Size
+        zoom->setCurrentIndex(std::max(0, zoom->findData(Prefs::uiScale())));
     // The device choice as saved: listed first so it's selected.
     const af2::DeviceSetup d = savedSetup();
     m_output->addItem(QString(), qs(d.output));
@@ -644,6 +697,8 @@ bool PreferencesDialog::apply() {
     s.setValue("prefs/onefile", m_storageGroup->checkedId() == 1);
     s.setValue("prefs/mediaFolder", m_mediaFolder->text().trimmed().isEmpty() ? QStringLiteral("Audio") : m_mediaFolder->text().trimmed());
     configureMedia(m_session);
+    if (auto *lang = findChild<QComboBox *>(QStringLiteral("PrefLanguage"))) // the language
+        Translator::setPreference(lang->currentData().toString());
     const QString theme = m_theme->currentData().toString();
     if (!theme.isEmpty() && theme != Theme::instance()->current())
         Theme::instance()->apply(theme);
@@ -654,6 +709,8 @@ bool PreferencesDialog::apply() {
     s.setValue("prefs/autosaveMinutes", m_minutes->value());
     s.setValue("prefs/backups", m_backups->isChecked());
     s.setValue("prefs/backupsKeep", m_keep->value());
+    if (auto *zoom = findChild<QComboBox *>(QStringLiteral("PrefInterfaceSize"))) // --- shell: Interface Size
+        s.setValue("prefs/uiScale", zoom->currentData().toDouble());
     configureAutosave(m_session);
 
     af2::DeviceSetup d;

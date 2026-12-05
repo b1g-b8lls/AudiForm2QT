@@ -43,7 +43,14 @@ pub struct Multi {
     pub prerender: crate::prerender::Prerender,
     /// Input monitoring's feedback guard and the headers' live states.
     pub live: crate::monitor::Live,
+    /// When the playing mix was last rebuilt for an edit (notes being
+    /// dragged rebuild it at most every [`DRAG_REBUILD`]).
+    pub sent_at: Option<std::time::Instant>,
 }
+
+/// How often the playing mix is rebuilt while notes are dragged
+/// (upstream's state.rs DRAG_REBUILD).
+pub const DRAG_REBUILD: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl Default for Multi {
     fn default() -> Self {
@@ -54,6 +61,7 @@ impl Default for Multi {
             meters: Vec::new(),
             untitled: 0,
             writing: Default::default(),
+            sent_at: None,
             parked: Vec::new(),
             auto_crossfade: true,
             link_crossfades: true,
@@ -147,6 +155,11 @@ impl Editor {
         docs.sort();
         docs.hash(&mut h);
         self.multi.prerender.version.hash(&mut h);
+        // What a recording silences is part of the mix (see heard_session).
+        if let Some((tracks, at)) = self.recording_cut() {
+            tracks.hash(&mut h);
+            at.to_bits().hash(&mut h);
+        }
         ProgramKey::Mix(h.finish())
     }
 
@@ -226,6 +239,20 @@ impl Editor {
     pub(crate) fn mt_edited(&mut self, changed: bool) -> bool {
         if changed && self.multitrack {
             if self.is_playing() {
+                let p = self.project();
+                // Clips on the move are heard where they were until they
+                // are dropped; notes being dragged rebuild the mix a few
+                // times a second, not on every move (upstream 2.4/2.5.2).
+                if p.is_some_and(|p| p.moving_clips()) {
+                    return changed;
+                }
+                let now = std::time::Instant::now();
+                if p.is_some_and(|p| p.dragging_notes())
+                    && self.multi.sent_at.is_some_and(|t| now.duration_since(t) < DRAG_REBUILD)
+                {
+                    return changed;
+                }
+                self.multi.sent_at = Some(now);
                 self.refresh_program();
                 self.live_strips();
             } else {
@@ -473,7 +500,10 @@ impl Editor {
         let Some(p) = self.project() else { return Vec::new() };
         let mut out = Vec::new();
         for (ti, t) in p.session.tracks.iter().enumerate() {
-            for c in &t.clips {
+            let unfolded = p.layers.unfolded(&p.session, ti);
+            let ls = af2_appcore::layers::layers(&t.clips);
+            let n = ls.iter().max().map_or(1, |m| m + 1) as u32;
+            for (ci, c) in t.clips.iter().enumerate() {
                 let channels = p.session.media(c.media).map_or(0, |m| m.channels as u32);
                 out.push(ClipInfo {
                     id: c.id,
@@ -494,6 +524,9 @@ impl Editor {
                     channels,
                     missing: self.media_buffer(c.media).is_none(),
                     midi: false,
+                    layer: if unfolded { ls[ci] as u32 } else { 0 },
+                    layers: if unfolded { n } else { 0 },
+                    covered: !unfolded && af2_appcore::overlap::wholly_covered(&t.clips, ci),
                 });
             }
             for c in &t.midi {
@@ -647,6 +680,7 @@ impl Editor {
         Snap {
             tol: tol.max(0.0),
             ruler_step: (step > 0.0).then_some(step),
+            objects: true,
         }
     }
 

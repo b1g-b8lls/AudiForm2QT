@@ -4,24 +4,25 @@
 
 #include <QDialog>
 
+class PluginFace;
 class Project;
 class Session;
 
-// A plug-in slot's generic controls (after AudiForm 2's): one control per
-// plug-in parameter (switches as check boxes, the rest as sliders over
-// 0..1), searchable; for plug-ins without a window of their own, or when
-// it can't open. Values go to the running copy and are kept in the slot.
+// A plug-in slot's window when it has none of its own (or it can't open
+// here), and every native (Rust) plug-in's: the device panel (after
+// AudiForm 2's plugin_face.rs), with the slot's power switch. Values go to
+// the running copy and are kept in the slot.
 class PluginControlsDialog : public QDialog {
     Q_OBJECT
 public:
     PluginControlsDialog(Session *session, Project *project, int kind, quint64 target, int slot, const QString &title,
                          QWidget *parent = nullptr);
-    int controlCount() const { return m_count; }
+    int controlCount() const;
+    // Asks where, then saves a native slot's settings as a preset
+    // (upstream's native_plugins::save_preset).
+    static void saveNativePreset(Session *session, int kind, quint64 target, int slot, const QString &effect,
+                                 QWidget *parent);
 
 private:
-    Session *m_session;
-    Project *m_project;
-    int m_kind, m_slot;
-    quint64 m_target;
-    int m_count = 0;
+    PluginFace *m_face;
 };

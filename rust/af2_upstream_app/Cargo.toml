@@ -1,0 +1,18 @@
+[package]
+name = "af2_upstream_app"
+description = "AudiForm 2's egui-free interface code, compiled in place from upstream/app/src"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+af2-core = { path = "../../upstream/crates/af2-core" }
+af2-engine = { path = "../../upstream/crates/af2-engine" }
+af2-vst3 = { path = "../../upstream/crates/af2-vst3" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+miniz_oxide = "0.8"
+
+[build-dependencies]
+miniz_oxide = "0.8"

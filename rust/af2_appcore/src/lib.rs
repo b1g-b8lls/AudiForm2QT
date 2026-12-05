@@ -11,6 +11,9 @@ pub mod autosave;
 pub mod channels;
 pub mod chapters;
 pub mod fx;
+pub mod plugin_face; // --- fx: the device panel's layout (upstream plugin_face.rs)
+pub mod keymap; // --- shell: keyboard shortcut presets (upstream keymap.rs)
+pub mod layers; // --- multi: unfolded layers (upstream layers.rs)
 pub mod diagnostics;
 mod doc;
 pub mod overlap;
@@ -22,6 +25,7 @@ pub mod record;
 pub mod separate;
 pub mod session_pack;
 pub mod spec_sel;
+pub mod speakers;
 pub mod spoken;
 pub mod synth_params;
 pub mod spectral;

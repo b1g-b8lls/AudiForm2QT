@@ -69,6 +69,7 @@
 #include "multitrack/SpacePanel.h"
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
+#include "fx/EffectMenu.h" // --- fx
 #include "widgets/StemsPanel.h"
 #include "widgets/AnalysisPanels.h"
 #include "widgets/DiagnosticsPanel.h"
@@ -85,6 +86,7 @@
 #include "widgets/RackPanel.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
+#include "widgets/DropoutsLabel.h" // wave
 #include "views/TimeView.h"
 #include "views/WaveformEditor.h"
 #include "widgets/FileInfoPanel.h"
@@ -206,9 +208,7 @@ MainWindow::MainWindow(QWidget *parent)
                                   : a == m_playAction || a == m_pauseAction || a == m_loopAction ? "accent"
                                                                                                  : "text");
 
-    QMenu *help = menuBar()->addMenu(tr("&Help"));
-    help->addAction(tr("&About AudiForm2QT"), this, &MainWindow::showAbout);
-    help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
+    buildHelpMenu();
 
     connect(m_session, &Session::playingChanged, this, [this](bool playing) {
         m_playAction->setChecked(playing);
@@ -434,8 +434,8 @@ void MainWindow::buildEditMenu() {
     m_toolBar->addAction(m_pasteAction);
     m_toolBar->addSeparator();
     m->addSeparator();
-    menuAction(m, tr("&Keyboard Shortcuts…"), {}, this, [this] { openShortcuts(); })->setObjectName("KeyboardShortcuts");
-    QAction *prefs = menuAction(m, tr("Pre&ferences…"), QKeySequence(QKeySequence::Preferences), this,
+    menuAction(m, tr("&Keyboard Shortcuts…"), QKeySequence(Qt::ALT | Qt::Key_K), this, [this] { openShortcuts(); })->setObjectName("KeyboardShortcuts");
+    QAction *prefs = menuAction(m, tr("Se&ttings…"), QKeySequence(QKeySequence::Preferences), this,
                                 [this] { openPreferences(); });
     prefs->setObjectName("Preferences");
     prefs->setMenuRole(QAction::PreferencesRole);
@@ -569,6 +569,23 @@ void MainWindow::buildViewMenu() {
 void MainWindow::runEffect(const QString &id) {
     const QByteArray b = id.toUtf8();
     const rust::Str rid(b.constData(), static_cast<size_t>(b.size()));
+    // --- fx: a plug-in goes into the rack shown (the selected track's, or
+    // the file's in the Waveform editor) and opens (upstream's pick_effect).
+    if (id.startsWith(QStringLiteral("vst3:")) || id.startsWith(QStringLiteral("native:"))) {
+        if (!m_session->isMultitrack() && !m_session->isLoaded()) {
+            statusBar()->showMessage(tr("Open a file first."), 5000);
+            return;
+        }
+        if (auto *dock = findChild<QDockWidget *>("RackDock")) {
+            dock->show();
+            dock->raise();
+        }
+        if (m_session->isMultitrack())
+            m_rack->setTarget(0);
+        m_rack->addEffect(id, true);
+        return;
+    }
+    // --- end fx
     if (m_session->isMultitrack()) {
         // In the Multitrack an effect goes into the selected track's rack.
         bool live = false;
@@ -611,14 +628,10 @@ void MainWindow::buildEffectsMenu() {
         m->addAction(str(e.name), this, [this, id] { runEffect(id); });
     }
     m->addSeparator();
-    for (const af2::FxCategory &c : af2::fx_menu()) {
-        QMenu *sub = m->addMenu(str(c.name));
-        for (const af2::FxEntry &e : c.entries) {
-            const QString id = str(e.id);
-            QAction *a = sub->addAction(str(e.name) + QStringLiteral("…"), this, [this, id] { runEffect(id); });
-            a->setObjectName(QStringLiteral("Effect:") + id);
-        }
-    }
+    // --- fx: upstream's one effect list (fx_menu::effect_list): the search,
+    // the categories, CLAP/VST3/VST2, Native (Rust), the Plug-In Manager.
+    EffectMenu::fill(m, false, [this](const QString &id) { runEffect(id); });
+    // --- end fx
     m->addSeparator();
     QMenu *gen = m->addMenu(tr("&Generate"));
     menuAction(gen, tr("&Noise…"), {}, this, [this] {
@@ -666,11 +679,8 @@ void MainWindow::buildEffectsMenu() {
         }
     });
     m->addSeparator();
-    QAction *pm = m->addAction(tr("Audio &Plug-in Manager…"), this, [this] {
-        PluginManagerDialog dlg(this);
-        dlg.exec();
-    });
-    pm->setObjectName("PluginManager");
+    // --- fx: the Plug-In Manager is in the effect list above
+    // --- end fx
     buildFavorites(m);
     QAction *stemsAct = m->addAction(tr("AI &Stems (Audio Separation)…"), this, [this] {
         if (auto *d = findChild<QDockWidget *>("StemsDock")) {
@@ -1139,7 +1149,7 @@ void MainWindow::buildToolsBar() {
          Chrome::Glyph::Box},
         {SpectralTools::LassoSelect, "Lasso", "Lasso Select: draw around a sound in the spectrum (Shift adds)", {},
          Chrome::Glyph::Lasso},
-        {SpectralTools::BrushSelect, "Brush", "Brush Select: paint over a sound in the spectrum (Shift adds)", {},
+        {SpectralTools::BrushSelect, "Brush", "Brush Select: paint over a sound in the spectrum (Shift adds, Alt erases, the wheel sizes the brush)", {},
          Chrome::Glyph::Brush},
         {SpectralTools::SpotRepair, "Spot Repair", "Spot Repair: paint over a sound; it is repaired when you let go",
          {}, Chrome::Glyph::Spot},
@@ -1149,20 +1159,36 @@ void MainWindow::buildToolsBar() {
         a->setObjectName(QStringLiteral("Tool%1").arg(int(e.tool)));
         a->setToolTip(tr(e.tip));
         a->setCheckable(true);
-        a->setChecked(e.tool == tools->tool());
         if (!e.key.isEmpty())
             a->setShortcut(e.key);
         m_tools->addAction(a);
         m_waveOnly << a;
         const SpectralTools::Tool t = e.tool;
-        connect(a, &QAction::triggered, tools, [tools, t] { tools->setTool(t); });
+        // --- wave: the spectrum's tool lit beside the waveform's own (Time,
+        // always on); a click on the lit one turns it off (upstream ui.rs
+        // spectral_tools, 2.5.2).
+        connect(a, &QAction::triggered, tools, [tools, t] { tools->pick(t); });
+        // --- end wave
     }
-    connect(tools, &SpectralTools::toolChanged, this, [this](SpectralTools::Tool t) {
-        if (QAction *a = m_tools->actions().value(int(t)))
-            a->setChecked(true);
+    // --- wave: Time and the spectrum's tool both lit
+    m_tools->setExclusive(false);
+    auto syncTools = [this, tools] {
+        for (QAction *a : m_tools->actions()) {
+            const int t = a->objectName().mid(4).toInt();
+            a->setChecked(t == SpectralTools::TimeSelect || t == int(tools->tool()));
+        }
+    };
+    syncTools();
+    connect(tools, &SpectralTools::toolChanged, this, [this, syncTools](SpectralTools::Tool t) {
+        syncTools();
+        // --- end wave
         m_brushAction->setVisible(t == SpectralTools::BrushSelect || t == SpectralTools::SpotRepair);
         m_spectralViewAction->setChecked(m_editor->isSpectralVisible());
     });
+    // --- wave: a click on a lit button unchecks it before pick() runs
+    for (QAction *a : m_tools->actions())
+        connect(a, &QAction::triggered, this, syncTools);
+    // --- end wave
 
     // Harmonic selection: copies of each shape at whole multiples of its
     // frequency, whichever are ticked.
@@ -1238,7 +1264,7 @@ void MainWindow::buildDocks() {
     setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
-    setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea); // Levels under the Editor only (upstream 2.5)
     m_viewMenu->addSeparator();
 
     // The Mixer and the Piano Roll: tabs beside the editor.
@@ -1292,13 +1318,21 @@ void MainWindow::buildDocks() {
     addDock(tr("Spectrum"), "SpectrumDock", new SpectrumPanel(m_session), Qt::RightDockWidgetArea);
     addDock(tr("Statistics"), "StatisticsDock", new StatisticsPanel(m_session), Qt::RightDockWidgetArea);
     addDock(tr("Levels"), "LevelsDock", new LevelsPanel(m_session), Qt::BottomDockWidgetArea);
-    addDock(tr("Range"), "RangeDock", range, Qt::BottomDockWidgetArea);
+    addDock(tr("Range"), "RangeDock", range, Qt::RightDockWidgetArea);
     addDock(tr("3D Space"), "SpaceDock", new SpacePanel(m_project), Qt::RightDockWidgetArea);
     addDock(tr("AI Stems"), "StemsDock", new StemsPanel(m_session), Qt::RightDockWidgetArea);
     addDock(tr("Diagnostics"), "DiagnosticsDock", new DiagnosticsPanel(m_session), Qt::RightDockWidgetArea)->hide();
     connect(m_session, &Session::separationReady, this, [this] {
-        const bool yes = QMessageBox::question(this, tr("Separated Tracks"),
-                                               tr("Add the stems as new tracks under the clip's track?")) == QMessageBox::Yes;
+        // --- fx: upstream's question (app/src/separation.rs)
+        const rust::String text = m_session->editor().sep_offer_text();
+        QMessageBox box(QMessageBox::Question, tr("Add as new tracks?"),
+                        QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size())), QMessageBox::NoButton, this);
+        QPushButton *add = box.addButton(tr("Add Tracks"), QMessageBox::AcceptRole);
+        box.addButton(tr("Files Only"), QMessageBox::RejectRole);
+        box.setDefaultButton(add);
+        box.exec();
+        const bool yes = box.clickedButton() == add;
+        // --- end fx
         if (m_session->editor().sep_add_tracks(yes))
             m_project->notifyEdited();
     });
@@ -1341,6 +1375,9 @@ void MainWindow::buildStatusBar() {
     m_infoLabel = new QLabel(this);
     m_infoLabel->setObjectName("SessionInfo");
     statusBar()->addPermanentWidget(m_selectionLabel);
+    // --- wave: dropped sound, just left of the file or session info (upstream dropouts.rs)
+    statusBar()->addPermanentWidget(new DropoutsLabel(this));
+    // --- end wave
     statusBar()->addPermanentWidget(m_infoLabel);
     statusBar()->addPermanentWidget(m_deviceLabel);
     for (auto sig : {&Session::loaded, &Session::currentChanged, &Session::audioChanged, &Session::documentsChanged})
@@ -1443,28 +1480,44 @@ void MainWindow::buildTransportBar() {
     button(m_loopAction);
     h->addStretch(1);
 
-    auto textButton = [bar, h](const QString &text, QAction *a) {
+    // The zoom buttons, as upstream's (ui.rs ZoomGlyph): left to right,
+    // taller and shorter tracks (Multitrack), amplitude in and out, time in
+    // and out, Zoom Out Full, Zoom to Selection; each a drawn magnifier.
+    auto zoomButton = [bar, h](Chrome::Glyph g, const QString &tip, const char *name) {
         auto *b = new QToolButton(bar);
-        b->setText(text);
-        b->setToolTip(a->text().remove('&'));
-        connect(b, &QToolButton::clicked, a, &QAction::trigger);
+        b->setObjectName(QLatin1String(name));
+        b->setIcon(Chrome::icon(g));
+        b->setIconSize(QSize(24, 16));
+        b->setMinimumSize(28, 22);
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        b->setToolTip(tip);
         h->addWidget(b);
         return b;
     };
-    for (auto [text, factor, tip] : {std::tuple{QStringLiteral("H+"), 1.25, tr("Taller tracks")},
-                                     std::tuple{QStringLiteral("H\u2212"), 0.8, tr("Shorter tracks")}}) {
-        auto *b = new QToolButton(bar);
-        b->setText(text);
-        b->setToolTip(tip);
+    for (auto [g, factor, tip, name] :
+         {std::tuple{Chrome::Glyph::ZoomTracksIn, 1.25, tr("Taller Tracks (Alt+=)"), "ZoomTracksIn"},
+          std::tuple{Chrome::Glyph::ZoomTracksOut, 0.8, tr("Shorter Tracks (Alt+-)"), "ZoomTracksOut"}}) {
+        QToolButton *b = zoomButton(g, tip, name);
         const double f = factor;
         connect(b, &QToolButton::clicked, m_multi, [this, f] { m_multi->scaleTrackHeights(f); });
-        h->addWidget(b);
         m_multiOnlyWidgets << b;
     }
-    m_waveOnlyWidgets << textButton(QStringLiteral("A+"), m_ampInAction)
-                      << textButton(QStringLiteral("A−"), m_ampOutAction);
-    for (QAction *a : {m_zoomInAction, m_zoomOutAction, m_zoomSelAction, m_zoomFullAction})
-        button(a);
+    for (auto [g, a, tip, name] :
+         {std::tuple{Chrome::Glyph::ZoomAmpIn, m_ampInAction, tr("Amplitude In (display only)"), "ZoomAmpIn"},
+          std::tuple{Chrome::Glyph::ZoomAmpOut, m_ampOutAction, tr("Amplitude Out (display only)"), "ZoomAmpOut"},
+          std::tuple{Chrome::Glyph::ZoomTimeIn, m_zoomInAction, tr("Zoom In (=)"), "ZoomTimeIn"},
+          std::tuple{Chrome::Glyph::ZoomTimeOut, m_zoomOutAction, tr("Zoom Out (-)"), "ZoomTimeOut"},
+          std::tuple{Chrome::Glyph::ZoomOutFull, m_zoomFullAction, tr("Zoom Out Full (|)"), "ZoomOutFull"},
+          std::tuple{Chrome::Glyph::ZoomToSelection, m_zoomSelAction, tr("Zoom to Selection"), "ZoomToSelection"}}) {
+        QToolButton *b = zoomButton(g, tip, name);
+        QAction *act = a;
+        connect(b, &QToolButton::clicked, act, &QAction::trigger);
+        // Follows its command's enabled state (Zoom to Selection needs one).
+        b->setEnabled(act->isEnabled());
+        connect(act, &QAction::changed, b, [b, act] { b->setEnabled(act->isEnabled()); });
+        if (act == m_ampInAction || act == m_ampOutAction)
+            m_waveOnlyWidgets << b;
+    }
 
     static_cast<QVBoxLayout *>(m_editorPage->layout())->addWidget(bar);
     updateTime();
@@ -1827,6 +1880,10 @@ void MainWindow::updateActions() {
     for (QAction *a : {m_cutAction, m_copyAction, m_deleteAction, m_cropAction, m_silenceAction, m_zoomSelAction})
         a->setEnabled(sel);
     m_pasteAction->setEnabled(loaded && m_session->hasClipboard());
+    // --- wave: Delete removes a spectral selection's area (upstream delete_key)
+    if (m_session->hasSpecSelection())
+        m_deleteAction->setEnabled(true);
+    // --- end wave
     const bool spec = m_session->hasSpecSelection() && !m_session->isSpecBusy();
     for (QAction *a : std::as_const(m_specActions))
         a->setEnabled(spec);

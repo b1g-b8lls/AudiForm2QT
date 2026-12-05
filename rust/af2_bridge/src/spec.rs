@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
-use af2_appcore::spec_sel::{self, Drawing, Edges, Resize, SPoint, Tool};
+use af2_appcore::spec_sel::{self, Drawing, Edges, Move, Resize, SPoint, Tool};
 use af2_appcore::spectral::FreqScale;
 use af2_core::AudioBuffer;
 use af2_dsp::spectral_edit::Action;
@@ -42,6 +42,8 @@ pub struct SpecState {
     fft: usize,
     drawing: Option<Drawing>,
     resize: Option<Resize>,
+    /// The selection being moved by a drag from inside it.
+    moving: Option<Move>,
     job: Option<SpecJob>,
     audition: Option<Audition>,
     /// A play waiting for the audition: (from, to, looping).
@@ -54,6 +56,7 @@ impl Default for SpecState {
             fft: 2048,
             drawing: None,
             resize: None,
+            moving: None,
             job: None,
             audition: None,
             pending_play: None,
@@ -81,6 +84,7 @@ impl SpecState {
         }
         self.drawing = None;
         self.resize = None;
+        self.moving = None;
     }
 }
 
@@ -110,6 +114,59 @@ impl Editor {
 
     pub(crate) fn set_spectral_fft(&mut self, fft: u32) {
         self.spec.fft = (fft as usize).clamp(512, 8192);
+        // Effects kept to a spectral selection use it too.
+        let f = self.spec.fft;
+        self.docs.iter_mut().for_each(|d| d.edit_fft = f);
+    }
+
+    /// The spectral display shown or hidden: a spectral selection keeps
+    /// effects to its sounds only while it shows (upstream's Doc::spectral).
+    pub(crate) fn set_spectral_shown(&mut self, on: bool) {
+        self.docs.iter_mut().for_each(|d| d.spectral = on);
+    }
+
+    /// Whether `t`, `u` lies in the spectral selection (not erased).
+    pub(crate) fn spec_covers(&self, t: f64, u: f64) -> bool {
+        self.doc().is_some_and(|d| d.spec_sel.covers(SPoint { t, u }))
+    }
+
+    /// Starts moving the selection by a drag from `t`, `u` inside it;
+    /// false (nothing starts) when the point is outside it.
+    pub(crate) fn spec_move_begin(&mut self, t: f64, u: f64) -> bool {
+        self.spec.moving = self.doc().and_then(|d| Move::begin(&d.spec_sel, SPoint { t, u }));
+        self.spec.moving.is_some()
+    }
+
+    /// The grabbed point to `t`, `u`: the selection moves with it, its
+    /// size in Hz kept, inside the file and below the top of the spectrum.
+    pub(crate) fn spec_move(&mut self, t: f64, u: f64) {
+        let ny = self.nyquist();
+        let Some(mv) = &self.spec.moving else { return };
+        let Some(dur) = self.doc().map(|d| d.duration()) else { return };
+        let regions = mv.moved(SPoint { t, u }, dur, ny);
+        if let Some(d) = self.doc_mut() {
+            d.spec_sel.regions = regions;
+            d.spec_sel.bump();
+        }
+    }
+
+    pub(crate) fn spec_move_end(&mut self) {
+        self.spec.moving = None;
+    }
+
+    /// The selection's low and high edges in Hz; empty without one.
+    pub(crate) fn spec_freq_edges(&self) -> Vec<f64> {
+        self.doc()
+            .and_then(|d| d.spec_sel.freq_edges())
+            .map_or_else(Vec::new, |(lo, hi)| vec![lo, hi])
+    }
+
+    /// The selection's low and high edges typed in: its shapes stretched
+    /// along frequency to fit between them.
+    pub(crate) fn spec_set_freq_edges(&mut self, lo: f64, hi: f64) {
+        if let Some(d) = self.doc_mut() {
+            d.spec_sel.set_freq_edges(lo, hi);
+        }
     }
 
     pub(crate) fn spec_is_empty(&self) -> bool {
@@ -144,6 +201,7 @@ impl Editor {
         let tool = match tool {
             0 => Tool::Box,
             1 => Tool::Lasso,
+            3 => Tool::Erase,
             _ => Tool::Brush,
         };
         let Some(d) = self.doc_mut() else { return };
@@ -172,6 +230,7 @@ impl Editor {
     pub(crate) fn spec_clear(&mut self) {
         self.spec.drawing = None;
         self.spec.resize = None;
+        self.spec.moving = None;
         if let Some(d) = self.doc_mut() {
             d.spec_sel.clear();
         }
@@ -245,11 +304,13 @@ impl Editor {
         }
         let regions = d.spec_sel.regions.clone();
         let buf = d.buf().clone();
+        // Only the channels switched on (soloed) are edited.
+        let on = d.chans.on();
         let progress = Arc::new(AtomicU32::new(0));
         let p2 = progress.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let r = spec_sel::process(&buf, &regions, fft, act, &mut |f| {
+            let r = spec_sel::process_on(&buf, &regions, fft, act, &on, &mut |f| {
                 p2.store(f.to_bits(), Ordering::Relaxed)
             });
             let _ = tx.send(r);
@@ -455,5 +516,41 @@ mod tests {
         e.spec_begin(1, 0.3, hz_to_u(800.0), 0.0, 0.0, false, 1 << 1);
         assert!(!e.spec_end());
         assert!(e.spec_is_empty());
+    }
+
+    #[test]
+    fn a_selection_moves_from_inside_and_takes_typed_edges() {
+        let mut e = editor_with_tone();
+        e.spec_begin(0, 0.2, hz_to_u(500.0), 0.0, 0.0, false, 1 << 1);
+        e.spec_extend(0.6, hz_to_u(1500.0));
+        e.spec_end();
+        assert!(!e.spec_move_begin(1.0, hz_to_u(1000.0)), "outside");
+        assert!(e.spec_covers(0.4, hz_to_u(1000.0)));
+        assert!(e.spec_move_begin(0.4, hz_to_u(1000.0)));
+        e.spec_move(0.9, hz_to_u(2000.0));
+        e.spec_move_end();
+        let b = e.spec_bounds();
+        assert!((b.t0 - 0.7).abs() < 1e-9 && (b.t1 - 1.1).abs() < 1e-9);
+        let edges = e.spec_freq_edges();
+        assert!((edges[0] - 1500.0).abs() < 1e-6 && (edges[1] - 2500.0).abs() < 1e-6, "{edges:?}");
+        e.spec_set_freq_edges(100.0, 3000.0);
+        let edges = e.spec_freq_edges();
+        assert!((edges[0] - 100.0).abs() < 1e-6 && (edges[1] - 3000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_alt_brush_stroke_takes_away_and_a_lone_one_selects_nothing() {
+        let mut e = editor_with_tone();
+        e.spec_begin(3, 0.5, hz_to_u(1000.0), 0.05, 0.3, false, 1 << 1);
+        e.spec_extend(0.7, hz_to_u(1000.0));
+        assert!(!e.spec_end());
+        assert!(e.spec_is_empty());
+        e.spec_begin(0, 0.2, hz_to_u(500.0), 0.0, 0.0, false, 1 << 1);
+        e.spec_extend(1.0, hz_to_u(2000.0));
+        e.spec_end();
+        e.spec_begin(3, 0.6, hz_to_u(1000.0), 0.05, 0.3, false, 1 << 1);
+        e.spec_extend(0.62, hz_to_u(1000.0));
+        assert!(e.spec_end(), "the box stays");
+        assert!(!e.spec_covers(0.61, hz_to_u(1000.0)) && e.spec_covers(0.3, hz_to_u(1000.0)));
     }
 }

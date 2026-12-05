@@ -11,6 +11,11 @@
 #include "chrome/Jingles.h"
 #include "chrome/Pointers.h"
 #include "Brand.h"
+#include "Translator.h"
+#include "Prefs.h"
+#include "dialogs/GuideDialog.h"
+#include <QSettings>
+#include <cmath>
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -23,6 +28,14 @@ int main(int argc, char *argv[]) {
             args.push_back(rust::String(argv[i]));
         af2::plugin_main(std::move(args));
     }
+    // --- shell: Interface Size (Settings > Appearance), before the app exists
+    if (qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR")) {
+        const double z = QSettings(QStringLiteral("AudiForm2QT"), QStringLiteral("AudiForm2QT"))
+                             .value("prefs/uiScale", 1.0).toDouble();
+        if (z >= 0.5 && z <= 3.0 && std::abs(z - 1.0) > 1e-3)
+            qputenv("QT_SCALE_FACTOR", QByteArray::number(z));
+    }
+    // --- end shell
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("AudiForm2QT"));
     QApplication::setOrganizationName(QStringLiteral("AudiForm2QT"));
@@ -32,6 +45,11 @@ int main(int argc, char *argv[]) {
     {
         const QByteArray data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation).toUtf8();
         af2::plugins_init(rust::Str(data.constData(), static_cast<size_t>(data.size())));
+        // --- fx: native (Rust) plug-ins, from <data>/plugins
+        af2::native_init(rust::Str(data.constData(), static_cast<size_t>(data.size())));
+        // --- end fx
+        // AudiForm 2's languages, before any window is built.
+        Translator::install(QString::fromUtf8(data));
     }
 
     QCommandLineParser parser;
@@ -46,6 +64,7 @@ int main(int argc, char *argv[]) {
     parser.addOption(screenshot);
     parser.process(app);
 
+    Prefs::carryBackupsOn(); // --- shell: backups on, once, for old settings
     MainWindow window;
     window.show();
     // --- Start-up chrome (src/chrome): the theme's own pointers app-wide, and
@@ -60,6 +79,10 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(0, &window, [&window] {
             window.offerRecovery();
             window.offerAf1();
+            // --- shell: the first-run tour (upstream's guide.rs)
+            if (GuideDialog::tourDue())
+                GuideDialog::startTour(&window);
+            // --- end shell
         });
     for (const QString &file : parser.positionalArguments())
         window.openFile(file);

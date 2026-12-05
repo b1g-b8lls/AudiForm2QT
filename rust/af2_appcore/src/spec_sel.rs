@@ -45,7 +45,14 @@ pub enum Region {
     /// A closed outline (even-odd fill).
     Lasso(Vec<SPoint>),
     /// A stroke of round dabs, radius `rt` seconds by `ru` axis units.
-    Brush { pts: Vec<SPoint>, rt: f64, ru: f64 },
+    /// `erase`: painted with Alt, it takes its area out of the shapes
+    /// drawn before it.
+    Brush {
+        pts: Vec<SPoint>,
+        rt: f64,
+        ru: f64,
+        erase: bool,
+    },
 }
 
 impl Region {
@@ -54,7 +61,7 @@ impl Region {
         let (pts, rt, ru): (Vec<SPoint>, f64, f64) = match self {
             Region::Box { a, b } => (vec![*a, *b], 0.0, 0.0),
             Region::Lasso(p) => (p.clone(), 0.0, 0.0),
-            Region::Brush { pts, rt, ru } => (pts.clone(), *rt, *ru),
+            Region::Brush { pts, rt, ru, .. } => (pts.clone(), *rt, *ru),
         };
         if pts.is_empty() {
             return None;
@@ -66,12 +73,17 @@ impl Region {
         Some((b.0 - rt, b.1 + rt, b.2 - ru, b.3 + ru))
     }
 
+    /// An Alt brush stroke, which takes away instead of adding.
+    pub fn erases(&self) -> bool {
+        matches!(self, Region::Brush { erase: true, .. })
+    }
+
     /// Whether the shape covers anything at all.
     pub fn usable(&self) -> bool {
         match self {
             Region::Box { a, b } => (a.t - b.t).abs() > 1e-9 && (a.u - b.u).abs() > 1e-9,
             Region::Lasso(p) => p.len() >= 3,
-            Region::Brush { pts, rt, ru } => !pts.is_empty() && *rt > 0.0 && *ru > 0.0,
+            Region::Brush { pts, rt, ru, .. } => !pts.is_empty() && *rt > 0.0 && *ru > 0.0,
         }
     }
 }
@@ -119,6 +131,59 @@ impl SpecSel {
 
     pub fn bump(&mut self) {
         self.version = NEXT_VERSION.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The selection's lowest and highest frequency, in Hz.
+    pub fn freq_edges(&self) -> Option<(f64, f64)> {
+        let (_, _, u0, u1) = self.bounds()?;
+        Some((u_to_hz(u0).max(0.0), u_to_hz(u1).max(0.0)))
+    }
+
+    /// Moves the selection's low and high edges to `lo` and `hi` Hz, its
+    /// shapes stretched along frequency to fit between them (a box's
+    /// edges are simply set).
+    pub fn set_freq_edges(&mut self, lo: f64, hi: f64) {
+        let Some((_, _, u0, u1)) = self.bounds() else { return };
+        let (n0, n1) = (hz_to_u(lo.min(hi)), hz_to_u(lo.max(hi)));
+        if n1 - n0 < 1e-6 || u1 - u0 < 1e-9 {
+            return;
+        }
+        let s = (n1 - n0) / (u1 - u0);
+        let map = |u: f64| n0 + (u - u0) * s;
+        for r in &mut self.regions {
+            match r {
+                Region::Box { a, b } => {
+                    a.u = map(a.u);
+                    b.u = map(b.u);
+                }
+                Region::Lasso(pts) => pts.iter_mut().for_each(|p| p.u = map(p.u)),
+                Region::Brush { pts, ru, .. } => {
+                    pts.iter_mut().for_each(|p| p.u = map(p.u));
+                    *ru *= s;
+                }
+            }
+        }
+        self.bump();
+    }
+
+    /// Whether any shape adds to the selection (erase strokes alone
+    /// select nothing).
+    pub fn adds_anything(&self) -> bool {
+        self.regions.iter().any(|r| !r.erases() && r.usable())
+    }
+
+    /// Whether point `p` is in the selection (in a shape, not erased).
+    pub fn covers(&self, p: SPoint) -> bool {
+        let mut iv = Vec::new();
+        let mut inside = false;
+        for r in &self.regions {
+            iv.clear();
+            row_intervals(r, p.u, &mut iv);
+            if iv.iter().any(|&(a, b)| p.t >= a && p.t <= b) {
+                inside = !r.erases();
+            }
+        }
+        inside
     }
 
     /// `harm` as long as `regions` (missing ones: shapes of their own).
@@ -193,6 +258,7 @@ impl SpecSel {
     pub fn bounds(&self) -> Option<(f64, f64, f64, f64)> {
         self.regions
             .iter()
+            .filter(|r| !r.erases())
             .filter_map(Region::bounds)
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1), a.2.min(b.2), a.3.max(b.3)))
     }
@@ -226,7 +292,7 @@ fn row_intervals(r: &Region, u: f64, out: &mut Vec<(f64, f64)>) {
                 out.push((w[0], w[1]));
             }
         }
-        Region::Brush { pts, rt, ru } => {
+        Region::Brush { pts, rt, ru, .. } => {
             if *rt <= 0.0 || *ru <= 0.0 {
                 return;
             }
@@ -304,25 +370,28 @@ pub fn rasterise(regions: &[Region], times: &[f64], us: &[f64]) -> Vec<f32> {
     };
     let mut iv = Vec::new();
     for (row, &u) in us.iter().enumerate() {
-        iv.clear();
+        // In drawing order, so an erase stroke takes away only what was
+        // drawn before it.
         for r in regions {
+            iv.clear();
             row_intervals(r, u, &mut iv);
-        }
-        let line = &mut out[row * cols..(row + 1) * cols];
-        for &(t0, t1) in &iv {
-            let i0 = times.partition_point(|&x| x < t0);
-            let i1 = times.partition_point(|&x| x <= t1);
-            if i0 < i1 {
-                line[i0..i1].iter_mut().for_each(|v| *v = 1.0);
-            } else if t1 >= times[0] - half && t0 <= times[cols - 1] + half {
-                let mid = (t0 + t1) / 2.0;
-                let i = times.partition_point(|&x| x < mid).min(cols - 1);
-                let j = if i > 0 && (times[i - 1] - mid).abs() < (times[i] - mid).abs() {
-                    i - 1
-                } else {
-                    i
-                };
-                line[j] = 1.0;
+            let set = if r.erases() { 0.0 } else { 1.0 };
+            let line = &mut out[row * cols..(row + 1) * cols];
+            for &(t0, t1) in &iv {
+                let i0 = times.partition_point(|&x| x < t0);
+                let i1 = times.partition_point(|&x| x <= t1);
+                if i0 < i1 {
+                    line[i0..i1].iter_mut().for_each(|v| *v = set);
+                } else if t1 >= times[0] - half && t0 <= times[cols - 1] + half {
+                    let mid = (t0 + t1) / 2.0;
+                    let i = times.partition_point(|&x| x < mid).min(cols - 1);
+                    let j = if i > 0 && (times[i - 1] - mid).abs() < (times[i] - mid).abs() {
+                        i - 1
+                    } else {
+                        i
+                    };
+                    line[j] = set;
+                }
             }
         }
     }
@@ -412,25 +481,68 @@ fn harmonic_shift(r: &Region, from: f64, to: f64) -> Region {
     let Some(c) = centre_hz(r) else {
         return r.clone();
     };
-    let d = c / from * (to - from);
+    shifted(r, 0.0, c / from * (to - from))
+}
+
+/// `r` moved `dt` seconds and `dhz` Hz: every point keeps its distance
+/// in Hz from the others, so the shape keeps its size in Hz (on a
+/// logarithmic display it looks smaller higher up).
+pub fn shifted(r: &Region, dt: f64, dhz: f64) -> Region {
     let mv = |p: &SPoint| SPoint {
-        t: p.t,
-        u: hz_to_u((u_to_hz(p.u) + d).max(0.0)),
+        t: p.t + dt,
+        u: hz_to_u((u_to_hz(p.u) + dhz).max(0.0)),
     };
     match r {
         Region::Box { a, b } => Region::Box { a: mv(a), b: mv(b) },
         Region::Lasso(v) => Region::Lasso(v.iter().map(mv).collect()),
-        Region::Brush { pts, rt, ru } => Region::Brush {
+        Region::Brush { pts, rt, ru, erase } => Region::Brush {
+            erase: *erase,
             pts: pts.iter().map(mv).collect(),
             rt: *rt,
             // The same height in Hz around each dab's new place.
             ru: {
                 let mid = pts.iter().map(|p| p.u).sum::<f64>() / pts.len().max(1) as f64;
                 let half = (u_to_hz(mid + ru) - u_to_hz(mid - ru)) / 2.0;
-                let m = u_to_hz(mid) + d;
+                let m = u_to_hz(mid) + dhz;
                 ((hz_to_u(m + half) - hz_to_u((m - half).max(0.0))) / 2.0).max(1e-4)
             },
         },
+    }
+}
+
+/// Moving the whole selection by dragging inside it.
+#[derive(Debug, Clone)]
+pub struct Move {
+    pub orig: Vec<Region>,
+    /// Where the drag began: seconds and Hz.
+    pub t: f64,
+    pub hz: f64,
+}
+
+impl Move {
+    /// A drag starting at `p`: Some when `p` is in the selection.
+    pub fn begin(sel: &SpecSel, p: SPoint) -> Option<Move> {
+        sel.covers(p).then(|| Move {
+            orig: sel.regions.clone(),
+            t: p.t,
+            hz: u_to_hz(p.u),
+        })
+    }
+
+    /// The selection moved so the point grabbed is at `to`, kept inside a
+    /// file `dur` long and below `ny` Hz.
+    pub fn moved(&self, to: SPoint, dur: f64, ny: f64) -> Vec<Region> {
+        let sel = SpecSel {
+            regions: self.orig.clone(),
+            ..Default::default()
+        };
+        let Some((t0, t1, u0, u1)) = sel.bounds() else {
+            return self.orig.clone();
+        };
+        let (lo, hi) = (u_to_hz(u0).max(0.0), u_to_hz(u1));
+        let dt = (to.t - self.t).clamp(-t0, (dur - t1).max(-t0));
+        let dhz = (u_to_hz(to.u) - self.hz).clamp(-lo, (ny - hi).max(-lo));
+        self.orig.iter().map(|r| shifted(r, dt, dhz)).collect()
     }
 }
 
@@ -541,6 +653,7 @@ pub fn outline(mask: &[f32], cols: usize, rows: usize) -> Vec<[(f32, f32); 2]> {
 }
 
 /// The edit itself: every channel, one at a time.
+#[cfg(test)]
 pub fn process(
     buf: &AudioBuffer,
     regions: &[Region],
@@ -548,12 +661,29 @@ pub fn process(
     action: Action,
     progress: &mut dyn FnMut(f32),
 ) -> Option<AudioBuffer> {
+    let all: Vec<usize> = (0..buf.num_channels()).collect();
+    process_on(buf, regions, fft, action, &all, progress)
+}
+
+/// The edit on the channels `on` only (those switched on, or soloed);
+/// the others keep their audio.
+pub fn process_on(
+    buf: &AudioBuffer,
+    regions: &[Region],
+    fft: usize,
+    action: Action,
+    on: &[usize],
+    progress: &mut dyn FnMut(f32),
+) -> Option<AudioBuffer> {
     let grid = edit_grid(regions, buf.rate as f64, buf.frames(), fft)?;
-    let nch = buf.num_channels();
+    let nch = on.len().max(1);
     let mut out = buf.clone();
     let mut changed = false;
-    for ch in 0..nch {
-        let mut p = |f: f32| progress((ch as f32 + f) / nch as f32);
+    for (i, &ch) in on.iter().enumerate() {
+        if ch >= buf.num_channels() {
+            continue;
+        }
+        let mut p = |f: f32| progress((i as f32 + f) / nch as f32);
         if let Some((first, seg)) = edit_channel(&buf.channels[ch], &grid, action, &mut p) {
             out.channels[ch][first..first + seg.len()].copy_from_slice(&seg);
             changed = true;
@@ -593,6 +723,8 @@ pub enum Tool {
     Lasso,
     /// Brush Select, and Spot Repair (which paints the same way).
     Brush,
+    /// Brush Select with Alt: paints the selection away.
+    Erase,
 }
 
 /// A shape being drawn: which one it is and the harmonics it takes.
@@ -615,16 +747,17 @@ impl SpecSel {
         add: bool,
         harmonics: HarmSet,
     ) -> Drawing {
-        if !add {
+        if !add && tool != Tool::Erase {
             self.clear();
         }
         self.push(match tool {
             Tool::Box => Region::Box { a: p, b: p },
             Tool::Lasso => Region::Lasso(vec![p]),
-            Tool::Brush => Region::Brush {
+            Tool::Brush | Tool::Erase => Region::Brush {
                 pts: vec![p],
                 rt: rt.max(1e-6),
                 ru: ru.max(1e-4),
+                erase: tool == Tool::Erase,
             },
         });
         Drawing {
@@ -655,6 +788,10 @@ impl SpecSel {
             self.truncate(d.base);
         } else {
             self.finish(d.base, d.harmonics);
+        }
+        if !self.adds_anything() {
+            // Erased to nothing (or only erase strokes): no selection.
+            self.clear();
         }
         !self.is_empty()
     }
@@ -753,7 +890,8 @@ impl Resize {
                     b: map(b),
                 },
                 Region::Lasso(v) => Region::Lasso(v.iter().map(map).collect()),
-                Region::Brush { pts, rt, ru } => Region::Brush {
+                Region::Brush { pts, rt, ru, erase } => Region::Brush {
+                    erase: *erase,
                     pts: pts.iter().map(map).collect(),
                     rt: (rt * st).max(1e-6),
                     ru: (ru * sf).max(1e-4),
@@ -830,12 +968,98 @@ mod tests {
         assert!(on(&l, 1, 1) && on(&l, 7, 2) && on(&l, 2, 7));
         assert!(!on(&l, 6, 6));
         let s = rasterise(
-            &[Region::Brush { pts: vec![p(1.0, 5.0), p(8.0, 5.0)], rt: 1.5, ru: 1.5 }],
+            &[Region::Brush { pts: vec![p(1.0, 5.0), p(8.0, 5.0)], rt: 1.5, ru: 1.5, erase: false }],
             &times,
             &us,
         );
         assert!(on(&s, 4, 5) && on(&s, 4, 4) && on(&s, 4, 6) && on(&s, 0, 5));
         assert!(!on(&s, 4, 7) && !on(&s, 4, 3) && !on(&s, 9, 7));
+    }
+
+    #[test]
+    fn an_erase_stroke_takes_away_only_what_was_drawn_before_it() {
+        let times: Vec<f64> = (0..10).map(|i| i as f64).collect();
+        let us = [5.0];
+        let p = |t, u| SPoint { t, u };
+        let bx = Region::Box { a: p(0.5, 0.5), b: p(8.5, 8.5) };
+        let erase = Region::Brush { pts: vec![p(4.0, 5.0)], rt: 0.6, ru: 1.2, erase: true };
+        let m = rasterise(&[bx.clone(), erase.clone()], &times, &us);
+        assert_eq!(&m[2..7], &[1.0, 1.0, 0.0, 1.0, 1.0]);
+        assert_eq!(m[4], 0.0);
+        assert_eq!(m[2], 1.0);
+        // Drawn after the erase stroke, a box is whole.
+        let m = rasterise(&[erase.clone(), bx.clone()], &times, &us);
+        assert_eq!(m[4], 1.0);
+        let mut sel = SpecSel::default();
+        sel.push(bx);
+        sel.push(erase);
+        assert!(sel.adds_anything());
+        assert!(sel.covers(p(2.0, 5.0)) && !sel.covers(p(4.0, 5.0)));
+        // The bounds are the box's: the stroke adds nothing.
+        assert_eq!(sel.bounds().unwrap().0, 0.5);
+        // Erasing alone leaves nothing.
+        let mut only = SpecSel::default();
+        let d = only.begin(Tool::Erase, p(3.0, 3.0), 1.0, 1.0, false, HARM_OFF);
+        only.extend(&d, p(4.0, 3.0), 20_000.0);
+        assert!(!only.end(&d));
+        assert!(only.is_empty());
+    }
+
+    #[test]
+    fn typed_edges_move_a_box_and_stretch_other_shapes() {
+        let mut sel = SpecSel::default();
+        sel.push(Region::Box { a: sp(0.1, 1000.0), b: sp(0.5, 4000.0) });
+        let (lo, hi) = sel.freq_edges().unwrap();
+        assert!((lo - 1000.0).abs() < 1e-6 && (hi - 4000.0).abs() < 1e-6);
+        let v = sel.version;
+        sel.set_freq_edges(200.0, 8000.0);
+        assert_ne!(sel.version, v, "the picture redraws");
+        let (lo, hi) = sel.freq_edges().unwrap();
+        assert!((lo - 200.0).abs() < 1e-6 && (hi - 8000.0).abs() < 1e-6, "{lo} {hi}");
+        let (t0, t1, _, _) = sel.bounds().unwrap();
+        assert_eq!((t0, t1), (0.1, 0.5));
+        sel.push(Region::Brush { pts: vec![sp(0.2, 500.0)], rt: 0.01, ru: 0.2, erase: false });
+        sel.set_freq_edges(100.0, 10_000.0);
+        let (lo, hi) = sel.freq_edges().unwrap();
+        assert!((lo - 100.0).abs() < 1e-6 && (hi - 10_000.0).abs() < 1e-6, "{lo} {hi}");
+    }
+
+    #[test]
+    fn a_moved_selection_keeps_its_size_in_hz_and_stays_inside() {
+        let mut sel = SpecSel::default();
+        sel.push(Region::Box { a: sp(1.0, 1000.0), b: sp(2.0, 2000.0) });
+        assert!(Move::begin(&sel, sp(0.5, 1500.0)).is_none(), "outside: no move");
+        let mv = Move::begin(&sel, sp(1.5, 1500.0)).unwrap();
+        let regions = mv.moved(sp(2.5, 5500.0), 10.0, 24_000.0);
+        let moved = SpecSel { regions, ..Default::default() };
+        let (t0, t1, _, _) = moved.bounds().unwrap();
+        let (lo, hi) = moved.freq_edges().unwrap();
+        assert!((t0 - 2.0).abs() < 1e-9 && (t1 - 3.0).abs() < 1e-9);
+        assert!((lo - 5000.0).abs() < 1e-6 && (hi - 6000.0).abs() < 1e-6, "{lo} {hi}");
+        // Dragged far off: stops at the start and the top.
+        let regions = mv.moved(sp(-50.0, 90_000.0), 10.0, 24_000.0);
+        let moved = SpecSel { regions, ..Default::default() };
+        let (t0, t1, _, _) = moved.bounds().unwrap();
+        let (_, hi) = moved.freq_edges().unwrap();
+        assert!(t0.abs() < 1e-9 && (t1 - 1.0).abs() < 1e-9);
+        assert!(hi <= 24_000.0 + 1e-6, "{hi}");
+    }
+
+    #[test]
+    fn edits_leave_the_channels_switched_off_alone() {
+        let n = 48_000;
+        let tone: Vec<f32> = (0..n)
+            .map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 1000.0 / 48_000.0).sin() * 0.5)
+            .collect();
+        let mut buf = AudioBuffer::new(48_000, 3, n);
+        for ch in &mut buf.channels {
+            ch.copy_from_slice(&tone);
+        }
+        let sel = vec![Region::Box { a: sp(0.25, 500.0), b: sp(0.75, 2000.0) }];
+        let out = process_on(&buf, &sel, 2048, Action::Gain(0.0), &[1], &mut |_| {}).unwrap();
+        assert_eq!(out.channels[0], buf.channels[0]);
+        assert_eq!(out.channels[2], buf.channels[2]);
+        assert_ne!(out.channels[1], buf.channels[1]);
     }
 
     #[test]

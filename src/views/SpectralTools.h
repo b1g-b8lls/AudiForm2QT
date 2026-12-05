@@ -6,9 +6,12 @@
 #include <QSettings>
 #include <algorithm>
 
-// The tool the Waveform editor's pointer uses: time selection, or one of
-// the spectral selection tools (upstream's Tool), and the brush size.
-// Shared by the toolbar, the menus and the spectral display.
+// The spectrum's tool in the Waveform editor (upstream's spec_tool): one
+// of the spectral selection tools, or TimeSelect (the spectrum then
+// selects time as the waveform always does), and the brush size. Since
+// upstream 2.5.2 Box Select is on to begin with, beside the waveform's
+// own time selection; picking the lit tool again turns it off. Shared by
+// the toolbar, the menus and the spectral display.
 class SpectralTools : public QObject {
     Q_OBJECT
 public:
@@ -30,6 +33,14 @@ public Q_SLOTS:
         m_tool = t;
         Q_EMIT toolChanged(t);
     }
+    // A spectral tool's button: that tool, or off (TimeSelect) when it is
+    // the one already on. TimeSelect leaves the spectrum's tool alone
+    // (the waveform's time selection is always on).
+    void pick(Tool t) {
+        if (t == TimeSelect)
+            return;
+        setTool(t == m_tool ? TimeSelect : t);
+    }
     void setBrushPx(int px) {
         px = std::clamp(px, 4, 120);
         if (px == m_brush)
@@ -44,6 +55,6 @@ Q_SIGNALS:
     void brushChanged(int px);
 
 private:
-    Tool m_tool = TimeSelect;
+    Tool m_tool = BoxSelect;
     int m_brush = 24;
 };

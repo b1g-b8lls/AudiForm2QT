@@ -7,6 +7,8 @@
 #include "dialogs/InstrumentDialog.h"
 
 #include <QActionGroup>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QColorDialog>
 #include <QDateTime>
 #include <QDir>
@@ -191,7 +193,8 @@ protected:
         f.setBold(true);
         p.setFont(f);
         p.setPen(ink);
-        p.drawText(rect(), Qt::AlignCenter, QStringLiteral("R"));
+        // "P" for pre-render ("R" is the record key on the top row).
+        p.drawText(rect(), Qt::AlignCenter, QStringLiteral("P"));
     }
 
 private:
@@ -200,6 +203,121 @@ private:
     int m_status = 0;
     float m_progress = -1;
     Qt::KeyboardModifiers m_mods;
+};
+
+// Mute, Solo and Record show their letters, M, S and R, as upstream 2.5
+// does (track_views.rs key_letter), filled with their colour when on (the
+// theme's track_keys, else its meters' middle, accent and second accent);
+// a theme that asks for pictures (key_symbols) gets the struck-out
+// speaker, headphones and dot.
+class LetterKey : public QToolButton {
+public:
+    enum Which { Mute, Solo, Arm };
+    LetterKey(Which w, Chrome::Glyph g, const QString &tip, QWidget *parent) : QToolButton(parent), m_which(w), m_glyph(g) {
+        setObjectName("HeadKey");
+        setFixedSize(kKey, kKey);
+        setCheckable(true);
+        setToolTip(tip);
+        setFocusPolicy(Qt::NoFocus);
+        setIconSize(QSize(13, 13));
+        syncTheme();
+        connect(Theme::instance(), &Theme::changed, this, [this] { syncTheme(); });
+    }
+    bool symbols() const { return m_symbols; }
+    QString letter() const { return m_which == Mute ? QStringLiteral("M") : m_which == Solo ? QStringLiteral("S") : QStringLiteral("R"); }
+    // upstream's Theme::mute_key / solo_key / arm_key.
+    QColor keyColor() const {
+        const Theme *th = Theme::instance();
+        const QJsonArray keys = th->look().value(QLatin1String("track_keys")).toArray();
+        if (keys.size() == 3) {
+            const QJsonArray c = keys[m_which].toArray();
+            if (c.size() >= 3)
+                return QColor(c[0].toInt(), c[1].toInt(), c[2].toInt());
+        }
+        const QColor c = th->lookColor(m_which == Mute ? "meter_mid" : m_which == Solo ? "accent" : "accent_alt");
+        if (c.isValid())
+            return c;
+        return m_which == Mute ? QColor(230, 180, 60) : m_which == Solo ? palette().color(QPalette::Highlight) : QColor(220, 70, 70);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *e) override {
+        if (m_symbols) {
+            QToolButton::paintEvent(e);
+            return;
+        }
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const QColor col = keyColor();
+        QColor ink;
+        if (isChecked()) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(col);
+            p.drawRoundedRect(r, 3, 3);
+            // The theme's background where it reads on the key, else its text.
+            const QColor bg = palette().color(QPalette::Window), fg = palette().color(QPalette::WindowText);
+            auto lum = [](const QColor &c) { return 0.299 * c.redF() + 0.587 * c.greenF() + 0.114 * c.blueF(); };
+            ink = std::abs(lum(bg) - lum(col)) >= std::abs(lum(fg) - lum(col)) ? bg : fg;
+        } else {
+            QColor edge = underMouse() ? col : palette().color(QPalette::Mid);
+            p.setPen(QPen(edge, 1));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r, 3, 3);
+            ink = underMouse() ? palette().color(QPalette::WindowText) : palette().color(QPalette::PlaceholderText);
+        }
+        QFont f = font();
+        f.setPixelSize(std::clamp(int(height() * 0.7), 9, 14));
+        f.setBold(true);
+        p.setFont(f);
+        p.setPen(ink);
+        p.drawText(rect().adjusted(0, 1, 0, 0), Qt::AlignCenter, letter());
+    }
+
+private:
+    void syncTheme() {
+        m_symbols = Theme::instance()->lookFlag("key_symbols");
+        setIcon(m_symbols ? Chrome::icon(m_glyph) : QIcon());
+        update();
+    }
+    Which m_which;
+    Chrome::Glyph m_glyph;
+    bool m_symbols = false;
+};
+
+// The Layers key at the right end of the volume and pan row, on an audio
+// track whose clips overlap (or that is unfolded): three bars stepped
+// like clips stacked on each other, lit while the track is unfolded
+// (upstream's layers::header_key).
+class LayersKey : public QToolButton {
+public:
+    explicit LayersKey(QWidget *parent) : QToolButton(parent) {
+        setObjectName("LayersKey");
+        setFixedSize(22, 17);
+        setCheckable(true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const QPalette &pal = palette();
+        QColor accent = pal.color(QPalette::Highlight);
+        QColor fill = isChecked() ? accent : underMouse() ? QColor(accent.red(), accent.green(), accent.blue(), 70)
+                                                         : pal.color(QPalette::Button);
+        p.setBrush(fill);
+        QColor edge = pal.color(QPalette::Mid);
+        edge.setAlpha(220);
+        p.setPen(QPen(edge, 1));
+        p.drawRoundedRect(r, 3, 3);
+        const QColor ink = isChecked() ? pal.color(QPalette::HighlightedText) : pal.color(QPalette::ButtonText);
+        p.setPen(Qt::NoPen);
+        p.setBrush(ink);
+        for (int k = 0; k < 3; ++k)
+            p.drawRoundedRect(QRectF(r.left() + 4 + k * 3, r.top() + 3.5 + k * 3.6, r.width() - 14, 2.6), 1, 1);
+    }
 };
 
 QWidget *row(QWidget *parent, QHBoxLayout **h) {
@@ -233,13 +351,27 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     m_name->setToolTip(tr("Double-click to rename"));
     m_name->setStyleSheet(QStringLiteral("QLineEdit { background: transparent; border: none; padding: 0; }"));
     m_name->installEventFilter(this);
-    m_mute = key(top, Chrome::Glyph::Speaker, tr("Mute"));
-    m_solo = key(top, Chrome::Glyph::Headphones, tr("Solo (Ctrl+click: this one only)"));
-    m_arm = key(top, Chrome::Glyph::Record, tr("Arm for recording (Record then records onto every armed track)"));
+    m_mute = new LetterKey(LetterKey::Mute, Chrome::Glyph::Speaker, tr("Mute"), top);
+    m_solo = new LetterKey(LetterKey::Solo, Chrome::Glyph::Headphones, tr("Solo (Ctrl+click: this one only)"), top);
+    m_arm = new LetterKey(LetterKey::Arm, Chrome::Glyph::Record,
+                          tr("Arm for recording (Record then records onto every armed track)"), top);
     m_mono = key(top, Chrome::Glyph::Mono, tr("Mono: left and right folded to one centred signal"));
     h->addWidget(m_kindIcon);
     h->addWidget(m_name, 1);
     h->setSpacing(1);
+    // A header one row high keeps its level and pan as two small dials
+    // beside the letters (upstream 2.5's HeaderFit::mini_dials).
+    m_miniPan = new Knob(top);
+    m_miniPan->setRange(-100, 100);
+    m_miniPan->setSingleStep(5);
+    m_miniPan->setFixedSize(14, 14);
+    m_miniVolume = new Knob(top);
+    m_miniVolume->setRange(-600, 120);
+    m_miniVolume->setSingleStep(10);
+    m_miniVolume->setFixedSize(14, 14);
+    h->addWidget(m_miniPan);
+    h->addWidget(m_miniVolume);
+    h->addSpacing(2);
     for (QToolButton *b : {m_mute, m_solo, m_arm, m_mono})
         h->addWidget(b);
     v->addWidget(top);
@@ -274,6 +406,11 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     h->addWidget(m_pan);
     h->addWidget(m_panText);
     h->addStretch(1);
+    m_layers = new LayersKey(m_mixRow);
+    h->addWidget(m_layers);
+    connect(m_layers, &QToolButton::clicked, this, [this] {
+        m_project->toggleLayers(m_track.id);
+    });
     v->addWidget(m_mixRow);
 
     // A MIDI track's instrument.
@@ -317,7 +454,7 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
                 warned = true;
                 Q_EMIT m_project->session()->message(
                     tr("Monitoring plays the input straight back out: use headphones, and keep them away from the "
-                       "microphone (it can still howl). If it feeds back, monitoring turns itself off."));
+                       "microphone, or it will howl."));
             }
         }
         refreshLive();
@@ -457,8 +594,14 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     connect(m_mute, &QToolButton::clicked, this, [this](bool on) { m_project->setMute(m_track.id, on); });
     connect(m_mono, &QToolButton::clicked, this, [this](bool on) { m_project->setTrackFlag(m_track.id, 0, on); });
     connect(m_arm, &QToolButton::clicked, this, [this](bool on) {
-        if (m_project->session()->editor().mt_set_armed(m_track.id, on))
+        af2::Editor &ed = m_project->session()->editor();
+        if (ed.mt_set_armed(m_track.id, on))
             m_project->notifyEdited();
+        // While recording, R punches the track in or out of the take; one
+        // on an input not being recorded says so.
+        const rust::String msg = ed.rec_take_message();
+        if (!msg.empty())
+            Q_EMIT m_project->session()->message(tr(std::string(msg).c_str()));
     });
     connect(m_solo, &QToolButton::clicked, this, [this](bool on) {
         m_project->setSolo(m_track.id, on,
@@ -482,6 +625,13 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
             m_project->endGesture(tr("Pan"));
     });
     connect(m_pan, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Pan")); });
+    // The small dials move the same level and pan.
+    for (auto [k, big] : {std::pair{m_miniVolume, m_volume}, std::pair{m_miniPan, m_pan}}) {
+        Knob *mini = k, *main = big;
+        connect(mini, &QAbstractSlider::sliderPressed, main, [main] { main->setSliderDown(true); });
+        connect(mini, &QAbstractSlider::valueChanged, main, [main](int v) { main->setValue(v); });
+        connect(mini, &QAbstractSlider::sliderReleased, main, [main] { main->setSliderDown(false); });
+    }
     connect(m_name, &QLineEdit::editingFinished, this, [this] {
         if (m_name->isReadOnly())
             return;
@@ -490,7 +640,7 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
         if (!n.isEmpty() && n != m_track.name)
             m_project->renameTrack(m_track.id, n);
         else
-            m_name->setText(m_track.name);
+            showName();
     });
 }
 
@@ -498,7 +648,7 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     m_track = t;
     m_row = row;
     if (m_name->isReadOnly())
-        m_name->setText(t.name);
+        showName();
     const af2::TrackOptions o = m_project->trackOptions(t.id);
     af2::Editor &ed = m_project->session()->editor();
     const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan), b5(m_arm), b6(m_mono), b7(m_polarity),
@@ -519,6 +669,26 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
         m_volume->setValue(t.volumeDb <= -60 ? -600 : static_cast<int>(std::lround(t.volumeDb * 10)));
     if (!m_pan->isSliderDown())
         m_pan->setValue(static_cast<int>(std::lround(t.pan * 100)));
+    {
+        const QSignalBlocker b12(m_miniVolume), b13(m_miniPan);
+        m_miniVolume->setValue(m_volume->value());
+        m_miniPan->setValue(m_pan->value());
+    }
+    m_miniVolume->setToolTip(tr("Volume (dB). Double-click for 0 dB.") + ' ' + dbText(t.volumeDb));
+    m_miniPan->setToolTip(tr("Pan. Double-click for centre.") + ' ' + QString::number(std::lround(t.pan * 100)));
+    {
+        // Layers: on an audio track whose clips overlap, or unfolded.
+        const bool open = m_project->unfolded(t.id);
+        const int n = t.isBus() || t.isMidi() ? 0 : m_project->layerCount(t.id);
+        m_layers->setVisible(open || n >= 2);
+        const QSignalBlocker b14(m_layers);
+        m_layers->setChecked(open);
+        m_layers->setToolTip(open ? tr("Fold the layers back into one row")
+                                  : tr("This track's clips overlap in %1 layers. Click to unfold them: every clip in a "
+                                       "band of its own, the top layer at the top. Drag a clip up or down to change "
+                                       "which one is heard where they overlap.")
+                                        .arg(n));
+    }
     m_volume->setToolTip(tr("Volume: %1. Double-click for 0 dB.").arg(dbText(t.volumeDb)));
     m_auto->setCurrentIndex(std::clamp(int(o.automation), 0, 3));
     m_lanes->setChecked(o.show_lanes);
@@ -604,7 +774,21 @@ QString TrackHeader::prerenderTip(int status, float progress) {
     }
 }
 
-void TrackHeader::resizeEvent(QResizeEvent *) { fitRows(); }
+void TrackHeader::resizeEvent(QResizeEvent *) {
+    fitRows();
+    if (m_name->isReadOnly())
+        showName();
+}
+
+// The name cut short with "…" when it does not fit (in full in its
+// tooltip), as upstream 2.5's headers; a double-click edits it whole.
+void TrackHeader::showName() {
+    const int w = std::max(12, m_name->width() - 4);
+    const QString shown = m_name->fontMetrics().elidedText(m_track.name, Qt::ElideRight, w);
+    m_name->setText(shown);
+    m_name->setToolTip(shown != m_track.name ? m_track.name + '\n' + tr("Double-click to rename") : tr("Double-click to rename"));
+    m_name->setCursorPosition(0);
+}
 
 void TrackHeader::fitRows() {
     // Rows come and go with the track's height, in order of use, only when
@@ -630,6 +814,12 @@ void TrackHeader::fitRows() {
             room -= kRowH + 2;
         w->setVisible(fits);
     }
+    // One row high in the Mix view: the small dials on the top row.
+    const bool mini = view == TrackHeaders::Mix && !m_mixRow->isVisible();
+    m_miniVolume->setVisible(mini);
+    m_miniPan->setVisible(mini);
+    // The kind icon goes once the name would be too narrow.
+    m_kindIcon->setVisible(width() >= 170);
     m_fxRow->setVisible(view == TrackHeaders::Effects && room >= kRowH);
 }
 
@@ -637,6 +827,7 @@ bool TrackHeader::eventFilter(QObject *watched, QEvent *e) {
     if (watched == m_name && m_name->isReadOnly()) {
         if (e->type() == QEvent::MouseButtonDblClick) {
             m_name->setReadOnly(false);
+            m_name->setText(m_track.name);
             m_name->setFocus();
             m_name->selectAll();
             return true;
@@ -693,6 +884,7 @@ void TrackHeader::mouseDoubleClickEvent(QMouseEvent *e) {
     }
     // On the name: rename it.
     m_name->setReadOnly(false);
+    m_name->setText(m_track.name);
     m_name->setFocus();
     m_name->selectAll();
 }
@@ -702,6 +894,7 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
     menu.addAction(QObject::tr("Rename…"), parent, [parent] {
         if (auto *h = qobject_cast<TrackHeader *>(parent)) {
             h->m_name->setReadOnly(false);
+            h->m_name->setText(h->m_track.name);
             h->m_name->setFocus();
             h->m_name->selectAll();
         }
@@ -800,6 +993,17 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
                     p->setShownLane(static_cast<qint64>(id), i);
             });
         }
+    }
+    // Unfold the track into its layers (when its clips overlap), or fold
+    // it back (upstream's lane_menu.rs).
+    if (!t.isBus() && !t.isMidi() && (p->unfolded(id) || p->layerCount(id) >= 2)) {
+        QAction *a = menu.addAction(QObject::tr("Unfold Layers"), parent, [p, id] { p->toggleLayers(id); });
+        a->setObjectName("TrackUnfoldLayers");
+        a->setCheckable(true);
+        a->setChecked(p->unfolded(id));
+        a->setToolTip(QObject::tr("Every clip in a band of its own, the top layer at the top. Drag a clip up or down to "
+                                  "change which one is heard where they overlap."));
+        menu.setToolTipsVisible(true);
     }
     // Switches.
     QMenu *opts = menu.addMenu(QObject::tr("Track Options"));

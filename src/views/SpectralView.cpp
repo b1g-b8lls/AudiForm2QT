@@ -6,8 +6,13 @@
 
 #include <QActionGroup>
 #include <QContextMenuEvent>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QWheelEvent>
+#include <QWidgetAction>
 #include <QCoreApplication>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QMouseEvent>
@@ -21,7 +26,9 @@
 #include <memory>
 
 #include "Session.h"
+#include "views/Readable.h"
 #include "views/TimeView.h"
+#include "views/WheelInput.h"
 
 namespace {
 constexpr int kLogSteps = 4;      // af2_appcore::spectral::LOG_STEPS
@@ -107,6 +114,8 @@ SpectralView::SpectralView(Session *session, TimeView *view, SpectralTools *tool
     };
     connect(session, &Session::specSelectionChanged, this, refresh);
     connect(session, &Session::currentChanged, this, refresh);
+    // A file opened since: its effects keep to a selection at this size.
+    connect(session, &Session::currentChanged, this, [this] { m_session->setSpectralFft(m_fft); });
     connect(view, &TimeView::changed, this, refresh);
     connect(tools, &SpectralTools::toolChanged, this, refresh);
     connect(tools, &SpectralTools::brushChanged, this, qOverload<>(&QWidget::update));
@@ -188,21 +197,23 @@ void SpectralView::drawContent(QPainter &p, qreal dpr) {
     }
 }
 
-// The frequency scale, as upstream (and Audiform 1) draws it: a column of
-// its own at the right, a short mark off its left edge with the label
-// beside it, and a heading at the top of each band.
+// The frequency scale, as upstream (and Audiform 1) draws it: a short
+// mark and the label beside it, and a heading at the top of each band.
+// Since upstream 2.5 nothing is drawn behind it: flush to the right edge
+// (as the waveform's dB scale is), the words sit on the spectrogram, each
+// in the colour that reads on what is under it there.
 void SpectralView::drawScale(QPainter &p, double top, double h) {
     const QPalette &pal = palette();
-    const double x = width() - kScaleW;
-    p.fillRect(QRectF(x, top, kScaleW, h), pal.color(QPalette::Window));
+    const double x = width();
+    auto wordCol = [&](double y, QList<QColor> picks) {
+        picks << QColor(Qt::white) << QColor(Qt::black);
+        return Readable::pick(groundAt(y), picks);
+    };
     QFont f = font();
     f.setPixelSize(10);
     p.setFont(f);
-    QColor head = pal.color(QPalette::Highlight);
-    head.setAlpha(220);
-    p.setPen(head);
-    p.drawText(QRectF(x + 7, top + 2, kScaleW - 7, 14), Qt::AlignLeft | Qt::AlignTop, tr("Hz"));
-    const QColor dim = pal.color(QPalette::PlaceholderText);
+    p.setPen(wordCol(top + 8, {pal.color(QPalette::Highlight), pal.color(QPalette::WindowText)}));
+    p.drawText(QRectF(x - 8 - kScaleW, top + 2, kScaleW, 14), Qt::AlignRight | Qt::AlignTop, tr("Hz"));
     const bool labels = h >= 40;
     const double ny = nyquist();
     for (const af2::SpecTick &t :
@@ -211,15 +222,26 @@ void SpectralView::drawScale(QPainter &p, double top, double h) {
         const double fromTop = y - top;
         if (fromTop < 18 || fromTop > h - 6)
             continue; // clear of the heading and of the band's foot
-        p.setPen(dim);
-        p.drawLine(QPointF(x, y), QPointF(x + 4, y));
+        p.setPen(wordCol(y, {pal.color(QPalette::PlaceholderText), pal.color(QPalette::WindowText)}));
+        p.drawLine(QPointF(x - 6, y), QPointF(x, y));
         if (labels)
-            p.drawText(QRectF(x + 7, y - 7, kScaleW - 7, 14), Qt::AlignLeft | Qt::AlignVCenter, qs(t.label));
+            p.drawText(QRectF(x - 8 - kScaleW, y - 7, kScaleW, 14), Qt::AlignRight | Qt::AlignVCenter, qs(t.label));
     }
     p.setFont(font());
 }
 
-bool SpectralView::overScale(QPointF pos) const { return pos.x() >= width() - kScaleW; }
+QList<QColor> SpectralView::groundAt(double y) const {
+    if (m_edge.empty() || height() <= 0)
+        return {Theme::instance()->colors().quiet.isValid() ? Theme::instance()->colors().quiet : QColor(Qt::black)};
+    const int n = static_cast<int>(m_edge.size());
+    auto row = [&](double yy) { return std::clamp(static_cast<int>(yy / height() * n), 0, n - 1); };
+    const int a = row(y - 6), b = row(y + 6);
+    QList<QColor> out;
+    for (int r = std::min(a, b); r <= std::max(a, b); ++r)
+        out << m_edge[static_cast<size_t>(r)];
+    return out;
+}
+
 
 void SpectralView::request(const Key &key) {
     if (m_busy || !m_session->isLoaded())
@@ -255,12 +277,35 @@ void SpectralView::finished(const Key &key, const QImage &image) {
     m_busy = false;
     m_image = image;
     m_imageKey = key;
+    // The colour under the frequency scale, row by row (the picture's
+    // right-hand columns the scale covers).
+    m_edge.clear();
+    if (!image.isNull() && width() > kLabelWidth) {
+        const int cols = image.width();
+        const int edge = std::clamp(static_cast<int>(kScaleW / (width() - kLabelWidth) * cols), 1, cols);
+        m_edge.reserve(static_cast<size_t>(image.height()));
+        for (int y = 0; y < image.height(); ++y) {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            quint64 r = 0, g = 0, b = 0;
+            for (int x = cols - edge; x < cols; ++x) {
+                r += qRed(line[x]);
+                g += qGreen(line[x]);
+                b += qBlue(line[x]);
+            }
+            m_edge.emplace_back(int(r / edge), int(g / edge), int(b / edge));
+        }
+    }
     invalidate(); // shows it, and asks again if the view moved meanwhile
     Q_EMIT rendered();
 }
 
 void SpectralView::contextMenuEvent(QContextMenuEvent *e) {
     QMenu menu(this);
+    if (m_session->hasSpecSelection()) {
+        menu.addAction(tr("Play Selected Area"), m_session, &Session::playSelectedArea);
+        addEdgeEditors(menu);
+        menu.addSeparator();
+    }
     QMenu *scale = menu.addMenu(tr("Frequency Scale"));
     auto *scaleGroup = new QActionGroup(scale);
     const QString names[] = {tr("Linear"), tr("Slightly Logarithmic"), tr("Half Logarithmic"),
@@ -284,6 +329,44 @@ void SpectralView::contextMenuEvent(QContextMenuEvent *e) {
     menu.exec(e->globalPos());
 }
 
+// Upstream 2.5.0: the selection's frequency edges, typed in (a box's
+// edges are set; other shapes stretch to fit between them).
+void SpectralView::addEdgeEditors(QMenu &menu) {
+    const rust::Vec<double> edges = m_session->editor().spec_freq_edges();
+    if (edges.size() < 2)
+        return;
+    const double ny = nyquist();
+    auto *box = new QWidget(&menu);
+    auto *form = new QFormLayout(box);
+    form->setContentsMargins(8, 2, 8, 2);
+    QDoubleSpinBox *spins[2];
+    for (int i = 0; i < 2; ++i) {
+        auto *sp = new QDoubleSpinBox(box);
+        sp->setObjectName(i == 0 ? "LowEdge" : "HighEdge");
+        sp->setRange(0, ny);
+        sp->setDecimals(0);
+        sp->setSingleStep(10);
+        sp->setSuffix(QStringLiteral(" Hz"));
+        sp->setValue(i == 0 ? std::round(edges[0]) : std::min(std::round(edges[1]), ny));
+        form->addRow(i == 0 ? tr("Low edge") : tr("High edge"), sp);
+        spins[i] = sp;
+    }
+    auto apply = [this, spins, ny](int which) {
+        double l = spins[0]->value(), h = spins[1]->value();
+        if (which == 0)
+            l = std::max(0.0, std::min(l, h - 1.0));
+        else
+            h = std::min(ny, std::max(h, l + 1.0));
+        m_session->editor().spec_set_freq_edges(l, h);
+        m_session->specSelectionEdited();
+    };
+    connect(spins[0], &QDoubleSpinBox::editingFinished, this, [apply] { apply(0); });
+    connect(spins[1], &QDoubleSpinBox::editingFinished, this, [apply] { apply(1); });
+    auto *action = new QWidgetAction(&menu);
+    action->setDefaultWidget(box);
+    menu.addAction(action);
+}
+
 // --- Selection geometry ----------------------------------------------------------
 
 double SpectralView::bandHeight() const { return static_cast<double>(height()) / laneCount(); }
@@ -305,7 +388,7 @@ double SpectralView::uAt(int band, double y) const {
 }
 
 bool SpectralView::stretchable() const {
-    return m_tools->isSpectral() && m_tools->tool() != SpectralTools::SpotRepair;
+    return m_tools->isSpectral() && m_tools->tool() != SpectralTools::SpotRepair && !m_erase;
 }
 
 SpectralView::Edges SpectralView::edgeAt(const QPointF &pp) const {
@@ -382,6 +465,10 @@ void SpectralView::paintOverlay(QPainter &p) {
         updateSelectionPicture();
         const SpecBounds b = m_session->specBounds();
         for (int k = 0; k < n; ++k) {
+            // Only the channels switched on (soloed) are edited, so only
+            // they show the selection.
+            if (!m_session->isChannelOn(k))
+                continue;
             const QRectF band(kLabelWidth, k * h, width() - kLabelWidth, h);
             p.save();
             p.setClipRect(band.intersected(QRectF(kLabelWidth, 0, width() - kLabelWidth, height())));
@@ -411,11 +498,18 @@ void SpectralView::paintOverlay(QPainter &p) {
     }
     // The brush under the pointer.
     const auto tool = m_tools->tool();
-    if ((tool == SpectralTools::BrushSelect || tool == SpectralTools::SpotRepair) && m_hover.x() > kLabelWidth && !overScale(m_hover)) {
-        p.setPen(QPen(sel, 1));
+    if ((tool == SpectralTools::BrushSelect || tool == SpectralTools::SpotRepair) && m_hover.x() > kLabelWidth) {
+        // Alt (erase): the outline in the second accent, a minus sign in it.
+        const bool erasing = tool == SpectralTools::BrushSelect &&
+                             (m_gesture == Gesture::Drawing ? m_erase
+                                                            : bool(QGuiApplication::queryKeyboardModifiers() & Qt::AltModifier));
+        const QColor col = erasing ? palette().color(QPalette::LinkVisited) : sel;
+        p.setPen(QPen(col, 1));
         p.setBrush(Qt::NoBrush);
         const double r = m_tools->brushPx() / 2.0;
         p.drawEllipse(m_hover, r, r);
+        if (erasing)
+            p.drawLine(m_hover - QPointF(r / 2, 0), m_hover + QPointF(r / 2, 0));
     }
 }
 
@@ -450,8 +544,9 @@ void SpectralView::resizeEvent(QResizeEvent *e) {
 // --- Pointer -----------------------------------------------------------------------
 
 void SpectralView::mousePressEvent(QMouseEvent *e) {
-    if (!m_tools->isSpectral() || !m_session->isLoaded() || e->position().x() < kLabelWidth ||
-        overScale(e->position())) {
+    // (Shapes reach behind the frequency scale, which here does not
+    // slide: upstream's takes_pointer gives the pointer to the tools.)
+    if (!m_tools->isSpectral() || !m_session->isLoaded() || e->position().x() < kLabelWidth) {
         TimeLaneView::mousePressEvent(e);
         return;
     }
@@ -459,6 +554,8 @@ void SpectralView::mousePressEvent(QMouseEvent *e) {
         return;
     m_pressPos = m_lastPos = e->position();
     m_shift = e->modifiers() & Qt::ShiftModifier;
+    // Alt with the brush paints the selection away.
+    m_erase = m_tools->tool() == SpectralTools::BrushSelect && (e->modifiers() & Qt::AltModifier);
     m_band = laneAt(e->position().y());
     const Edges edges = m_shift ? Edges{} : edgeAt(e->position());
     if (edges.any() &&
@@ -466,6 +563,15 @@ void SpectralView::mousePressEvent(QMouseEvent *e) {
         m_gesture = Gesture::Stretching;
         setCursor(edgeCursor(edges));
         return;
+    }
+    // Dragging from inside the selection moves it.
+    if (stretchable() && !m_shift) {
+        const double t = std::clamp(xToTime(e->position().x()), 0.0, m_session->duration());
+        if (m_session->editor().spec_move_begin(t, uAt(m_band, e->position().y()))) {
+            m_gesture = Gesture::Moving;
+            setCursor(Qt::ClosedHandCursor);
+            return;
+        }
     }
     m_gesture = Gesture::Pending;
 }
@@ -481,11 +587,21 @@ void SpectralView::mouseMoveEvent(QMouseEvent *e) {
     const double t = std::clamp(xToTime(x), 0.0, m_session->duration());
     switch (m_gesture) {
     case Gesture::None: {
+        m_erase = m_tools->tool() == SpectralTools::BrushSelect && (e->modifiers() & Qt::AltModifier);
         const Edges ed = (e->modifiers() & Qt::ShiftModifier) ? Edges{} : edgeAt(pp);
-        setCursor(ed.any() ? edgeCursor(ed) : (pp.x() < kLabelWidth || overScale(pp) ? Qt::ArrowCursor : Qt::CrossCursor));
+        const bool inSel = !ed.any() && stretchable() && !(e->modifiers() & Qt::ShiftModifier) &&
+                           pp.x() >= kLabelWidth && m_session->editor().spec_covers(t, uAt(laneAt(pp.y()), pp.y()));
+        setCursor(ed.any()                ? edgeCursor(ed)
+                  : inSel                 ? Qt::OpenHandCursor
+                  : pp.x() < kLabelWidth ? Qt::ArrowCursor
+                                          : Qt::CrossCursor);
         update();
         return;
     }
+    case Gesture::Moving:
+        m_session->editor().spec_move(t, uAt(m_band, pp.y()));
+        m_session->specSelectionEdited();
+        return;
     case Gesture::Stretching: {
         const double h = bandHeight();
         const double ft = std::clamp(((m_band + 1) * h - pp.y()) / std::max(1.0, h), 0.0, 1.0);
@@ -507,8 +623,9 @@ void SpectralView::mouseMoveEvent(QMouseEvent *e) {
         const double ru =
             std::max(1e-4, std::abs(uAt(m_band, m_pressPos.y() - r) - uAt(m_band, m_pressPos.y() + r)) / 2);
         const quint64 harm = tool == SpectralTools::SpotRepair ? (1u << 1) : m_session->harmonics();
-        m_session->editor().spec_begin(static_cast<uint8_t>(code), t0, uAt(m_band, m_pressPos.y()), rt, ru,
-                                       m_shift && tool != SpectralTools::SpotRepair, harm);
+        // (Code 3: the brush erasing, with Alt.)
+        m_session->editor().spec_begin(static_cast<uint8_t>(m_erase ? 3 : code), t0, uAt(m_band, m_pressPos.y()), rt,
+                                       ru, m_shift && tool != SpectralTools::SpotRepair, harm);
         m_gesture = Gesture::Drawing;
         m_lastPos = m_pressPos;
         placeBar();
@@ -540,6 +657,10 @@ void SpectralView::mouseReleaseEvent(QMouseEvent *e) {
     case Gesture::Stretching:
         m_session->editor().spec_stretch_end();
         break;
+    case Gesture::Moving:
+        m_session->editor().spec_move_end();
+        setCursor(Qt::OpenHandCursor);
+        break;
     case Gesture::Drawing: {
         const bool any = m_session->editor().spec_end();
         m_session->specSelectionEdited();
@@ -561,6 +682,24 @@ void SpectralView::mouseReleaseEvent(QMouseEvent *e) {
     }
     placeBar();
     update();
+}
+
+// With the brush (or Spot Repair) the plain wheel sizes the brush, 15 %
+// a notch within 4..120 px, away from you bigger (upstream's brush_wheel).
+void SpectralView::wheelEvent(QWheelEvent *e) {
+    const auto tool = m_tools->tool();
+    const WheelInput w(e);
+    if (m_session->isLoaded() && (tool == SpectralTools::BrushSelect || tool == SpectralTools::SpotRepair) &&
+        !w.ctrl && !w.shift && !w.alt && !w.sideways && w.notches != 0) {
+        const int px = m_tools->brushPx();
+        int next = static_cast<int>(std::lround(px * std::pow(1.15, w.notches)));
+        if (next == px)
+            next += w.notches > 0 ? 1 : -1;
+        m_tools->setBrushPx(next);
+        e->accept();
+        return;
+    }
+    TimeLaneView::wheelEvent(e);
 }
 
 void SpectralView::leaveEvent(QEvent *e) {

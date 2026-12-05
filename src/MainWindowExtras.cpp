@@ -13,6 +13,8 @@
 #include <QElapsedTimer>
 
 #include "Session.h"
+#include "Shortcuts.h"
+#include "dialogs/ShortcutsDialog.h"
 #include "widgets/Chrome.h"
 #include "chrome/Retro.h" // retro: the plain wordmark
 #include "rust/cxx.h"
@@ -51,53 +53,69 @@ QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_ca
 struct Stack {
     Qt::DockWidgetArea area;
     QList<const char *> docks; // the first is the tab in front
+    int height = 0;            // its share of the column's height, in percent (0: what's left)
 };
 struct Layout {
     const char *name, *about;
     QList<Stack> stacks;
     bool mixer = true, piano = true;
     bool mixerFront = false;
+    int left = 21, right = 18, levels = 15; // the columns' widths and Levels' height, in percent
 };
 
+// Upstream's arrangements (workspace.rs, 2.5): the left and right
+// columns run the full height, Levels sits under the main panel only,
+// and Range is at the foot of a column.
 const QList<Layout> &workspaces() {
     using A = Qt::DockWidgetArea;
     static const QList<Layout> all = {
         {QT_TRANSLATE_NOOP("MainWindow", "Music"),
-         QT_TRANSLATE_NOOP("MainWindow", "Files, the effects rack and History on the left; analysis and 3D Space on the "
-                                         "right; the Mixer and Piano Roll beside the editor; levels below"),
-         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}},
-          {A::LeftDockWidgetArea, {"RackDock", "FileInfoDock"}},
+         QT_TRANSLATE_NOOP("MainWindow", "Editor, Mixer and Piano Roll in the middle; files, effects and History on the "
+                                         "left; Phase Wheel, Visualizer and Spectrum together on the right, with 3D Space, "
+                                         "AI Stems and Range below; Levels under the Editor"),
+         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}, 40},
+          {A::LeftDockWidgetArea, {"RackDock", "FileInfoDock"}, 41},
           {A::LeftDockWidgetArea, {"HistoryDock"}},
-          {A::RightDockWidgetArea, {"PhaseDock", "LoudnessDock", "SpectrumDock", "StatisticsDock"}},
-          {A::RightDockWidgetArea, {"SpaceDock", "StemsDock"}},
-          {A::BottomDockWidgetArea, {"LevelsDock"}},
-          {A::BottomDockWidgetArea, {"RangeDock"}}}},
-        {QT_TRANSLATE_NOOP("MainWindow", "Mixing"), QT_TRANSLATE_NOOP("MainWindow", "The Mixer up front; files and markers on the left"),
-         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}},
-          {A::LeftDockWidgetArea, {"RackDock"}},
+          {A::RightDockWidgetArea, {"PhaseDock", "SpectrumDock", "StatisticsDock", "LoudnessDock"}, 41},
+          {A::RightDockWidgetArea, {"SpaceDock", "StemsDock"}, 44},
+          {A::RightDockWidgetArea, {"RangeDock"}},
           {A::BottomDockWidgetArea, {"LevelsDock"}}},
-         true, true, true},
+         true, true, false, 21, 18, 15},
+        {QT_TRANSLATE_NOOP("MainWindow", "Mixing"),
+         QT_TRANSLATE_NOOP("MainWindow", "The Mixer up front with tall meters; files and markers on the left; the track "
+                                         "Inspector on the right"),
+         {{A::LeftDockWidgetArea, {"FilesDock"}, 55},
+          {A::LeftDockWidgetArea, {"MarkersDock", "HistoryDock"}},
+          {A::RightDockWidgetArea, {"RackDock", "FileInfoDock"}, 80},
+          {A::RightDockWidgetArea, {"RangeDock"}},
+          {A::BottomDockWidgetArea, {"LevelsDock"}}},
+         true, true, true, 15, 19, 20},
         {QT_TRANSLATE_NOOP("MainWindow", "Focused Edit"),
          QT_TRANSLATE_NOOP("MainWindow", "As much room as possible for the timeline: files on the left, levels below"),
-         {{A::LeftDockWidgetArea, {"FilesDock"}}, {A::BottomDockWidgetArea, {"LevelsDock"}}},
-         false, false},
-        {QT_TRANSLATE_NOOP("MainWindow", "Mastering"),
-         QT_TRANSLATE_NOOP("MainWindow", "Loudness, statistics, spectrum and Phase Wheel on the right; the effects rack on the left"),
-         {{A::LeftDockWidgetArea, {"RackDock", "FilesDock"}},
-          {A::RightDockWidgetArea, {"LoudnessDock", "StatisticsDock"}},
-          {A::RightDockWidgetArea, {"SpectrumDock", "PhaseDock"}},
-          {A::BottomDockWidgetArea, {"LevelsDock"}},
-          {A::BottomDockWidgetArea, {"RangeDock"}}},
-         false, false},
-        {QT_TRANSLATE_NOOP("MainWindow", "Spoken Word"),
-         QT_TRANSLATE_NOOP("MainWindow", "Files, markers and the effects rack on the left; Diagnostics and the live Loudness meter "
-                                         "on the right"),
-         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}},
-          {A::LeftDockWidgetArea, {"RackDock"}},
-          {A::RightDockWidgetArea, {"DiagnosticsDock"}},
-          {A::RightDockWidgetArea, {"LoudnessDock"}},
+         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock", "HistoryDock"}, 85},
+          {A::LeftDockWidgetArea, {"RangeDock"}},
           {A::BottomDockWidgetArea, {"LevelsDock"}}},
-         false, false},
+         true, true, false, 13, 0, 12},
+        {QT_TRANSLATE_NOOP("MainWindow", "Mastering"),
+         QT_TRANSLATE_NOOP("MainWindow", "Loudness statistics, spectrum and Phase Wheel on the right; the effect rack on the left"),
+         {{A::LeftDockWidgetArea, {"RackDock", "FileInfoDock"}, 62},
+          {A::LeftDockWidgetArea, {"FilesDock", "HistoryDock"}},
+          {A::RightDockWidgetArea, {"StatisticsDock", "LoudnessDock"}, 34},
+          {A::RightDockWidgetArea, {"SpectrumDock"}, 33},
+          {A::RightDockWidgetArea, {"PhaseDock"}, 20},
+          {A::RightDockWidgetArea, {"RangeDock"}},
+          {A::BottomDockWidgetArea, {"LevelsDock"}}},
+         true, false, false, 18, 23, 20},
+        {QT_TRANSLATE_NOOP("MainWindow", "Spoken Word"),
+         QT_TRANSLATE_NOOP("MainWindow", "For podcasts and voice work: files, markers and the effect rack on the left; "
+                                         "Diagnostics and the live Loudness meter on the right"),
+         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}, 45},
+          {A::LeftDockWidgetArea, {"RackDock", "HistoryDock"}},
+          {A::RightDockWidgetArea, {"DiagnosticsDock"}, 47},
+          {A::RightDockWidgetArea, {"LoudnessDock", "StatisticsDock"}, 38},
+          {A::RightDockWidgetArea, {"RangeDock"}},
+          {A::BottomDockWidgetArea, {"LevelsDock"}}},
+         true, false, false, 18, 21, 15},
     };
     return all;
 }
@@ -233,11 +251,6 @@ private:
     Brand::Beat m_beat;
 };
 
-// An action's key in the saved shortcuts: its object name, else its menu
-// path ("File/Save").
-QString actionKey(QAction *a, const QString &path) {
-    return a->objectName().isEmpty() ? path : a->objectName();
-}
 } // namespace
 
 // --- Workspaces ---------------------------------------------------------------------
@@ -335,9 +348,8 @@ bool MainWindow::applyWorkspace(const QString &name, bool reset) {
             d->hide();
             d->setFloating(false);
         }
-        QList<QDockWidget *> leads;
-        QDockWidget *bottomFirst = nullptr, *bottomLast = nullptr;
-        QList<QDockWidget *> left, right;
+        QList<QDockWidget *> leads, left, right, bottom;
+        QList<int> leftShare, rightShare;
         for (const Stack &st : l.stacks) {
             QDockWidget *lead = nullptr;
             for (const char *obj : st.docks) {
@@ -346,7 +358,7 @@ bool MainWindow::applyWorkspace(const QString &name, bool reset) {
                     continue;
                 if (!lead) {
                     lead = d;
-                    addDockWidget(st.area, d);
+                    addDockWidget(st.area, d, Qt::Vertical);
                 } else {
                     tabifyDockWidget(lead, d);
                 }
@@ -355,14 +367,14 @@ bool MainWindow::applyWorkspace(const QString &name, bool reset) {
             if (!lead)
                 continue;
             leads << lead;
-            if (st.area == Qt::LeftDockWidgetArea)
+            if (st.area == Qt::LeftDockWidgetArea) {
                 left << lead;
-            else if (st.area == Qt::RightDockWidgetArea)
+                leftShare << st.height;
+            } else if (st.area == Qt::RightDockWidgetArea) {
                 right << lead;
-            else if (st.area == Qt::BottomDockWidgetArea) {
-                if (!bottomFirst)
-                    bottomFirst = lead;
-                bottomLast = lead;
+                rightShare << st.height;
+            } else {
+                bottom << lead;
             }
         }
         for (QDockWidget *d : std::as_const(leads))
@@ -371,21 +383,29 @@ bool MainWindow::applyWorkspace(const QString &name, bool reset) {
         showCenterTab(m_pianoRoll, l.piano);
         if (!l.mixerFront)
             m_center->setCurrentIndex(0);
-        // Upstream's proportions: a wide left column, a narrower right one,
-        // a short strip of levels.
+        // Upstream's proportions: each column's width, each part's share
+        // of its column, a short strip of Levels.
         const int w = std::max(width(), 1000), h = std::max(height(), 600);
+        auto column = [this, h](const QList<QDockWidget *> &docks, const QList<int> &share) {
+            if (docks.size() < 2)
+                return;
+            QList<int> sizes;
+            int used = 0;
+            for (int pct : share)
+                used += pct;
+            const int rest = std::max(5, 100 - used);
+            for (int pct : share)
+                sizes << h * (pct ? pct : rest) / 100;
+            resizeDocks(docks, sizes, Qt::Vertical);
+        };
         if (!left.isEmpty())
-            resizeDocks({left.first()}, {w * 21 / 100}, Qt::Horizontal);
+            resizeDocks({left.first()}, {w * l.left / 100}, Qt::Horizontal);
         if (!right.isEmpty())
-            resizeDocks({right.first()}, {w * 18 / 100}, Qt::Horizontal);
-        if (bottomFirst)
-            resizeDocks({bottomFirst}, {h * 15 / 100}, Qt::Vertical);
-        if (bottomFirst && bottomLast != bottomFirst)
-            resizeDocks({bottomFirst, bottomLast}, {w * 61 / 100, w * 18 / 100}, Qt::Horizontal);
-        if (left.size() == 3)
-            resizeDocks(left, {h * 36 / 100, h * 38 / 100, h * 16 / 100}, Qt::Vertical);
-        if (right.size() >= 2)
-            resizeDocks({right[0], right[1]}, {h * 36 / 100, h * 40 / 100}, Qt::Vertical);
+            resizeDocks({right.first()}, {w * l.right / 100}, Qt::Horizontal);
+        if (!bottom.isEmpty())
+            resizeDocks({bottom.first()}, {h * l.levels / 100}, Qt::Vertical);
+        column(left, leftShare);
+        column(right, rightShare);
         s.setValue("workspace/current", name);
         syncWorkspaceBox();
         return true;
@@ -478,88 +498,27 @@ QList<QPair<QString, QAction *>> MainWindow::commandActions() const {
 }
 
 void MainWindow::applyShortcuts() {
-    const QSettings s;
-    for (const auto &[path, a] : commandActions()) {
-        const QString key = QStringLiteral("shortcuts/") + actionKey(a, path);
-        if (!a->property("af2DefaultKeys").isValid())
-            a->setProperty("af2DefaultKeys", a->shortcut().toString(QKeySequence::PortableText));
-        if (s.contains(key))
-            a->setShortcut(QKeySequence(s.value(key).toString(), QKeySequence::PortableText));
-    }
+    // The user's keys over each command's own (src/Shortcuts, after
+    // upstream's keymap.rs): the chosen preset and the changes to it.
+    tagCommands();
+    Shortcuts::load(this).apply();
 }
 
 void MainWindow::openShortcuts() {
-    QDialog dlg(this);
-    dlg.setWindowTitle(tr("Keyboard Shortcuts"));
-    dlg.setObjectName("ShortcutsDialog");
-    auto *filter = new QLineEdit(&dlg);
-    filter->setPlaceholderText(tr("Search commands…"));
-    auto *table = new QTableWidget(0, 2, &dlg);
-    table->setObjectName("ShortcutsTable");
-    table->setHorizontalHeaderLabels({tr("Command"), tr("Keys")});
-    table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    table->verticalHeader()->hide();
-    const auto actions = commandActions();
-    QList<QKeySequenceEdit *> edits;
-    for (const auto &[path, a] : actions) {
-        const int r = table->rowCount();
-        table->insertRow(r);
-        auto *name = new QTableWidgetItem(QString(path).replace('/', QStringLiteral(" › ")));
-        name->setFlags(Qt::ItemIsEnabled);
-        table->setItem(r, 0, name);
-        auto *edit = new QKeySequenceEdit(a->shortcut(), table);
-        edit->setMaximumSequenceLength(1);
-        edit->setClearButtonEnabled(true);
-        table->setCellWidget(r, 1, edit);
-        edits << edit;
-    }
-    connect(filter, &QLineEdit::textChanged, &dlg, [table](const QString &t) {
-        for (int r = 0; r < table->rowCount(); ++r)
-            table->setRowHidden(r, !table->item(r, 0)->text().contains(t, Qt::CaseInsensitive));
-    });
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
-    QPushButton *reset = buttons->addButton(tr("Reset All"), QDialogButtonBox::ResetRole);
-    connect(reset, &QPushButton::clicked, &dlg, [&] {
-        for (int i = 0; i < actions.size(); ++i)
-            edits[i]->setKeySequence(QKeySequence(actions[i].second->property("af2DefaultKeys").toString(), QKeySequence::PortableText));
-    });
-    connect(buttons, &QDialogButtonBox::accepted, &dlg, [&] {
-        // One command per key.
-        QHash<QString, QString> taken;
-        for (int i = 0; i < actions.size(); ++i) {
-            const QString k = edits[i]->keySequence().toString(QKeySequence::PortableText);
-            if (k.isEmpty())
-                continue;
-            if (taken.contains(k)) {
-                QMessageBox::warning(&dlg, tr("Keyboard Shortcuts"),
-                                     tr("%1 is given to both \"%2\" and \"%3\".").arg(edits[i]->keySequence().toString(QKeySequence::NativeText),
-                                                                                    taken.value(k), actions[i].first));
-                return;
-            }
-            taken.insert(k, actions[i].first);
-        }
-        dlg.accept();
-    });
-    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-    auto *v = new QVBoxLayout(&dlg);
-    v->addWidget(filter);
-    v->addWidget(table, 1);
-    v->addWidget(buttons);
-    dlg.resize(620, 560);
-    m_shortcutsDialog = &dlg;
-    const bool ok = dlg.exec() == QDialog::Accepted;
-    m_shortcutsDialog = nullptr;
-    if (!ok)
+    // Edit > Keyboard Shortcuts (src/dialogs/ShortcutsDialog, after
+    // upstream's shortcuts_ui.rs): changes take effect as they are made.
+    if (m_shortcutsDialog) {
+        m_shortcutsDialog->show();
+        m_shortcutsDialog->raise();
+        m_shortcutsDialog->activateWindow();
         return;
-    QSettings s;
-    for (int i = 0; i < actions.size(); ++i) {
-        QAction *a = actions[i].second;
-        const QKeySequence keys = edits[i]->keySequence();
-        a->setShortcut(keys);
-        const QString key = QStringLiteral("shortcuts/") + actionKey(a, actions[i].first);
-        if (keys.toString(QKeySequence::PortableText) == a->property("af2DefaultKeys").toString())
-            s.remove(key);
-        else
-            s.setValue(key, keys.toString(QKeySequence::PortableText));
     }
+    auto *dlg = new ShortcutsDialog(this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    m_shortcutsDialog = dlg;
+    connect(dlg, &QObject::destroyed, this, [this, dlg] {
+        if (m_shortcutsDialog == dlg)
+            m_shortcutsDialog = nullptr;
+    });
+    dlg->show();
 }

@@ -280,10 +280,38 @@ impl Editor {
 
     /// The session as playback hears it (see [`heard`]).
     pub(crate) fn heard_session(&self) -> Cow<'_, Session> {
-        match self.multi.project.as_ref() {
+        let s = match self.multi.project.as_ref() {
             Some(p) => heard(&p.session, &self.multi.prerender),
-            None => Cow::Owned(Session::default()),
+            None => return Cow::Owned(Session::default()),
+        };
+        // While recording, what is being recorded over is not heard.
+        match self.recording_cut() {
+            Some((tracks, at)) => Cow::Owned(af2_appcore::record::silence_under_recording(&s, &tracks, at)),
+            None => s,
         }
+    }
+
+    /// While recording onto tracks: the tracks recorded onto (the armed
+    /// audio tracks, and the ones the take was planned for) and where the
+    /// recording began (upstream's state.rs recording_cut).
+    pub(crate) fn recording_cut(&self) -> Option<(Vec<TrackId>, f64)> {
+        let at = self.recording_onto_tracks()?;
+        let p = self.multi.project.as_ref()?;
+        let mut tracks: Vec<TrackId> = p
+            .session
+            .tracks
+            .iter()
+            .filter(|t| t.armed && t.kind == af2_core::TrackKind::Audio)
+            .map(|t| t.id)
+            .collect();
+        for i in 0..self.take_count() {
+            for (t, _, to) in self.spans_of_take(i) {
+                if to.is_none() && !tracks.contains(&t) {
+                    tracks.push(t);
+                }
+            }
+        }
+        Some((tracks, at))
     }
 
     /// The audio playback uses for media `m`: a track's render, or the file.

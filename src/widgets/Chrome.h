@@ -25,7 +25,13 @@ enum class Glyph {
     Speaker, Headphones, Mono, Polarity, Wave, Midi, Bus, Volume, Pan, In, Out, Monitor,
     // The strip over them.
     Mix, Routing, Metronome, Snap,
+    // The transport's zoom buttons (upstream's ZoomGlyph, ui.rs): drawn
+    // 24 x 16, a magnifier and what it zooms.
+    ZoomAmpIn, ZoomAmpOut, ZoomTimeIn, ZoomTimeOut, ZoomOutFull, ZoomToSelection, ZoomTracksIn, ZoomTracksOut,
 };
+
+// Whether `g` is drawn wide (24 x 16) rather than square.
+bool isWide(Glyph g);
 
 // An icon drawn in the palette's text colour (accent when checked, dim
 // when disabled), so it follows theme changes.

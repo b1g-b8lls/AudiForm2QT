@@ -94,6 +94,9 @@ QList<MtClip> Project::clips() const {
         m.color = rgb(c.color);
         m.channels = static_cast<int>(c.channels);
         m.midi = c.midi;
+        m.layer = static_cast<int>(c.layer);
+        m.layers = static_cast<int>(c.layers);
+        m.covered = c.covered;
         out << m;
     }
     return out;
@@ -264,8 +267,8 @@ bool Project::beginMove(quint64 clip, double t, bool copy) {
     return ok;
 }
 
-void Project::dragMove(double t, int row, double tol, double step) {
-    m_s->editor().mt_drag_move(t, row, tol, step);
+void Project::dragMove(double t, int row, double tol, double step, bool objects, int layer) {
+    m_s->editor().mt_drag_move_snap(t, row, layer, tol, step, objects);
     Q_EMIT changed();
 }
 
@@ -275,8 +278,8 @@ bool Project::beginTrim(quint64 clip, bool left) {
     return ok;
 }
 
-void Project::dragTrim(double t, double tol, double step) {
-    m_s->editor().mt_drag_trim(t, tol, step);
+void Project::dragTrim(double t, double tol, double step, bool objects) {
+    m_s->editor().mt_drag_trim_snap(t, tol, step, objects);
     Q_EMIT changed();
 }
 
@@ -325,6 +328,24 @@ bool Project::addFileClip(int docIndex, int row, double start) {
     const bool ok = m_s->editor().mt_add_doc_clip(static_cast<uint32_t>(docIndex), static_cast<uint32_t>(row), start);
     edited(ok);
     return ok;
+}
+
+void Project::selectClips(const QList<quint64> &ids) {
+    std::vector<uint64_t> v(ids.begin(), ids.end());
+    m_s->editor().mt_select_clips(rust::Slice<const uint64_t>(v.data(), v.size()));
+    Q_EMIT selectionChanged();
+    Q_EMIT changed();
+}
+
+void Project::resetHandle(quint64 clip, int which) { edited(m_s->editor().mt_reset_handle(clip, static_cast<uint8_t>(which))); }
+
+int Project::layerCount(quint64 track) const { return static_cast<int>(m_s->editor().mt_layer_count(track)); }
+
+bool Project::unfolded(quint64 track) const { return m_s->editor().mt_unfolded(track); }
+
+void Project::toggleLayers(quint64 track) {
+    if (m_s->editor().mt_toggle_layers(track))
+        Q_EMIT changed();
 }
 
 void Project::split(quint64 clip, double t) { edited(m_s->editor().mt_split(clip, t)); }

@@ -2,49 +2,24 @@
 // Copyright (c) The AudiForm2QT contributors.
 // Adapted from AudiForm 2's app/src/record_input.rs (the tracks to
 // monitor), app/src/track_views.rs (the monitor button's click) and
-// app/src/state.rs (the feedback guard, the per-frame sync), © The
+// app/src/state.rs (the per-frame sync), © The
 // Audiform2 contributors, GPL-3.0-or-later.
 
 //! Input monitoring and the per-tick upkeep of the track headers' live
 //! states. A track with Monitor Input on that is armed hears its input
 //! live through its effects, fader and pan (the engine opens the inputs
-//! and adds them to the playing mix; takes stay dry). A howl while
-//! monitoring (the output at full scale, or a loud near-pure tone, for
-//! half a second) turns monitoring off.
-
-use std::cell::Cell;
-use std::time::Instant;
+//! and adds them to the playing mix; takes stay dry). Monitoring stays
+//! on until it is turned off: upstream 2.5.1 took its feedback guard out
+//! (it didn't work well), and so does this port.
 
 use af2_core::TrackKind;
 
 use crate::ffi::{LivePoll, TrackLive};
 use crate::Editor;
 
-/// Seconds of howl before monitoring turns itself off.
-pub const HOWL_SECS: f32 = 0.5;
-
-/// The feedback guard's clock: grows while an input is monitored and the
-/// output howls, falls back twice as fast otherwise. A howl is either the
-/// output at full scale, or a loud near-pure tone (feedback rings at one
-/// frequency, so its peak is close to a sine's: peak² about twice its mean
-/// square, where voices and instruments run three to ten times). `ms` is
-/// the mean square of the frame's sound, when there was any.
-pub fn howl_step(secs: f32, monitoring: bool, peak: f32, ms: Option<f32>, dt: f32) -> f32 {
-    let tone = ms.is_some_and(|m| m > 0.0 && peak >= 0.1 && peak * peak / m <= 2.6);
-    if monitoring && (peak >= 0.97 || tone) {
-        secs + dt
-    } else {
-        (secs - 2.0 * dt).max(0.0)
-    }
-}
-
 /// Monitoring's state on the UI thread.
 #[derive(Default)]
 pub struct Live {
-    /// The feedback guard's clock (stepped where the meters are read).
-    howl: Cell<f32>,
-    /// When the meters were last read.
-    meter_at: Cell<Option<Instant>>,
     /// What the headers were last told (see `prerender_shown`).
     shown: u64,
 }
@@ -63,10 +38,6 @@ impl Editor {
             .filter(|t| t.monitor && t.armed && t.kind == TrackKind::Audio)
             .map(|t| af2_engine::MonitorLane { track: t.id, source: self.source_for(t.id) })
             .collect()
-    }
-
-    fn monitoring(&self) -> bool {
-        !self.monitor_lanes().is_empty()
     }
 
     /// Monitor Input on or off for a track (`all`: every audio track), as
@@ -99,45 +70,15 @@ impl Editor {
         }
     }
 
-    /// The meters were read: the feedback guard listens to them.
-    pub(crate) fn howl_meter(&self, l: f32, r: f32) {
-        let now = Instant::now();
-        let dt = self.multi.live.meter_at.get().map_or(0.0, |t| now.duration_since(t).as_secs_f32());
-        self.multi.live.meter_at.set(Some(now));
-        let Some(e) = &self.engine else { return };
-        let monitoring = e.is_monitoring() && self.monitoring();
-        let ms = e.take_mean_squares();
-        // While recording the input's level is what the meters show.
-        let (peak, ms) = if e.is_recording() {
-            let lvl = e.recording_level();
-            (lvl, None)
-        } else {
-            (l.max(r), ms.map(|(a, b)| if l >= r { a } else { b }))
-        };
-        self.multi.live.howl.set(howl_step(self.multi.live.howl.get(), monitoring, peak, ms, dt));
-    }
+    /// The meters were read. (The feedback guard that listened here went
+    /// with upstream 2.5.1; kept as a no-op for the meters' caller.)
+    pub(crate) fn howl_meter(&self, _l: f32, _r: f32) {}
 
     /// Every tick: hands the engine the tracks to monitor (it opens and
     /// closes inputs only when they change), keeps a monitored mix ready
-    /// while stopped, runs the feedback guard and the pre-renders.
+    /// while stopped, runs the pre-renders.
     pub(crate) fn mt_poll_live(&mut self) -> LivePoll {
         let mut out = LivePoll::default();
-        // The feedback guard tripped: monitoring stops.
-        if self.multi.live.howl.get() >= HOWL_SECS {
-            self.multi.live.howl.set(0.0);
-            let off = self.multi.project.as_mut().is_some_and(|p| {
-                p.edit("Monitor Input Off (feedback)", |s| {
-                    for t in &mut s.tracks {
-                        t.monitor = false;
-                    }
-                })
-            });
-            self.mt_edited(off);
-            out.session_changed = off;
-            out.message = "Feedback: the input was howling, so monitoring is off. Move the headphones away \
-                           from the microphone or turn them down, then turn monitoring on again."
-                .into();
-        }
         let lanes = self.monitor_lanes();
         let monitoring = !lanes.is_empty();
         if let Some(e) = &mut self.engine {
@@ -147,6 +88,17 @@ impl Editor {
                     out.message = note;
                 }
             }
+        }
+        // Notes dragged while playing: the mix they were last heard in
+        // catches up once DRAG_REBUILD has gone by (upstream's state.rs).
+        if self.multitrack
+            && self.is_playing()
+            && self.multi.project.as_ref().is_some_and(|p| p.dragging_notes())
+            && self.multi.sent_at.is_none_or(|t| t.elapsed() >= crate::multi::DRAG_REBUILD)
+            && self.program != Some(self.wanted_program())
+        {
+            self.multi.sent_at = Some(std::time::Instant::now());
+            self.refresh_program();
         }
         let heard_moved = self.prerender_poll();
         // A new render (or the live track again) plays at once; stopped and
@@ -168,24 +120,6 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_sustained_full_scale_howl_trips_the_guard_but_peaks_do_not() {
-        let mut s = 0.0;
-        for _ in 0..32 {
-            s = howl_step(s, true, 1.0, None, 1.0 / 60.0);
-        }
-        assert!(s >= HOWL_SECS);
-        // Loud drum hits (a frame at full scale now and then) never add up.
-        let mut s = 0.0;
-        for k in 0..600 {
-            let pk = if k % 6 == 0 { 1.0 } else { 0.5 };
-            s = howl_step(s, true, pk, Some(pk * pk / 8.0), 1.0 / 60.0);
-        }
-        assert!(s < HOWL_SECS);
-        // Not monitoring: full-scale playback is not a howl.
-        assert_eq!(howl_step(0.0, false, 1.0, None, 1.0), 0.0);
-    }
 
     #[test]
     fn armed_audio_tracks_with_monitor_on_are_heard_in_the_multitrack_only() {
@@ -226,19 +160,5 @@ mod tests {
         assert!(!ed.mt_track_live(m).monitor, "MIDI tracks are left alone");
         assert!(ed.mt_undo());
         assert!(ids.iter().all(|id| !ed.mt_track_live(*id).monitor));
-    }
-
-    #[test]
-    fn a_howl_turns_monitoring_off_as_an_undo_step() {
-        let mut ed = crate::new_editor_for_tests();
-        ed.set_multitrack(true);
-        let a = ed.multi.project.as_ref().unwrap().session.tracks[0].id;
-        ed.mt_set_monitor(a, true, false);
-        ed.multi.live.howl.set(HOWL_SECS);
-        let poll = ed.mt_poll_live();
-        assert!(poll.session_changed);
-        assert!(poll.message.contains("Feedback"));
-        assert!(!ed.mt_track_live(a).monitor);
-        assert_eq!(ed.mt_undo_label(), "Monitor Input Off (feedback)");
     }
 }

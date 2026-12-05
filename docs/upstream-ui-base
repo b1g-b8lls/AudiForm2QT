@@ -1,4 +1,4 @@
 # The upstream commit the Qt interface was last brought level with
 # (scripts/upstream-sync mark-ported). Interface changes upstream made
 # after it still need porting; see docs/upstream-sync.md.
-5b8e58920f157fc38e422b34e1f65b0a4ba85c18 v2.3.0-6-g5b8e589
+72e56f129632c7f25fa116377193b4bfc46c5213 v2.5.2

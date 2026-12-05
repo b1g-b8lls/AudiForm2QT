@@ -167,8 +167,13 @@ pub fn catalog() -> Vec<(String, Vec<(String, String)>)> {
 }
 
 pub fn name(id: &str) -> String {
+    if af2_native::is_native(id) {
+        return af2_native::manager()
+            .find_effect(id)
+            .map_or_else(|| missing_plugin(id).to_string(), |l| l.info().name.clone());
+    }
     if af2_core::plugin::is_plugin(id) {
-        return plugin_found(id).map_or_else(|| "Missing plug-in".to_string(), |f| f.label());
+        return plugin_found(id).map_or_else(|| missing_plugin(id).to_string(), |f| f.label());
     }
     if let Some(e) = Effect::from_id(id) {
         return e.name().to_string();
@@ -260,8 +265,71 @@ pub fn presets(id: &str) -> Vec<(String, Vec<f32>)> {
         .collect()
 }
 
+/// The menu group a plug-in's own category goes in (upstream's
+/// `plugins::menu_group`). Plug-ins name their categories many ways
+/// ("Dynamics - Multiband", "Spatial + Panner", "Channel Strip");
+/// near-duplicates share one group so the menu stays short.
+pub fn plugin_menu_group(raw: &str) -> &'static str {
+    let s = raw.to_lowercase();
+    let has = |w: &[&str]| w.iter().any(|x| s.contains(x));
+    if has(&["dynamic", "drum", "compress", "limit", "gate", "transient"]) {
+        "Dynamics"
+    } else if has(&["spatial", "stereo", "sound field", "surround", "panner", "imag", "ambison"]) {
+        "Spatial and Stereo"
+    } else if has(&["channel strip", "effect"]) {
+        "Effects"
+    } else if has(&["eq", "filter"]) {
+        "EQ and Filter"
+    } else if has(&["distort", "guitar", "bass", "amp", "saturat"]) {
+        "Distortion and Amps"
+    } else if has(&["pitch", "time"]) {
+        "Pitch and Time"
+    } else if has(&["reverb"]) {
+        "Reverb"
+    } else if has(&["delay", "echo"]) {
+        "Delay"
+    } else if has(&["modulation", "chorus", "flanger", "phaser"]) {
+        "Modulation"
+    } else if has(&["restor", "noise", "repair"]) {
+        "Restoration"
+    } else if has(&["master"]) {
+        "Mastering"
+    } else if has(&["vocal", "voice"]) {
+        "Vocals"
+    } else if has(&["analy", "tool", "generator", "meter", "utility"]) {
+        "Tools and Analyzers"
+    } else {
+        "Other"
+    }
+}
+
+/// What a plug-in that is not here is called (upstream's
+/// `plugins::missing`).
+pub fn missing_plugin(id: &str) -> &'static str {
+    if af2_native::is_native(id) {
+        "Native plug-in (not installed)"
+    } else if af2_vst3::cid_of(id).is_some_and(af2_vst3::clap::is_clap_cid) {
+        "CLAP plug-in (not installed)"
+    } else {
+        "VST3 plug-in (not installed)"
+    }
+}
+
 /// A slot of effect `id` at its defaults.
 pub fn new_slot(id: &str) -> EffectSlot {
+    if let Some(lib) = af2_native::manager().find_effect(id) {
+        // A native plug-in: its own running copy, every value at its default.
+        let d = af2_native::fresh_data(&lib);
+        return EffectSlot {
+            position: None,
+            values: Vec::new(),
+            effect: id.to_string(),
+            bypass: false,
+            sidechain: None,
+            data: Some(d.to_json()),
+            ext_id: Some(af2_core::session::new_uuid()),
+        };
+    }
     if af2_core::plugin::is_plugin(id) {
         // A plug-in: its own running copy, named for the session file.
         let f = plugin_found(id);
@@ -390,6 +458,10 @@ pub fn plugin_found(id: &str) -> Option<af2_vst3::Found> {
 }
 
 fn factory(slot: &EffectSlot, rate: u32) -> Option<Box<dyn Live>> {
+    if af2_native::is_native(&slot.effect) {
+        // Runs in the engine itself (see af2-native).
+        return af2_native::build_live(slot, rate);
+    }
     if af2_core::plugin::is_plugin(&slot.effect) {
         // Runs in a plug-in host process (see af2-vst3).
         return af2_vst3::build_live(slot, rate);
@@ -445,8 +517,21 @@ pub fn register() {
     ONCE.call_once(|| {
         af2_dsp::live::register_factory(factory);
         af2_dsp::wide::register_wide_factory(wide_factory);
-        af2_dsp::instrument::register_instrument_factory(af2_vst3::build_instrument);
+        af2_dsp::instrument::register_instrument_factory(instrument_factory);
     });
+}
+
+/// A MIDI track's plug-in instrument: native or VST3 (upstream's
+/// `fx::instrument_factory`).
+fn instrument_factory(
+    slot: &EffectSlot,
+    rate: u32,
+    use_: af2_dsp::instrument::Use,
+) -> Option<Box<dyn af2_dsp::instrument::Instrument>> {
+    if af2_native::is_native(&slot.effect) {
+        return af2_native::build_instrument(slot, rate, use_);
+    }
+    af2_vst3::build_instrument(slot, rate, use_)
 }
 
 /// Runs a slot over a whole buffer, latency taken out (wider files on

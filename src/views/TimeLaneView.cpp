@@ -7,8 +7,10 @@
 #include <QFontMetrics>
 #include <QMouseEvent>
 
+#include <QContextMenuEvent>
 #include <QEvent>
 #include <QHelpEvent>
+#include <QMenu>
 #include <QToolTip>
 #include <QMouseEvent>
 #include <QPainter>
@@ -77,15 +79,20 @@ bool TimeLaneView::event(QEvent *e) {
         if (help->pos().x() < kLabelWidth) {
             const int ch = laneAt(help->pos().y());
             const QString name = m_session->channelLongName(ch);
+            // Upstream's waveform.rs: Alt+click solos too, and a surround
+            // channel's right-click menu picks its speaker.
             QString tip;
             if (m_session->channels() < 2)
                 tip = tr("Mono: the only channel, always on");
             else if (m_session->isChannelOn(ch))
-                tip = tr("%1: click to switch this channel off (silent in playback; edits pass it by). "
-                         "Ctrl+click: this channel alone.")
+                tip = tr("%1: click to switch this channel off (silent in playback; edits, effects and selections "
+                         "pass it by). Alt+click or Ctrl+click: this channel alone.")
                           .arg(name);
             else
-                tip = tr("%1 is off: click to switch it back on. Ctrl+click: this channel alone.").arg(name);
+                tip = tr("%1 is off: click to switch it back on. Alt+click or Ctrl+click: this channel alone.")
+                          .arg(name);
+            if (m_session->speakersAssignable())
+                tip += QLatin1Char(' ') + tr("Right-click: which speaker it is for.");
             QToolTip::showText(help->globalPos(), tip, this);
             return true;
         }
@@ -257,7 +264,8 @@ void TimeLaneView::mousePressEvent(QMouseEvent *e) {
         return;
     if (hasChannelSwitches() && e->position().x() < kLabelWidth) {
         const int ch = laneAt(e->position().y());
-        if (e->modifiers() & Qt::ControlModifier)
+        // Alt+click (as in Audition) or Ctrl+click: this channel alone.
+        if (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier))
             m_session->soloChannel(ch);
         else
             m_session->toggleChannel(ch);
@@ -308,6 +316,34 @@ void TimeLaneView::mouseReleaseEvent(QMouseEvent *e) {
         m_session->clearSelection();
         m_session->setCursor(xToTime(e->position().x()));
     }
+}
+
+// Right-click a surround channel's name: the speaker it is for, as in
+// Audition (upstream's waveform.rs and speakers.rs). The channels move
+// into WAV order to match, as one undo step.
+void TimeLaneView::contextMenuEvent(QContextMenuEvent *e) {
+    if (!hasChannelSwitches() || e->pos().x() >= kLabelWidth || !m_session->speakersAssignable()) {
+        QWidget::contextMenuEvent(e);
+        return;
+    }
+    const int ch = laneAt(e->pos().y());
+    const int current = m_session->channelSpeaker(ch);
+    QMenu menu(this);
+    QAction *head = menu.addAction(tr("Channel %1").arg(ch + 1));
+    QFont bold = head->font();
+    bold.setBold(true);
+    head->setFont(bold);
+    head->setEnabled(false);
+    menu.addSeparator();
+    const QStringList names = Session::speakerNames();
+    for (int bit = 0; bit < names.size(); ++bit) {
+        QAction *a = menu.addAction(tr(names[bit].toUtf8().constData()));
+        a->setCheckable(true);
+        a->setChecked(bit == current);
+        a->setObjectName(QStringLiteral("Speaker%1").arg(bit));
+        connect(a, &QAction::triggered, this, [this, ch, bit] { m_session->assignSpeaker(ch, bit); });
+    }
+    menu.exec(e->globalPos());
 }
 
 void TimeLaneView::wheelEvent(QWheelEvent *e) {
