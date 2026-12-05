@@ -423,7 +423,9 @@ mod tests {
         let mut e = crate::new_editor_for_tests();
         let models = e.sep_models();
         assert!(!models.is_empty());
-        assert!(models.iter().all(|m| !m.name.is_empty() && m.score.starts_with("SDR")));
+        // The score text is upstream's (sep::sdr_text): an SDR, or a note for
+        // models that run inside the program; only check it is there.
+        assert!(models.iter().all(|m| !m.name.is_empty() && !m.score.is_empty()));
         // Nothing to separate yet.
         assert!(e.sep_separate(&models[0].id, false, 0, false).is_err());
         e.new_document(8000, 2);

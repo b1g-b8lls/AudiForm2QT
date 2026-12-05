@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Keep AudiForm2QT in step with AudiForm 2 (the `upstream` submodule).
+
+The port uses upstream's core crates in place, so a new upstream release
+reaches the engine, effects and file formats by moving the submodule. Its
+egui `app/` crate is not used: what changes there has to be carried into
+our Qt files by hand. This script does both halves:
+
+  status              where we are: the core pin, the UI base, upstream's latest
+  report [--to REF]   what changed upstream since the UI base, as Markdown: the
+                      commits, the core crates we use that changed, and every
+                      changed app/src file with the Qt files that carry it
+                      (docs/upstream-map.tsv); new files are new features
+  bump [REF]          move the submodule to REF (default: upstream's latest
+                      release tag), then check, test and lint our crates
+                      (--qt also builds the app and runs the GUI tests)
+  mark-ported [REF]   after carrying the UI changes over: move the UI base
+                      (docs/upstream-ui-base) to REF (default: the pinned core)
+  map-check           app/src files missing from the map, and map entries
+                      pointing at files of ours that are gone
+
+Two versions are tracked because they move separately: the core pin (the
+submodule commit) can run ahead of the UI base (the upstream version our
+interface was last brought level with). See docs/upstream-sync.md.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UP = os.path.join(ROOT, "upstream")
+MAP = os.path.join(ROOT, "docs", "upstream-map.tsv")
+BASE = os.path.join(ROOT, "docs", "upstream-ui-base")
+
+
+def git(*args, cwd=UP, check=True):
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        sys.exit(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout.strip()
+
+
+def fetch():
+    # CI checks the submodule out shallow; the report needs its history.
+    if git("rev-parse", "--is-shallow-repository") == "true":
+        git("fetch", "--quiet", "--unshallow", "origin")
+    git("fetch", "--quiet", "--tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+
+
+def latest_tag():
+    tags = git("tag", "--list", "v*", "--sort=-v:refname").split()
+    return tags[0] if tags else "origin/main"
+
+
+def describe(ref):
+    return git("describe", "--tags", "--always", ref, check=False) or ref
+
+
+def short(ref):
+    return git("rev-parse", "--short", ref)
+
+
+def ui_base():
+    try:
+        with open(BASE) as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    return line.split()[0]
+    except FileNotFoundError:
+        pass
+    sys.exit("docs/upstream-ui-base is missing")
+
+
+def read_map():
+    m = {}
+    with open(MAP) as f:
+        for line in f:
+            if line.startswith("#") or not line.strip():
+                continue
+            cols = line.rstrip("\n").split("\t")
+            m[cols[0]] = (cols[1].split() if len(cols) > 1 else ["?"],
+                          cols[2] if len(cols) > 2 else "")
+    return m
+
+
+def used_crates():
+    """Upstream crates our Rust crates depend on (by directory name)."""
+    used = set()
+    for d in os.listdir(os.path.join(ROOT, "rust")):
+        p = os.path.join(ROOT, "rust", d, "Cargo.toml")
+        if os.path.exists(p):
+            used |= set(re.findall(r"upstream/crates/([\w-]+)", open(p).read()))
+    return used
+
+
+def numstat(a, b, path):
+    """{file: (added, removed)} between a and b under path."""
+    out = {}
+    for line in git("diff", "--numstat", "-M", f"{a}", f"{b}", "--", path).splitlines():
+        add, rem, f = line.split("\t", 2)
+        if " => " in f:  # rename: keep the new name
+            f = re.sub(r"\{[^}]* => ([^}]*)\}", r"\1", f) if "{" in f else f.split(" => ")[1]
+            f = f.replace("//", "/")
+        out[f] = (int(add) if add != "-" else 0, int(rem) if rem != "-" else 0)
+    return out
+
+
+def status_names(a, b, path):
+    """{file: A/M/D/R} between a and b under path."""
+    out = {}
+    for line in git("diff", "--name-status", "-M", a, b, "--", path).splitlines():
+        parts = line.split("\t")
+        out[parts[-1]] = parts[0][0]
+    return out
+
+
+def cmd_status(args):
+    if not args.offline:
+        fetch()
+    pin = git("rev-parse", "HEAD")
+    base = ui_base()
+    latest = latest_tag()
+    print(f"core pin  {describe(pin)} ({short(pin)})   the upstream submodule")
+    print(f"UI base   {describe(base)} ({short(base)})   docs/upstream-ui-base")
+    print(f"upstream  {latest} ({short(latest)}) latest release; origin/main is {describe('origin/main')}")
+    n_core = git("rev-list", "--count", f"{pin}..{latest}")
+    n_ui = git("rev-list", "--count", f"{base}..{pin}")
+    if n_core != "0":
+        print(f"\n{n_core} upstream commits not yet in the core pin: scripts/upstream-sync bump")
+    if n_ui != "0":
+        print(f"{n_ui} commits in the core pin whose interface changes aren't ported yet: "
+              "scripts/upstream-sync report --to HEAD")
+    if n_core == "0" and n_ui == "0":
+        print("\nUp to date.")
+
+
+def cmd_report(args):
+    if not args.offline:
+        fetch()
+    a = args.since or ui_base()
+    b = args.to or latest_tag()
+    if b == "HEAD":
+        b = git("rev-parse", "HEAD")
+    m = read_map()
+    used = used_crates()
+    w = []
+    w.append(f"# Upstream changes: {describe(a)} → {describe(b)}\n")
+    log = git("log", "--no-merges", "--reverse", "--format=- `%h` %s", f"{a}..{b}")
+    count = len(log.splitlines())
+    w.append(f"{count} commits. Core pin: {describe('HEAD')}; UI base: {describe(ui_base())}.\n")
+
+    # Core crates: these arrive by bumping the submodule.
+    crates = defaultdict(lambda: [0, 0, 0])
+    for f, (ad, rm) in numstat(a, b, "crates").items():
+        c = f.split("/")[1]
+        crates[c][0] += 1
+        crates[c][1] += ad
+        crates[c][2] += rm
+    w.append("## Core crates (arrive with `scripts/upstream-sync bump`)\n")
+    if crates:
+        w.append("| crate | we use it | files | +/− |\n|---|---|---|---|")
+        for c in sorted(crates, key=lambda c: (c not in used, c)):
+            n, ad, rm = crates[c]
+            w.append(f"| {c} | {'yes' if c in used else 'no'} | {n} | +{ad} −{rm} |")
+        new = sorted(set(f.split("/")[1] for f, s in status_names(a, b, "crates").items()
+                         if s == "A" and f.endswith("/Cargo.toml") and f.count("/") == 2))
+        if new:
+            w.append(f"\nNew crates: {', '.join(new)} (see whether the interface needs them).")
+    else:
+        w.append("No changes.")
+    other = [f for f in status_names(a, b, ".") if f in ("Cargo.toml", "Cargo.lock")
+             or f.startswith("vendor/")]
+    if other:
+        w.append(f"\nWorkspace/vendor files changed: {', '.join(sorted(other)[:12])}"
+                 + (" …" if len(other) > 12 else "")
+                 + ". A changed `[patch]` in upstream/Cargo.toml must be copied to ours.")
+    w.append("")
+
+    # The interface: carried over by hand.
+    st = status_names(a, b, "app/src")
+    ns = numstat(a, b, "app/src")
+    rows = {"mapped": [], "unknown": [], "skipped": [], "new": [], "gone": []}
+    for f, s in sorted(st.items()):
+        rel = f[len("app/src/"):]
+        ad, rm = ns.get(f, (0, 0))
+        size = f"+{ad} −{rm}"
+        if s == "D":
+            rows["gone"].append(f"- `{rel}` removed upstream (ours: {' '.join(m.get(rel, (['?'], ''))[0])})")
+            continue
+        ours, note = m.get(rel, (None, ""))
+        if ours is None:
+            rows["new"].append(f"- [ ] `{rel}` ({size}) — new upstream; port it, then add it to the map")
+        elif ours == ["?"]:
+            rows["unknown"].append(f"- [ ] `{rel}` ({size}) — not found in the port")
+        elif ours == ["-"]:
+            rows["skipped"].append(f"- `{rel}` ({size}) — not carried over{': ' + note if note else ''}")
+        else:
+            rows["mapped"].append(f"- [ ] `{rel}` ({size}) → " + ", ".join(f"`{o}`" for o in ours))
+    w.append("## Interface (app/src, port by hand into the Qt files)\n")
+    for key, title in (("new", "New upstream files"), ("mapped", "Changed, with our files"),
+                       ("unknown", "Changed, no counterpart in the port yet"),
+                       ("gone", "Removed upstream"), ("skipped", "Changed, deliberately not carried over")):
+        if rows[key]:
+            w.append(f"### {title}\n")
+            w.extend(rows[key])
+            w.append("")
+    if not st:
+        w.append("No changes.\n")
+
+    assets = status_names(a, b, "assets")
+    if assets:
+        w.append("## Assets\n")
+        w.append("Picked up by CMake's globs at the next configure; new kinds of asset "
+                 "need a line in CMakeLists.txt.\n")
+        for f, s in sorted(assets.items()):
+            w.append(f"- {s} `{f}`")
+        w.append("")
+
+    w.append("## Commits\n")
+    w.append(log or "(none)")
+    w.append("\nRead a commit with `git -C upstream show <hash>`; the interface part of a "
+             "range with `git -C upstream diff <from> <to> -- app/src/<file>`.")
+    text = "\n".join(w) + "\n"
+    if args.out:
+        with open(args.out, "w") as f:
+            f.write(text)
+        print(f"Wrote {args.out}")
+    else:
+        sys.stdout.write(text)
+
+
+def run(cmd, **kw):
+    print(f"\n$ {' '.join(cmd)}", flush=True)
+    return subprocess.run(cmd, cwd=ROOT, **kw).returncode == 0
+
+
+def patches(path, prefix=""):
+    """{crate: path} in a Cargo.toml's [patch.crates-io], paths made upstream-relative."""
+    out, on = {}, False
+    for line in open(path):
+        t = line.strip()
+        if t.startswith("["):
+            on = t == "[patch.crates-io]"
+        elif on and "=" in t and not t.startswith("#"):
+            name = t.split("=", 1)[0].strip()
+            m = re.search(r'path\s*=\s*"([^"]+)"', t)
+            out[name] = m.group(1)[len(prefix):] if m and m.group(1).startswith(prefix) else t
+    return out
+
+
+def check_patches():
+    """A [patch] only applies from the root workspace, so ours must repeat upstream's."""
+    theirs = patches(os.path.join(UP, "Cargo.toml"))
+    ours = patches(os.path.join(ROOT, "Cargo.toml"), "upstream/")
+    if theirs == ours:
+        return True
+    print("\nupstream/Cargo.toml's [patch.crates-io] differs from ours; copy it to Cargo.toml"
+          " (paths prefixed with upstream/):")
+    for k in sorted(set(theirs) | set(ours)):
+        if theirs.get(k) != ours.get(k):
+            print(f"  {k}: upstream {theirs.get(k, '(none)')}, ours {ours.get(k, '(none)')}")
+    return False
+
+
+def cmd_bump(args):
+    if not args.offline:
+        fetch()
+    ref = args.ref or latest_tag()
+    old = git("rev-parse", "HEAD")
+    if git("status", "--porcelain"):
+        sys.exit("upstream/ has local changes; commit or stash them first")
+    git("checkout", "--quiet", ref)
+    print(f"upstream: {describe(old)} → {describe(ref)}")
+    td = ["--target-dir", args.target_dir] if args.target_dir else []
+    ok = (check_patches()
+          and run(["cargo", "check", "--workspace", "--all-targets", *td])
+          and run(["cargo", "test", "-p", "af2_appcore", "-p", "af2_bridge", *td])
+          and run(["cargo", "clippy", "--all-targets", *td, "--", "-D", "warnings"]))
+    if ok and args.qt:
+        bd = args.build_dir
+        env = dict(os.environ, QT_QPA_PLATFORM=os.environ.get("QT_QPA_PLATFORM", "offscreen"))
+        ok = ((os.path.exists(os.path.join(ROOT, bd, "CMakeCache.txt"))
+               or run(["cmake", "-S", ".", "-B", bd, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]))
+              and run(["cmake", "--build", bd, "--parallel"])
+              and run(["ctest", "--test-dir", bd, "--output-on-failure"], env=env))
+    print()
+    if ok:
+        print(f"The core now runs on {describe(ref)}. Commit `upstream` and Cargo.lock, then port "
+              f"the interface changes:\n  scripts/upstream-sync report --to HEAD")
+    else:
+        print("Something broke. Compile errors in rust/ are upstream API changes: fix them in "
+              "af2_appcore / af2_bridge (keep the C++ side on the bridge's own types).\n"
+              f"To go back: git -C upstream checkout {short(old)}")
+        sys.exit(1)
+
+
+def cmd_mark_ported(args):
+    ref = git("rev-parse", args.ref or "HEAD")
+    with open(BASE, "w") as f:
+        f.write("# The upstream commit the Qt interface was last brought level with\n"
+                "# (scripts/upstream-sync mark-ported). Interface changes upstream made\n"
+                "# after it still need porting; see docs/upstream-sync.md.\n")
+        f.write(f"{ref} {describe(ref)}\n")
+    print(f"UI base is now {describe(ref)}")
+
+
+def cmd_map_check(args):
+    m = read_map()
+    files = set(f[len("app/src/"):] for f in
+                git("ls-tree", "-r", "--name-only", "HEAD", "app/src").splitlines()
+                if f.endswith(".rs"))
+    bad = False
+    for f in sorted(files - set(m)):
+        print(f"not in the map: app/src/{f}")
+        bad = True
+    for f in sorted(set(m) - files):
+        print(f"in the map but gone upstream: app/src/{f}")
+        bad = True
+    for f, (ours, _) in sorted(m.items()):
+        for o in ours:
+            if o not in ("-", "?") and not os.path.exists(os.path.join(ROOT, o)):
+                print(f"{f}: our file {o} doesn't exist")
+                bad = True
+    if not bad:
+        print(f"Map covers all {len(files)} app/src files.")
+    sys.exit(1 if bad and args.strict else 0)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                formatter_class=argparse.RawDescriptionHelpFormatter,
+                                epilog=__doc__.split("\n\n", 1)[1])
+    p.add_argument("--offline", action="store_true", help="don't fetch upstream first")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    r = sub.add_parser("report")
+    r.add_argument("--since", help="from this upstream ref (default: the UI base)")
+    r.add_argument("--to", help="to this ref (default: latest release tag; HEAD = the core pin)")
+    r.add_argument("--out", help="write the Markdown here")
+    b = sub.add_parser("bump")
+    b.add_argument("ref", nargs="?", help="tag or commit (default: latest release tag)")
+    b.add_argument("--qt", action="store_true", help="also build the app and run the GUI tests")
+    b.add_argument("--build-dir", default="build")
+    b.add_argument("--target-dir", help="cargo target dir")
+    k = sub.add_parser("mark-ported")
+    k.add_argument("ref", nargs="?")
+    c = sub.add_parser("map-check")
+    c.add_argument("--strict", action="store_true", help="exit 1 on problems")
+    args = p.parse_args()
+    {"status": cmd_status, "report": cmd_report, "bump": cmd_bump,
+     "mark-ported": cmd_mark_ported, "map-check": cmd_map_check}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()

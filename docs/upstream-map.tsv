@@ -1,0 +1,129 @@
+# Upstream app/src file -> the AudiForm2QT files that carry it.
+# Columns (tab-separated): upstream path under app/src, our files
+# (space-separated; "-" = not carried over, "?" = not found in the port),
+# note. scripts/upstream-sync uses it to say what an upstream change touches.
+# Keep it current when porting: `scripts/upstream-sync map-check`.
+af1_import.rs	rust/af2_bridge/src/af1.rs
+app_icon.rs	rust/af2_appcore/src/theme.rs src/Brand.cpp src/Brand.h
+archive.rs	?
+backlit.rs	rust/af2_appcore/src/classic_themes.rs src/chrome/Backlit.cpp src/chrome/Backlit.h
+caustics.rs	rust/af2_appcore/src/theme.rs src/chrome/HudCaustics.h
+chapters.rs	rust/af2_appcore/src/chapters.rs rust/af2_appcore/src/spoken.rs
+classic_themes.rs	rust/af2_appcore/src/classic_themes.rs rust/af2_appcore/src/theme.rs
+clip_lanes.rs	src/multitrack/MultitrackView.cpp src/Project.cpp
+clip_ops.rs	rust/af2_appcore/src/project_ops.rs rust/af2_appcore/src/project.rs
+clip_props.rs	rust/af2_bridge/src/multi2.rs src/dialogs/ClipPropertiesDialog.h
+corners.rs	?
+desktop_entry.rs	-	AppImage packaging
+diagnostics.rs	rust/af2_appcore/src/diagnostics.rs src/widgets/DiagnosticsPanel.cpp
+dir_cache.rs	-	egui per-frame cache
+drum_roll.rs	src/multitrack/PianoRoll.cpp
+drums_ui.rs	rust/af2_appcore/src/synth_params.rs src/dialogs/InstrumentDialog.cpp
+eq_editor.rs	src/fx/panels/Panels.h src/fx/panels/ParametricEq.cpp
+export.rs	rust/af2_appcore/src/project_ops.rs rust/af2_bridge/src/export.rs rust/af2_bridge/src/extras.rs rust/af2_bridge/src/multi2.rs src/dialogs/ExportDialog.cpp src/dialogs/ExportDialog.h
+favorites.rs	src/MainWindowExtras.cpp
+feature_tests.rs	-	upstream tests
+file_dialog.rs	-	QFileDialog
+files_panel.rs	src/widgets/FilesPanel.cpp
+fx.rs	rust/af2_appcore/src/fx.rs
+fx_menu.rs	rust/af2_appcore/src/fx.rs
+fx_windows/band_eq.rs	src/fx/panels/BandEq.cpp src/fx/panels/Panels.h
+fx_windows/center.rs	src/fx/panels/Center.cpp src/fx/panels/Panels.h
+fx_windows/delay.rs	src/fx/panels/Delay.cpp src/fx/panels/Panels.h src/fx/panels/Space.cpp
+fx_windows/dynamics.rs	src/fx/panels/Dynamics.cpp src/fx/panels/Panels.h
+fx_windows/filters.rs	src/fx/panels/Filters.cpp src/fx/panels/Panels.h
+fx_windows/layout.rs	src/fx/FxParts.h src/fx/FxWidgets.cpp src/fx/FxWidgets.h src/fx/panels/Dynamics.cpp src/fx/panels/Space.cpp src/fx/panels/Units.cpp
+fx_windows/mixer.rs	src/fx/panels/Mixer.cpp src/fx/panels/Panels.h
+fx_windows/mod.rs	src/dialogs/EffectDialog.cpp src/fx/FxFaces.cpp
+fx_windows/modulation.rs	src/fx/panels/Modulation.cpp src/fx/panels/Panels.h src/fx/panels/Space.cpp
+fx_windows/parts.rs	src/fx/FxParts.cpp src/fx/FxParts.h src/fx/panels/BandEq.cpp src/fx/panels/Dynamics.cpp
+fx_windows/phase.rs	src/fx/panels/Panels.h src/fx/panels/Phase.cpp
+fx_windows/space.rs	rust/af2_bridge/src/space.rs src/fx/panels/Center.cpp src/fx/panels/Delay.cpp src/fx/panels/Modulation.cpp src/fx/panels/Panels.h src/fx/panels/Space.cpp
+fx_windows/studio.rs	src/fx/panels/Panels.h src/fx/panels/Studio.cpp
+fx_windows/units.rs	src/fx/panels/Panels.h src/fx/panels/Units.cpp
+fx_windows/width.rs	src/fx/panels/Panels.h src/fx/panels/Width.cpp
+generate_ui.rs	rust/af2_appcore/src/doc.rs rust/af2_bridge/src/extras.rs src/dialogs/GenerateDialog.cpp
+graph.rs	src/fx/FxParts.cpp src/fx/FxParts.h
+hud.rs	src/Brand.cpp src/Brand.h src/chrome/Boot.cpp src/chrome/ChromeFx.h src/chrome/Hud.h src/chrome/HudPaint.h src/chrome/Retro.cpp
+hwcursor.rs	src/chrome/Pointers.cpp src/chrome/Pointers.h
+i18n/tests.rs	-	upstream tests
+inspector.rs	?
+instrument_picker.rs	src/multitrack/TrackHeaders.cpp
+instruments.rs	src/dialogs/InstrumentDialog.cpp src/multitrack/TrackHeaders.cpp rust/af2_bridge/src/midi.rs
+jingles.rs	rust/af2_appcore/src/theme.rs rust/af2_bridge/src/jingles.rs src/chrome/Jingles.cpp src/chrome/Jingles.h
+keymap.rs	src/MainWindowExtras.cpp
+lane_menu.rs	rust/af2_appcore/src/project_ops.rs
+level_hud.rs	?
+linked.rs	?
+linux_desktop.rs	src/main.cpp src/Theme.cpp
+loudness_meter.rs	rust/af2_bridge/src/analysis.rs src/widgets/AnalysisPanels.cpp
+main.rs	src/main.cpp
+mall_life.rs	rust/af2_appcore/src/live.rs rust/af2_appcore/src/theme.rs src/chrome/MallLife.cpp src/chrome/MallLife.h
+marker.rs	?
+mem_bench.rs	-	upstream bench
+memstat.rs	-	upstream tooling
+meters.rs	src/widgets/LevelMeter.cpp
+midi_in.rs	rust/af2_bridge/src/midi_in.rs
+midi_lanes.rs	src/multitrack/MultitrackView.cpp rust/af2_appcore/src/project_midi.rs
+mixing.rs	rust/af2_appcore/src/project_ops.rs rust/af2_bridge/src/multi2.rs
+mt_gesture_tests.rs	-	upstream tests
+multitrack.rs	rust/af2_appcore/src/project_midi.rs rust/af2_appcore/src/project.rs src/multitrack/MixerPanel.cpp src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h
+new_dialogs.rs	src/MainWindow.cpp
+noise_print.rs	rust/af2_bridge/src/repair.rs
+overlap.rs	rust/af2_appcore/src/overlap.rs
+overview.rs	src/multitrack/OverviewStrip.cpp
+panels.rs	rust/af2_bridge/src/analysis.rs rust/af2_bridge/src/racks.rs src/widgets/AnalysisPanels.cpp
+perf_bench.rs	-	upstream bench
+phasewheel.rs	rust/af2_bridge/src/analysis.rs src/widgets/AnalysisPanels.cpp
+piano_snap.rs	src/multitrack/PianoRoll.cpp
+piano_tune.rs	src/multitrack/PianoRoll.cpp
+pianoroll.rs	rust/af2_appcore/src/project_midi.rs
+pictures.rs	rust/af2_appcore/src/theme.rs src/chrome/HudPictures.h
+plugin_manager.rs	rust/af2_bridge/src/plugins.rs
+plugin_view.rs	src/dialogs/PluginManagerDialog.cpp rust/af2_bridge/src/plugins.rs
+plugins.rs	rust/af2_bridge/src/plugins.rs
+podcast_tools.rs	rust/af2_appcore/src/spoken.rs src/dialogs/SpokenWordDialog.cpp
+pointers.rs	rust/af2_appcore/src/theme.rs src/chrome/Pointers.cpp src/chrome/Pointers.h
+prerender.rs	rust/af2_bridge/src/prerender.rs
+preset_picker.rs	src/dialogs/EffectDialog.cpp src/widgets/RackPanel.cpp
+quit_flow.rs	src/MainWindow.cpp
+rack.rs	rust/af2_appcore/src/fx.rs rust/af2_bridge/src/racks.rs src/widgets/RackPanel.cpp src/widgets/RackPanel.h
+rack_builtins.rs	rust/af2_appcore/src/rack_presets.rs
+record_input.rs	rust/af2_appcore/src/record.rs rust/af2_bridge/src/monitor.rs rust/af2_bridge/src/record.rs
+retro.rs	rust/af2_appcore/src/theme.rs src/chrome/Retro.cpp src/chrome/Retro.h
+ruler.rs	src/views/TimeRuler.cpp
+selfshot.rs	-	upstream tooling
+separation.rs	rust/af2_appcore/src/separate.rs rust/af2_bridge/src/stems.rs
+session_pack.rs	rust/af2_appcore/src/session_pack.rs
+session_save.rs	src/MainWindow.cpp
+sessions.rs	rust/af2_appcore/src/autosave.rs rust/af2_bridge/src/media.rs rust/af2_bridge/src/multi2.rs rust/af2_bridge/src/multi.rs
+settings.rs	src/dialogs/PreferencesDialog.cpp src/MainWindowExtras.cpp
+skin.rs	src/chrome/Fonts.cpp src/chrome/Fonts.h src/chrome/Retro.cpp src/chrome/Skin.cpp src/chrome/Skin.h
+space.rs	rust/af2_bridge/src/space.rs src/multitrack/SpacePanel.cpp
+space_export.rs	rust/af2_bridge/src/space.rs
+spatialize_ui.rs	src/dialogs/SpatializeDialog.cpp
+spectral_select.rs	rust/af2_appcore/src/spec_sel.rs rust/af2_bridge/src/spec.rs src/views/SpectralView.h
+splash.rs	src/chrome/Splash.cpp src/chrome/Splash.h
+state.rs	rust/af2_appcore/src/doc.rs rust/af2_appcore/src/lib.rs rust/af2_appcore/src/project.rs rust/af2_bridge/src/extras.rs rust/af2_bridge/src/monitor.rs rust/af2_bridge/src/multi.rs rust/af2_bridge/src/racks.rs rust/af2_bridge/src/record.rs
+sun.rs	rust/af2_appcore/src/live.rs rust/af2_appcore/src/sun.rs src/chrome/LiveTheme.h
+synth_ui.rs	rust/af2_appcore/src/synth_params.rs rust/af2_bridge/src/midi.rs src/dialogs/InstrumentDialog.cpp
+system_look.rs	rust/af2_appcore/src/theme.rs
+tempo.rs	rust/af2_appcore/src/project_midi.rs
+theme.rs	rust/af2_appcore/src/theme.rs
+track_views.rs	rust/af2_bridge/src/monitor.rs rust/af2_bridge/src/prerender.rs src/widgets/Knob.h
+transport.rs	src/Session.cpp src/widgets/Chrome.cpp
+tube_master_ui.rs	src/fx/panels/Panels.h src/fx/panels/TubeMaster.cpp
+ui.rs	src/MainWindow.cpp src/MainWindowExtras.cpp
+updater.rs	-	deliberately left out
+video.rs	?
+visualizer.rs	?
+viz_ragdoll.rs	?
+wave_channels.rs	rust/af2_appcore/src/channels.rs
+waveform.rs	rust/af2_appcore/src/channels.rs rust/af2_appcore/src/spectral.rs
+wayland_dnd.rs	-	Qt drops on Wayland itself
+widgets.rs	src/fx/FxWidgets.cpp src/fx/FxWidgets.h
+wind.rs	src/chrome/HudPictures.h
+window_memory.rs	src/MainWindow.cpp
+workspace.rs	src/MainWindowExtras.cpp
+zoom.rs	rust/af2_appcore/src/spectral.rs src/views/WheelInput.h
+zoom_bench.rs	-	upstream bench

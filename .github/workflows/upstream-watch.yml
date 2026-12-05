@@ -1,0 +1,105 @@
+name: Upstream watch
+
+# Weekly: has AudiForm 2 released past our core pin? If so, try the release
+# on the runner (Rust tests, clippy, Qt build, GUI tests) and open or update
+# an issue with the result and the porting checklist. Commits nothing.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Upstream tag or commit to try (default: latest release)"
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Anything new?
+        id: check
+        run: |
+          git -C upstream fetch --quiet --unshallow origin 2>/dev/null || true
+          git -C upstream fetch --quiet --tags origin
+          pin=$(git -C upstream rev-parse HEAD)
+          target="${{ inputs.ref }}"
+          [ -n "$target" ] || target=$(git -C upstream tag --list 'v*' --sort=-v:refname | head -1)
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          if [ "$(git -C upstream rev-list --count "$pin..$target")" = "0" ]; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+            echo "Core pin already includes $target."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.check.outputs.new == 'true'
+        with:
+          components: clippy
+      - name: System packages
+        if: steps.check.outputs.new == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config libudev-dev ninja-build \
+            libgl1-mesa-dev libxkbcommon-dev libfontconfig1-dev
+      - name: Qt
+        if: steps.check.outputs.new == 'true'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          cache: true
+
+      - name: Bump and test
+        id: bump
+        if: steps.check.outputs.new == 'true'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          scripts/upstream-sync --offline bump "${{ steps.check.outputs.target }}" --qt 2>&1 | tee bump.log
+
+      - name: Open or update the issue
+        if: steps.check.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.check.outputs.target }}
+          OUTCOME: ${{ steps.bump.outcome }}
+        run: |
+          scripts/upstream-sync --offline report --to "$TARGET" --out report.md
+          {
+            if [ "$OUTCOME" = "success" ]; then
+              echo "**The core works as-is on $TARGET**: Rust tests, clippy, the Qt build and the GUI tests all pass. Bump it with \`scripts/upstream-sync bump $TARGET --qt\` and commit \`upstream\` and \`Cargo.lock\`, then port the interface changes below."
+            else
+              echo "**The core needs work on $TARGET**: the bump failed. Log tail:"
+              echo; echo '```'; grep -E '^(error|warning: unused|test .* FAILED|\$ )|panicked|-->' bump.log | tail -60; echo '```'
+              echo "Full log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            fi
+            echo; echo "See docs/upstream-sync.md for the process."; echo
+            cat report.md
+          } > body.md
+          # Issue bodies are capped at 65536 characters.
+          if [ "$(wc -c < body.md)" -gt 64000 ]; then
+            head -c 63000 body.md > b && mv b body.md
+            printf '\n\n…cut short; run `scripts/upstream-sync report --to %s` for the rest.\n' "$TARGET" >> body.md
+          fi
+          title="Upstream AudiForm 2 $TARGET"
+          gh label create upstream --color 5319e7 --description "AudiForm 2 updates" 2>/dev/null || true
+          num=$(gh issue list --label upstream --state open --json number,title \
+                --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [ -n "$num" ]; then
+            gh issue edit "$num" --body-file body.md
+          else
+            gh issue create --title "$title" --label upstream --body-file body.md
+          fi

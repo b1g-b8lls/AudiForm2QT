@@ -4,7 +4,15 @@ Phase 5: the Qt frontend against AudiForm 2 (the `upstream/` submodule).
 Measured against what upstream **has built**: everything marked ✅ or 🟡
 in `upstream/docs/parity.md`, plus features upstream's app has that the
 checklist doesn't list yet (it still marks VST3 and automation as not
-built, for example). Checked 2026-12-01 at commit `c11cbcf`.
+built, for example). Checked 2026-12-01 at commit `c11cbcf`, against
+upstream 2.3.0 (`5b8e589`).
+
+The core crates now run at upstream 2.5.2; the interface changes upstream
+made from 2.3.0 to 2.5.2 (new: getting-started guide, translations,
+layers, native plug-ins and their faces, the Shortcuts window, snapshots,
+speakers, dropouts, audio undo; plus changes across ~60 existing files)
+are not yet ported or rated here. `scripts/upstream-sync report --to HEAD`
+lists them; see [upstream-sync.md](upstream-sync.md).
 
 ✅ in the Qt port · 🟡 partly · ⬜ not yet · — upstream hasn't built it either
 

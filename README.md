@@ -153,12 +153,24 @@ src/                 the Qt Widgets interface (C++)
   chrome/            theme drawing: glass HUD, skins, retro, splash, pointers
 tests/               GUI tests (QtTest, run offscreen)
 docs/parity-qt.md    feature-by-feature comparison with AudiForm 2
+docs/upstream-sync.md  how AudiForm 2 updates are taken in
+scripts/upstream-sync  status, bump, report: the tool for that
 ```
 
 The C++ side talks to Rust through a [cxx](https://cxx.rs) bridge
 (`rust/af2_bridge/src/lib.rs`), built into the app with
 [Corrosion](https://github.com/corrosion-rs/corrosion), which CMake fetches at
 configure time.
+
+### Following AudiForm 2
+
+A new AudiForm 2 release reaches the core by moving the submodule
+(`scripts/upstream-sync bump --qt` does it and runs every test); its
+interface changes are ported by hand, from the checklist
+`scripts/upstream-sync report` writes (each upstream file changed, with the
+Qt files that carry it). A weekly CI job tries each new release and opens an
+issue with the result. The process is in
+[docs/upstream-sync.md](docs/upstream-sync.md).
 
 ### Tests
 
