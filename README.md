@@ -168,8 +168,9 @@ A new AudiForm 2 release reaches the core by moving the submodule
 (`scripts/upstream-sync bump --qt` does it and runs every test); its
 interface changes are ported by hand, from the checklist
 `scripts/upstream-sync report` writes (each upstream file changed, with the
-Qt files that carry it). A weekly CI job tries each new release and opens an
-issue with the result. The process is in
+Qt files that carry it). A daily CI job tries each new release, opens a
+pull request that updates only the core when everything passes, and opens an
+issue to notify you. The process is in
 [docs/upstream-sync.md](docs/upstream-sync.md).
 
 ### Tests

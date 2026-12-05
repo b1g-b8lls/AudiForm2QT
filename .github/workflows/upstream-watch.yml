@@ -1,12 +1,17 @@
 name: Upstream watch
 
-# Weekly: has AudiForm 2 released past our core pin? If so, try the release
-# on the runner (Rust tests, clippy, Qt build, GUI tests) and open or update
-# an issue with the result and the porting checklist. Commits nothing.
+# Daily: has AudiForm 2 released past our core pin? If so:
+#  - try the release on the runner (Rust tests, clippy, Qt build, GUI tests);
+#  - if all pass, push a branch `core/<tag>` that moves only the core (the
+#    `upstream` submodule and Cargo.lock) and open a pull request for it;
+#  - open an issue that mentions the repository's owner (a GitHub
+#    notification and email) with the result and the interface checklist.
+# Each release is handled once: an open issue for it stops later runs
+# (run it by hand to try again). Nothing reaches main without a merge.
 
 on:
   schedule:
-    - cron: "17 6 * * 1"
+    - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
       ref:
@@ -14,8 +19,10 @@ on:
         required: false
 
 permissions:
-  contents: read
-  issues: write
+  contents: write       # push the core/<tag> branch
+  pull-requests: write  # open its pull request
+  issues: write         # the notification
+  actions: write        # start CI on the branch
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,6 +38,8 @@ jobs:
 
       - name: Anything new?
         id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git -C upstream fetch --quiet --unshallow origin 2>/dev/null || true
           git -C upstream fetch --quiet --tags origin
@@ -38,12 +47,14 @@ jobs:
           target="${{ inputs.ref }}"
           [ -n "$target" ] || target=$(git -C upstream tag --list 'v*' --sort=-v:refname | head -1)
           echo "target=$target" >> "$GITHUB_OUTPUT"
+          new=true
           if [ "$(git -C upstream rev-list --count "$pin..$target")" = "0" ]; then
-            echo "new=false" >> "$GITHUB_OUTPUT"
-            echo "Core pin already includes $target."
-          else
-            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "Core pin already includes $target."; new=false
+          elif [ "${{ github.event_name }}" = "schedule" ] && [ -n "$(gh issue list --label upstream --state open \
+                --search "in:title \"AudiForm 2 $target\"" --json number --jq '.[].number')" ]; then
+            echo "$target is already reported in an open issue."; new=false
           fi
+          echo "new=$new" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
         if: steps.check.outputs.new == 'true'
@@ -70,23 +81,57 @@ jobs:
           set -o pipefail
           scripts/upstream-sync --offline bump "${{ steps.check.outputs.target }}" --qt 2>&1 | tee bump.log
 
+      - name: Branch and pull request for the core
+        id: pr
+        if: steps.check.outputs.new == 'true' && steps.bump.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.check.outputs.target }}
+        run: |
+          branch="core/$TARGET"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add upstream Cargo.lock
+          git commit -q -m "Core: AudiForm 2 $TARGET" -m "Moves the upstream submodule to $TARGET (scripts/upstream-sync bump). Rust tests, clippy, the Qt build and the GUI tests passed on the runner. Interface changes are ported separately."
+          git push --force origin "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          # Pushes made with this token don't start workflows; ask for CI.
+          gh workflow run ci.yml --ref "$branch" || true
+          url=$(gh pr list --head "$branch" --state open --json url --jq '.[0].url')
+          if [ -z "$url" ]; then
+            url=$(gh pr create --head "$branch" --base main --title "Core: AudiForm 2 $TARGET" \
+              --body "Moves only the core (the \`upstream\` submodule and \`Cargo.lock\`) to AudiForm 2 $TARGET. Rust tests, clippy, the Qt build and the GUI tests passed in the [upstream watch run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}); CI was started on the branch. Interface changes are listed in the upstream issue and ported separately." 2>pr.err) || true
+          fi
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          [ -n "$url" ] || cat pr.err
+
       - name: Open or update the issue
         if: steps.check.outputs.new == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ steps.check.outputs.target }}
           OUTCOME: ${{ steps.bump.outcome }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          BRANCH: ${{ steps.pr.outputs.branch }}
         run: |
           scripts/upstream-sync --offline report --to "$TARGET" --out report.md
           {
+            echo "@${{ github.repository_owner }} AudiForm 2 **$TARGET** is out."
+            echo
             if [ "$OUTCOME" = "success" ]; then
-              echo "**The core works as-is on $TARGET**: Rust tests, clippy, the Qt build and the GUI tests all pass. Bump it with \`scripts/upstream-sync bump $TARGET --qt\` and commit \`upstream\` and \`Cargo.lock\`, then port the interface changes below."
+              echo "**The core works as-is**: Rust tests, clippy, the Qt build and the GUI tests all pass."
+              if [ -n "$PR_URL" ]; then
+                echo "Merge $PR_URL to update the core."
+              else
+                echo "The update is on branch \`$BRANCH\`: [open its pull request](${{ github.server_url }}/${{ github.repository }}/compare/main...$BRANCH?expand=1) and merge it. (Actions couldn't open it: Settings › Actions › General › *Allow GitHub Actions to create and approve pull requests* lets it.)"
+              fi
             else
-              echo "**The core needs work on $TARGET**: the bump failed. Log tail:"
-              echo; echo '```'; grep -E '^(error|warning: unused|test .* FAILED|\$ )|panicked|-->' bump.log | tail -60; echo '```'
+              echo "**The core needs work**: the bump failed, so there is no pull request. Run \`scripts/upstream-sync bump $TARGET --qt\` locally. Log tail:"
+              echo; echo '```'; grep -E '^(error|test .* FAILED|\$ )|panicked|-->|differs' bump.log | tail -60; echo '```'
               echo "Full log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             fi
-            echo; echo "See docs/upstream-sync.md for the process."; echo
+            echo; echo "Interface changes to port are below; see docs/upstream-sync.md."; echo
             cat report.md
           } > body.md
           # Issue bodies are capped at 65536 characters.
@@ -100,6 +145,7 @@ jobs:
                 --jq ".[] | select(.title == \"$title\") | .number" | head -1)
           if [ -n "$num" ]; then
             gh issue edit "$num" --body-file body.md
+            gh issue comment "$num" --body "Tried again: $( [ "$OUTCOME" = success ] && echo 'the core passes' || echo 'the core still fails' ) (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
           else
             gh issue create --title "$title" --label upstream --body-file body.md
           fi

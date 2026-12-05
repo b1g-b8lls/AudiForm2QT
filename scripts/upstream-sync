@@ -8,13 +8,15 @@ egui `app/` crate is not used: what changes there has to be carried into
 our Qt files by hand. This script does both halves:
 
   status              where we are: the core pin, the UI base, upstream's latest
+                      (--notify: a desktop notification if a release is new)
   report [--to REF]   what changed upstream since the UI base, as Markdown: the
                       commits, the core crates we use that changed, and every
                       changed app/src file with the Qt files that carry it
                       (docs/upstream-map.tsv); new files are new features
-  bump [REF]          move the submodule to REF (default: upstream's latest
-                      release tag), then check, test and lint our crates
-                      (--qt also builds the app and runs the GUI tests)
+  bump [REF]          update only the core: move the submodule to REF (default:
+                      upstream's latest release tag), then check, test and
+                      lint our crates (--qt also builds the app and runs the
+                      GUI tests; --commit commits upstream + Cargo.lock)
   mark-ported [REF]   after carrying the UI changes over: move the UI base
                       (docs/upstream-ui-base) to REF (default: the pinned core)
   map-check           app/src files missing from the map, and map entries
@@ -138,6 +140,9 @@ def cmd_status(args):
               "scripts/upstream-sync report --to HEAD")
     if n_core == "0" and n_ui == "0":
         print("\nUp to date.")
+    if args.notify and n_core != "0":
+        subprocess.run(["notify-send", "-a", "AudiForm2QT", f"AudiForm 2 {latest} is out",
+                        f"Update the core: scripts/upstream-sync bump --qt --commit"], check=False)
 
 
 def cmd_report(args):
@@ -290,9 +295,18 @@ def cmd_bump(args):
               and run(["cmake", "--build", bd, "--parallel"])
               and run(["ctest", "--test-dir", bd, "--output-on-failure"], env=env))
     print()
-    if ok:
-        print(f"The core now runs on {describe(ref)}. Commit `upstream` and Cargo.lock, then port "
-              f"the interface changes:\n  scripts/upstream-sync report --to HEAD")
+    if ok and args.commit:
+        tag = describe(ref)
+        subprocess.run(["git", "add", "upstream", "Cargo.lock"], cwd=ROOT, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", f"Core: AudiForm 2 {tag}", "-m",
+                        f"Moves the upstream submodule from {describe(old)} to {tag} "
+                        "(scripts/upstream-sync bump). Interface changes are ported separately."],
+                       cwd=ROOT, check=True)
+        print(f"Committed the core at {tag} (not pushed). Interface changes to port:\n"
+              "  scripts/upstream-sync report --to HEAD")
+    elif ok:
+        print(f"The core now runs on {describe(ref)}. Commit `upstream` and Cargo.lock (or use "
+              f"--commit), then port the interface changes:\n  scripts/upstream-sync report --to HEAD")
     else:
         print("Something broke. Compile errors in rust/ are upstream API changes: fix them in "
               "af2_appcore / af2_bridge (keep the C++ side on the bridge's own types).\n"
@@ -338,7 +352,9 @@ def main():
                                 epilog=__doc__.split("\n\n", 1)[1])
     p.add_argument("--offline", action="store_true", help="don't fetch upstream first")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status")
+    st = sub.add_parser("status")
+    st.add_argument("--notify", action="store_true",
+                    help="desktop notification (notify-send) when a new release is out")
     r = sub.add_parser("report")
     r.add_argument("--since", help="from this upstream ref (default: the UI base)")
     r.add_argument("--to", help="to this ref (default: latest release tag; HEAD = the core pin)")
@@ -346,6 +362,8 @@ def main():
     b = sub.add_parser("bump")
     b.add_argument("ref", nargs="?", help="tag or commit (default: latest release tag)")
     b.add_argument("--qt", action="store_true", help="also build the app and run the GUI tests")
+    b.add_argument("--commit", action="store_true",
+                   help="if everything passes, commit only the core (upstream + Cargo.lock)")
     b.add_argument("--build-dir", default="build")
     b.add_argument("--target-dir", help="cargo target dir")
     k = sub.add_parser("mark-ported")

@@ -17,8 +17,7 @@ All of it goes through `scripts/upstream-sync` (Python 3, no packages needed).
 
 ```bash
 scripts/upstream-sync status          # core pin, UI base, upstream's latest
-scripts/upstream-sync bump --qt       # submodule → latest tag; check, test, lint, GUI tests
-git add upstream Cargo.lock && git commit -m "Core: AudiForm 2 vX.Y.Z"
+scripts/upstream-sync bump --qt --commit   # core only: submodule → latest tag; check, test, lint, GUI tests; commit
 scripts/upstream-sync report --to HEAD --out upstream-report.md
 ```
 
@@ -71,11 +70,31 @@ Where it helps, also name the upstream file in a comment where you port it
 
 ## Automatically
 
-`.github/workflows/upstream-watch.yml` runs every Monday (and on demand from
-the Actions tab). When AudiForm 2 has released past the core pin it bumps to
-the release on the runner, builds and tests everything with Qt 6.8, and
-opens an issue (or updates the open one) with whether the core works as-is
-and the report as the checklist. It doesn't commit anything.
+`.github/workflows/upstream-watch.yml` checks every day (and on demand from
+the Actions tab). When AudiForm 2 has released past the core pin it:
+
+1. tries the release on the runner: Rust tests, clippy, the Qt build and the
+   GUI tests, with Qt 6.8;
+2. if they pass, pushes a branch `core/<tag>` that moves **only the core**
+   (the `upstream` submodule and `Cargo.lock`), starts CI on it and opens a
+   pull request: merging it updates the core;
+3. opens an issue, "Upstream AudiForm 2 <tag>", that mentions the
+   repository's owner (so GitHub notifies you, by email if that's on) with
+   the result, the pull request, and the interface checklist.
+
+A release is handled once: while its issue is open, the daily run skips it
+(run the workflow by hand to try again). If the core breaks, there is no
+pull request and the issue carries the log; fix it locally with
+`scripts/upstream-sync bump <tag> --qt`.
+
+For Actions to open the pull request itself, turn on *Allow GitHub Actions
+to create and approve pull requests* (Settings › Actions › General);
+without it the issue links to the pushed branch's "create pull request"
+page instead.
+
+Locally, `scripts/upstream-sync status --notify` shows a desktop
+notification when a release is out (e.g. from cron or a login script), and
+`scripts/upstream-sync bump --qt --commit` updates and commits only the core.
 
 ## Rules that keep updates cheap
 
