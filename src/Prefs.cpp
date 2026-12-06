@@ -94,6 +94,7 @@ bool Prefs::autoCrossfade() { return flag("autoCrossfade", true); }
 bool Prefs::linkCrossfades() { return flag("linkCrossfades", true); }
 bool Prefs::askBeforeSave() { return flag("askBeforeSave", false); }
 bool Prefs::startInMultitrack() { return flag("startInMultitrack", false); }
+bool Prefs::customTitleBar() { return flag("customTitleBar", true); }
 
 QList<double> Prefs::uiScales() { return {0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5}; }
 

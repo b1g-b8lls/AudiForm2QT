@@ -5,6 +5,8 @@
 // key events on the offscreen platform. No audio device is needed (the
 // editor works without one).
 
+#include <QWindow>
+#include <QAbstractButton>
 #include <QAction>
 #include <QMenu>
 #include <QMessageBox>
@@ -2107,6 +2109,64 @@ private Q_SLOTS:
         QVERIFY(Theme::instance()->apply(before));
     }
 
+    void titleBarFollowsTheTheme() {
+        // A drawn theme draws the title bar: no desktop frame, the window
+        // buttons and title in the menu bar; System keeps the desktop's.
+        const QString before = Theme::instance()->current();
+        auto *close = m_win->findChild<QWidget *>("TitleClose");
+        auto *maximize = m_win->findChild<QAbstractButton *>("TitleMaximize");
+        auto *title = m_win->findChild<QWidget *>("TitleBarText");
+        QVERIFY(close && maximize && title);
+        QVERIFY(Theme::instance()->apply("System"));
+        QApplication::processEvents();
+        QVERIFY(!(m_win->windowFlags() & Qt::FramelessWindowHint));
+        QVERIFY(!close->isVisible());
+        QVERIFY(!title->isVisible());
+        QVERIFY(Theme::instance()->apply("Analog"));
+        QApplication::processEvents();
+        QVERIFY(m_win->isVisible());
+        QVERIFY(m_win->windowFlags() & Qt::FramelessWindowHint);
+        QVERIFY(close->isVisible());
+        QVERIFY(title->isVisible());
+        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(m_win->findChild<QPushButton *>("DiscordButton")));
+        // One drawn theme to another: the window stays as it is.
+        QWindow *handle = m_win->windowHandle();
+        QString other;
+        for (const Theme::Entry &t : Theme::instance()->list())
+            if (t.name != "System" && t.name != "Analog")
+                other = t.name;
+        QVERIFY(Theme::instance()->apply(other));
+        QApplication::processEvents();
+        QCOMPARE(m_win->windowHandle(), handle);
+        QVERIFY(close->isVisible());
+        // Maximize and back, by the button and by a double click on the
+        // menu bar's empty part.
+        maximize->click();
+        QTRY_VERIFY(m_win->isMaximized());
+        maximize->click();
+        QTRY_VERIFY(!m_win->isMaximized());
+        QTest::mouseDClick(m_win->menuBar(), Qt::LeftButton, {}, title->geometry().center());
+        QTRY_VERIFY(m_win->isMaximized());
+        m_win->showNormal();
+        QTRY_VERIFY(!m_win->isMaximized());
+        // Preferences can keep the desktop's frame.
+        {
+            PreferencesDialog dlg(s(), m_win);
+            auto *box = dlg.findChild<QCheckBox *>("Pref_customTitleBar");
+            QVERIFY(box && box->isChecked());
+            box->setChecked(false);
+            QVERIFY(dlg.apply());
+        }
+        QApplication::processEvents();
+        QVERIFY(!(m_win->windowFlags() & Qt::FramelessWindowHint));
+        QVERIFY(!close->isVisible());
+        QVERIFY(m_win->isVisible());
+        QSettings().setValue("prefs/customTitleBar", true);
+        Prefs::instance()->notify();
+        QVERIFY(m_win->windowFlags() & Qt::FramelessWindowHint);
+        QVERIFY(Theme::instance()->apply(before));
+    }
+
     void preferencesPagesReachTheApp() {
         PreferencesDialog dlg(s(), m_win);
         QCOMPARE(dlg.pageNames(),
@@ -2654,7 +2714,7 @@ private Q_SLOTS:
         auto *discord = m_win->findChild<QPushButton *>("DiscordButton");
         QVERIFY(discord);
         QCOMPARE(discord->text(), QStringLiteral("Discord"));
-        QCOMPARE(m_win->menuBar()->cornerWidget(Qt::TopRightCorner), discord);
+        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
         for (const char *n : {"GettingStarted", "ReportProblem", "JoinDiscord", "About"})
             QVERIFY2(m_win->findChild<QAction *>(n), n);
         auto *prefs = m_win->findChild<QAction *>("Preferences");

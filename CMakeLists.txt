@@ -146,6 +146,7 @@ qt_add_library(af2qt_ui STATIC
     src/chrome/HudCaustics.cpp src/chrome/HudCaustics.h src/chrome/HudPictures.cpp src/chrome/HudPictures.h
     # Skin: columns, bands, bars, bevels, title and status line; neon life; live themes
     src/chrome/Skin.cpp src/chrome/Skin.h
+    src/chrome/TitleBar.cpp src/chrome/TitleBar.h
     src/chrome/MallLife.cpp src/chrome/MallLife.h
     src/chrome/LiveTheme.cpp src/chrome/LiveTheme.h
     # Start-up and pointers: the boot sequence, theme splashes, jingles, theme pointers

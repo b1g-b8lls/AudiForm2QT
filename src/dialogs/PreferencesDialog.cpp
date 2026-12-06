@@ -299,6 +299,8 @@ QWidget *PreferencesDialog::appearancePage() {
         m_theme->addItem(t.group.isEmpty() ? t.name : QStringLiteral("%1 — %2").arg(t.group, t.name), t.name);
     g->layout()->addWidget(m_theme);
     g->layout()->addWidget(note(g, tr("Also in View > Theme, with Save Current Theme As and Import.")));
+    g->layout()->addWidget(flag(g, QStringLiteral("customTitleBar"), true,
+                                tr("Draw the window's title bar in the theme (every theme but System)")));
     // --- Theme performance (upstream's Settings > Appearance group of that name).
     {
         QGroupBox *pg = group(page, v, tr("Theme performance"));

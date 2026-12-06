@@ -28,6 +28,8 @@ public:
     static bool linkCrossfades();
     static bool askBeforeSave();
     static bool startInMultitrack();
+    // A drawn theme draws the window's title bar too (TitleBar).
+    static bool customTitleBar();
     static TimeFormat timeFormat();
     static void setTimeFormat(TimeFormat f);
     static QString formatName(TimeFormat f);

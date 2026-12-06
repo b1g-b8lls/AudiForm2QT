@@ -6,6 +6,7 @@
 #include "chrome/Hud.h"
 #include "chrome/LiveTheme.h" // Mall Pastel '95's phases
 #include "chrome/Skin.h"
+#include "chrome/TitleBar.h" // a drawn theme's own title bar
 #include "chrome/Backlit.h" // retro: backlit transport caps
 #include "views/LevelHud.h" // --- chrome: the level knob
 #include "widgets/DockCorners.h" // --- chrome: four-corner dividers
@@ -222,6 +223,7 @@ MainWindow::MainWindow(QWidget *parent)
                                                                                                  : "text");
 
     buildHelpMenu();
+    TitleBar::install(this); // a drawn theme's own title bar (src/chrome/TitleBar)
 
     connect(m_session, &Session::playingChanged, this, [this](bool playing) {
         m_playAction->setChecked(playing);
