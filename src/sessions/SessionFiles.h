@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) The AudiForm2QT contributors.
+// Adapted from AudiForm 2's app/src/sessions.rs (Restore From Backup),
+// app/src/archive.rs (Export Session Audio, session archives),
+// app/src/linked.rs (session clips), app/src/session_save.rs (the .otio
+// copy) and app/src/new_dialogs.rs (New Multitrack Session).
+#pragma once
+
+#include <QObject>
+#include <QPointer>
+#include <QStringList>
+
+class MainWindow;
+class Project;
+class QAction;
+class QMenu;
+class QProgressDialog;
+class QTimer;
+class Session;
+class QWidget;
+
+// The session commands around files that upstream added in 2.4-2.5.2, for
+// MainWindow: backups and Restore From Backup, Export Session Audio (and
+// its one-file archive, .audarc, opened again by Open), the copy for video
+// editors (.otio), session clips (another session's mix as a clip that
+// follows its saves), and the New Multitrack Session dialog. The work is
+// in Rust (af2_bridge's session_files.rs over upstream's files in place);
+// this keeps the windows and the background jobs' progress.
+class SessionFiles : public QObject {
+    Q_OBJECT
+public:
+    explicit SessionFiles(MainWindow *window);
+    // The one MainWindow has (made on first use).
+    static SessionFiles *of(MainWindow *window);
+    // The one of the main window a widget is in (none outside one).
+    static SessionFiles *forWidget(QWidget *w);
+
+    // File menu: Restore From Backup (after Save Session As).
+    QAction *addRestore(QMenu *m);
+    // File menu: Export Session Audio and the .otio copy (after Export Mixdown).
+    void addExports(QMenu *m);
+    // Multitrack menu: Insert Session as Clip.
+    QAction *addInsertSessionClip(QMenu *m);
+
+    // File > New Multitrack Session...: the dialog, then the session made,
+    // in its own folder and saved there at once.
+    void newSession();
+    void restoreFromBackup();
+    void exportSessionAudio();
+    void exportOtio();
+    void insertSessionClipDialog();
+
+    // An .audarc unpacked beside it: the session file to open ("" when it
+    // can't be, after saying why).
+    QString unpackArchive(const QString &path);
+    // Session files among paths dropped on track row `row` at `t` go in as
+    // session clips (the first on that track, the rest on new tracks);
+    // the rest are returned.
+    QStringList takeDroppedSessions(const QStringList &paths, int row, double t);
+    // A session clip's session, opened (true); false for other clips.
+    bool openClipSession(quint64 clip);
+    bool isSessionClip(quint64 clip) const;
+    // Right-click > Render Session Again.
+    void renderAgain(quint64 clip);
+
+    // While a job runs (tests): the export of the session's audio (0) or
+    // an archive (1).
+    bool isJobRunning(int kind) const;
+
+Q_SIGNALS:
+    void toast(const QString &text);
+
+private:
+    void poll();
+    void pollJob(int kind);
+    void startPolling();
+    void checkLinked();
+    void showNotes();
+    void error(const QString &text);
+    void insertSessionClip(const QString &path, quint64 track, double at);
+
+    MainWindow *m_window;
+    Project *m_project;
+    Session *m_session;
+    QTimer *m_timer;
+    QPointer<QProgressDialog> m_progress[2];
+};

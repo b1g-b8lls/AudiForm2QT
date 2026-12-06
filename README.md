@@ -26,11 +26,16 @@ engine and effects as they are and gives it a new interface built with
 - A spectral view under the waveform to see sounds and paint them away: clicks,
   coughs, hums.
 - Markers, several files open at once, and a full undo history.
+- A level knob over the waveform, and zoom into the frequencies.
 
 **Mix in a multitrack session**
 - Tracks, buses, sends, faders and a mixer.
 - Clips you can move, trim, fade, split and crossfade.
 - Automation for volume, pan and any effect setting.
+- An Inspector for the selected track, session clips (another session's
+  mix as one clip), and a video track to work to.
+- Automatic session backups, and session archives that carry all the audio
+  in one file; timeline export for video editors (OTIO).
 - Export a mixdown or separate track stems, with loudness targets for
   streaming or broadcast.
 
@@ -58,7 +63,8 @@ engine and effects as they are and gives it a new interface built with
   monitoring and export.
 
 **Analysis**
-- Loudness, level statistics, phase wheel, spectrum and level meters.
+- Loudness, level statistics, phase wheel, spectrum and level meters, and a
+  Visualizer that moves with the music.
 
 **Make it yours**
 - All of AudiForm 2's themes, with their full look: Zero Point's glass panels

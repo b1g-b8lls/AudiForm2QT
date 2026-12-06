@@ -13,6 +13,16 @@ af2-vst3 = { path = "../../upstream/crates/af2-vst3" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 miniz_oxide = "0.8"
+# --- sessions: archives, one-file sessions, session clips (archive.rs,
+# session_pack.rs, linked.rs, new_dialogs.rs in place)
+af2-io = { path = "../../upstream/crates/af2-io" }
+af2-interop = { path = "../../upstream/crates/af2-interop" }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# --- end sessions
+# --- media: video frames (video.rs) and the Visualizer's spectrum (visualizer.rs)
+af2-osdecode = { path = "../../upstream/crates/af2-osdecode" }
+af2-dsp = { path = "../../upstream/crates/af2-dsp" }
+# --- end media
 
 [build-dependencies]
 miniz_oxide = "0.8"

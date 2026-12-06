@@ -8,6 +8,7 @@
 //! the tests share one implementation.
 
 pub mod autosave;
+pub mod backups; // --- sessions: one-file backups, Restore From Backup (upstream sessions.rs)
 pub mod channels;
 pub mod chapters;
 pub mod fx;
@@ -31,6 +32,9 @@ pub mod synth_params;
 pub mod spectral;
 pub mod classic_themes;
 pub mod theme;
+// --- chrome: the level knob over the Waveform (upstream level_hud.rs)
+pub mod level_hud;
+// --- end chrome
 pub mod live; // live themes: day into night by the sun (src/chrome/LiveTheme)
 pub mod sun;
 

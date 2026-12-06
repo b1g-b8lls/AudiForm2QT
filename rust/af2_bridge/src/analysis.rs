@@ -40,7 +40,7 @@ fn db_opt(v: Option<f64>) -> f64 {
 
 impl Editor {
     /// The newest `n` stereo frames and their rate.
-    fn frames_now(&self, n: usize) -> (Vec<[f32; 2]>, u32) {
+    pub(crate) fn frames_now(&self, n: usize) -> (Vec<[f32; 2]>, u32) { // --- media: the Visualizer reads it too (viz.rs)
         if self.is_playing() {
             return (af2_engine::scope::latest(n), af2_engine::scope::rate());
         }

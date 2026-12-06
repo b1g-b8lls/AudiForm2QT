@@ -20,6 +20,14 @@ const FILES: &[&str] = &[
     "guide.rs",      // shell-guide: the Getting Started topics and tour
     "keymap.rs",     // shell: the shortcut commands, their keys and presets' format
     "plugin_view.rs", // fx: plug-in twins across formats and instrument groups
+    "zoom.rs", // chrome: the spectrum's frequency view (SpecView) and the wheel rules
+    // --- sessions: one-file sessions, archives, session clips, New dialogs
+    "session_pack.rs", "new_dialogs.rs", "archive.rs", "linked.rs",
+    // --- end sessions
+    // --- media: the Video panel's decoding and the Visualizer's looks
+    "video.rs", "visualizer.rs", "viz_ragdoll.rs",
+    // --- end media
+    "piano_snap.rs", // mixwin: the Piano Roll's snap values
 ];
 
 // --- shell-guide: items dropped by word
@@ -40,6 +48,23 @@ fn dropped_words(file: &str) -> &'static [&'static str] {
         // --- fx: its tests lean on upstream's test helpers
         "plugin_view.rs" => &["feature_tests"],
         // --- end fx
+        // --- chrome: without what needs upstream's time View (the Qt views
+        // keep their own); the frequency view and the wheel rules stay.
+        "zoom.rs" => &["View", "NOTCH"],
+        // --- end chrome
+        // --- sessions: their State glue goes (the Qt side has its own); the
+        // tests that need upstream's effect registry or rack go too.
+        "new_dialogs.rs" => &["State", "theme"],
+        "archive.rs" => &["State", "fx", "export_audio_tests"],
+        "linked.rs" => &["State"],
+        // --- end sessions
+        // --- media: the panels' egui drawing goes by word (see egui_kept)
+        "video.rs" => &["State", "TextureHandle", "VideoUi", "ca"],
+        "visualizer.rs" => &["State", "RichText"],
+        // --- end media
+        // --- mixwin: its test of the saved choice needs upstream's Prefs
+        "piano_snap.rs" => &["settings"],
+        // --- end mixwin
         _ => &[],
     }
 }
@@ -53,10 +78,22 @@ fn main() {
         let src = root.join("src").join(f);
         println!("cargo:rerun-if-changed={}", src.display());
         let text = std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+        // --- media: files whose few egui types are stood in for
+        let text = if egui_kept(f) { text.replace("egui", "ui_stub") } else { text };
+        // --- end media
         std::fs::write(out.join(f), prepare(&text, dropped_words(f))).unwrap();
     }
     pack_languages(&root.join("lang"), &out);
 }
+
+// --- media: egui stood in for
+/// Files that keep their items that mention egui, over src/ui_stub.rs (a
+/// stand-in for the few egui types their workings carry: a repaint
+/// handle, a colour, an image); their drawing goes by word instead.
+fn egui_kept(file: &str) -> bool {
+    matches!(file, "video.rs" | "visualizer.rs")
+}
+// --- end media
 
 /// Every `lang/<code>.lang` but English, deflated to `<code>.lang.z`.
 fn pack_languages(dir: &Path, out: &Path) {

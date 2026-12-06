@@ -18,6 +18,12 @@ public:
     float amp() const { return m_amp; }
     void zoomAmp(double notches);
     void resetAmp();
+    // --- chrome: the level knob's waiting level (src/views/LevelHud),
+    // drawn over what it changes: the selection (or the whole file), the
+    // channels switched on. 1 for none.
+    void setPendingGain(float gain);
+    float pendingGain() const { return m_pendingGain; }
+    // --- end chrome
 
 protected:
     void drawContent(QPainter &p, qreal dpr) override;
@@ -34,4 +40,5 @@ private:
     void updateMinLength();
 
     float m_amp = 1.0f;
+    float m_pendingGain = 1.0f; // --- chrome: the level knob
 };

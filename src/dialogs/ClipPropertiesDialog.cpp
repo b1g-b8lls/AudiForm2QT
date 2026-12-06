@@ -11,6 +11,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <utility>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -65,17 +66,23 @@ ClipPropertiesDialog::ClipPropertiesDialog(Project *project, quint64 clip, QWidg
     colorRow->addWidget(m_ownColor);
     colorRow->addWidget(m_color);
     colorRow->addStretch(1);
-    gf->addRow(tr("Colour"), colorRow);
+    // Worded as upstream 2.5.2's clip_props.rs, whose words are translated.
+    m_ownColor->setToolTip(tr("The track's colour. Click to give the clip its own"));
+    gf->addRow(tr("Clip Color"), colorRow);
     m_gain = spin(general, -96, 24, 1, tr(" dB"), m_props.gain_db);
-    gf->addRow(tr("Gain"), m_gain);
+    gf->addRow(tr("Clip Gain"), m_gain);
     auto *flags = new QHBoxLayout;
-    m_muted = new QCheckBox(tr("Muted"), general);
+    m_muted = new QCheckBox(tr("Mute"), general);
+    m_muted->setObjectName("ClipMute");
     m_muted->setChecked(m_props.muted);
-    m_locked = new QCheckBox(tr("Position locked"), general);
+    m_locked = new QCheckBox(tr("Lock in Time"), general);
+    m_locked->setObjectName("ClipLock");
     m_locked->setChecked(m_props.locked);
-    m_reversed = new QCheckBox(tr("Reversed"), general);
+    m_reversed = new QCheckBox(tr("Reverse"), general);
+    m_reversed->setObjectName("ClipReverse");
     m_reversed->setChecked(m_props.reversed);
-    m_inverted = new QCheckBox(tr("Polarity flipped"), general);
+    m_inverted = new QCheckBox(tr("Invert Polarity"), general);
+    m_inverted->setObjectName("ClipInvert");
     m_inverted->setChecked(m_props.inverted);
     for (QCheckBox *c : {m_muted, m_locked, m_reversed, m_inverted})
         flags->addWidget(c);
@@ -106,23 +113,30 @@ ClipPropertiesDialog::ClipPropertiesDialog(Project *project, quint64 clip, QWidg
     fg->addWidget(m_outBell, 1, 4);
     v->addWidget(fades);
 
-    auto *stretch = new QGroupBox(tr("Stretch and Pitch"), this);
+    auto *stretch = new QGroupBox(tr("Stretch"), this);
     auto *sf = new QFormLayout(stretch);
     m_stretchMode = new QComboBox(stretch);
-    m_stretchMode->addItems({tr("Off"), tr("Live (while playing)"), tr("Rendered")});
+    m_stretchMode->addItems({tr("Off"), tr("Live"), tr("Rendered")});
+    for (auto [i, tip] : {std::pair{0, QT_TR_NOOP("Plays at its own speed and pitch")},
+                          std::pair{1, QT_TR_NOOP("Worked out while playing")},
+                          std::pair{2, QT_TR_NOOP("Worked out once and kept")}})
+        m_stretchMode->setItemData(i, tr(tip), Qt::ToolTipRole);
     m_stretchMode->setCurrentIndex(m_props.stretch_mode);
     m_stretchKind = new QComboBox(stretch);
-    m_stretchKind->addItems({tr("Monophonic (one voice)"), tr("Polyphonic (chords, mixes)"),
-                             tr("Varispeed (speed and pitch together)")});
+    m_stretchKind->addItems({tr("Monophonic"), tr("Polyphonic"), tr("Varispeed")});
+    for (auto [i, tip] : {std::pair{0, QT_TR_NOOP("One voice or instrument at a time")},
+                          std::pair{1, QT_TR_NOOP("Chords and full mixes")},
+                          std::pair{2, QT_TR_NOOP("Tape-style: speed and pitch together")}})
+        m_stretchKind->setItemData(i, tr(tip), Qt::ToolTipRole);
     m_stretchKind->setCurrentIndex(m_props.stretch_kind);
     m_ratio = spin(stretch, 25, 400, 1, tr(" %"), m_props.ratio * 100);
     m_ratio->setToolTip(tr("The clip's length on the timeline against its file's (200% plays at half speed)"));
     m_pitch = spin(stretch, -24, 24, 2, tr(" semitones"), m_props.pitch);
-    m_formants = new QCheckBox(tr("Preserve formants"), stretch);
+    m_formants = new QCheckBox(tr("Preserve Formants"), stretch);
     m_formants->setChecked(m_props.preserve_formants);
-    sf->addRow(tr("Stretch"), m_stretchMode);
-    sf->addRow(tr("Kind"), m_stretchKind);
-    sf->addRow(tr("Length"), m_ratio);
+    sf->addRow(tr("Mode"), m_stretchMode);
+    sf->addRow(tr("Type"), m_stretchKind);
+    sf->addRow(tr("Stretch"), m_ratio);
     sf->addRow(tr("Pitch"), m_pitch);
     sf->addRow(m_formants);
     connect(m_stretchMode, &QComboBox::currentIndexChanged, this, &ClipPropertiesDialog::stretchChanged);
@@ -131,11 +145,12 @@ ClipPropertiesDialog::ClipPropertiesDialog(Project *project, quint64 clip, QWidg
     v->addWidget(stretch);
 
     // Source Channels: a row per channel of the file.
-    auto *src = new QGroupBox(tr("Source Channels"), this);
+    auto *src = new QGroupBox(tr("Source Channel Routing"), this);
     auto *sg = new QGridLayout(src);
     m_ownMap = new QCheckBox(tr("Mix the file's channels by hand"), src);
     m_ownMap->setChecked(m_props.has_map);
     sg->addWidget(m_ownMap, 0, 0, 1, 3);
+    sg->addWidget(new QLabel(tr("Channel"), src), 1, 0);
     sg->addWidget(new QLabel(tr("To left"), src), 1, 1);
     sg->addWidget(new QLabel(tr("To right"), src), 1, 2);
     const int n = static_cast<int>(m_props.file_channels);

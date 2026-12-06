@@ -253,6 +253,13 @@ void Session::deleteSelection() {
 void Session::crop() { afterEdit(m_editor->crop(), tr("Select the audio to keep.")); }
 void Session::silence() { afterEdit(m_editor->silence(), tr("Select some audio to silence.")); }
 void Session::insertSilence(double seconds) { afterEdit(m_editor->insert_silence(seconds)); }
+// --- chrome: the level knob (upstream level_hud.rs release)
+bool Session::applyLevel(double db) {
+    const bool changed = !m_multitrack && m_editor->hud_apply(db);
+    afterEdit(changed);
+    return changed;
+}
+// --- end chrome
 void Session::undo() {
     if (m_multitrack)
         return mtEdited(m_editor->mt_undo());

@@ -149,6 +149,10 @@ public Q_SLOTS:
     void crop();
     void silence();
     void insertSilence(double seconds);
+    // --- chrome: the level knob over the Waveform (src/views/LevelHud):
+    // `db` on the selection (or the whole file), one undo step.
+    bool applyLevel(double db);
+    // --- end chrome
     void undo();
     void redo();
     // Jumps through the history: negative undoes, positive redoes.

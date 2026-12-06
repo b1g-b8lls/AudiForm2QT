@@ -21,6 +21,10 @@ Knob::Knob(QWidget *parent) : QAbstractSlider(parent) {
     connect(this, &QAbstractSlider::valueChanged, this, &Knob::syncLabel);
 }
 
+QString panText(int v) {
+    return v == 0 ? QStringLiteral("C") : v < 0 ? QStringLiteral("L%1").arg(-v) : QStringLiteral("R%1").arg(v);
+}
+
 void Knob::setValueLabel(QLabel *label, std::function<QString(int)> format) {
     m_label = label;
     m_format = std::move(format);

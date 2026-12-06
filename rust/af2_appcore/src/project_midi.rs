@@ -328,6 +328,9 @@ impl Project {
                 }
             }
             t.instrument.kit = kit;
+            // In place of any SoundFont or plug-in instrument (mixwin).
+            t.soundfont = None;
+            t.instrument_plugin = None;
         })
     }
 

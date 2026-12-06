@@ -6,6 +6,7 @@
 
 #include "Theme.h"
 #include "Prefs.h"
+#include "widgets/Knob.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -123,7 +124,7 @@ public:
         v->addLayout(keys);
         m_pan = new QSlider(Qt::Horizontal, this);
         m_pan->setRange(-100, 100);
-        m_pan->setToolTip(tr("Pan (double-click a strip's name for centre)"));
+        panTip();
         v->addWidget(m_pan);
         auto *fr = new QHBoxLayout;
         m_fader = new QSlider(Qt::Vertical, this);
@@ -186,6 +187,7 @@ public:
         connect(m_fader, &QSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Mixer")); });
         connect(m_pan, &QSlider::sliderPressed, m_project, &Project::beginLive);
         connect(m_pan, &QSlider::valueChanged, this, [this](int v) {
+            panTip();
             const bool step = !m_pan->isSliderDown();
             if (step)
                 m_project->beginLive();
@@ -218,6 +220,7 @@ public:
             m_fader->setValue(static_cast<int>(std::lround(MixerPanel::faderPos(t.volumeDb) * kFaderSteps)));
         if (!m_pan->isSliderDown())
             m_pan->setValue(static_cast<int>(std::lround(t.pan * 100)));
+        panTip();
         m_level->setText(dbText(t.volumeDb) + tr(" dB"));
         m_output->clear();
         m_output->addItem(tr("Master"), qint64(-1));
@@ -265,6 +268,7 @@ public:
         m_solo->setChecked(o.invert);
         if (!m_pan->isSliderDown())
             m_pan->setValue(static_cast<int>(std::lround(o.pan * 100)));
+        panTip();
         QPalette pal = m_cap->palette();
         pal.setColor(QPalette::Window, palette().color(QPalette::Highlight));
         m_cap->setPalette(pal);
@@ -292,6 +296,12 @@ protected:
             menu.addAction(tr("Remove Master Volume Lane"), this, [this] { m_project->removeLane(-1, 0); });
         }
         menu.exec(e->globalPos());
+    }
+
+    // The value in the tooltip, as upstream's pan knob shows it ("C", "L50").
+    void panTip() {
+        m_pan->setToolTip(tr("Pan") + ' ' + panText(m_pan->value()) + ' ' +
+                          tr("(double-click a strip's name for centre)"));
     }
 
     bool eventFilter(QObject *o, QEvent *e) override {

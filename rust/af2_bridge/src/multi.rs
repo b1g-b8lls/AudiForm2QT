@@ -352,7 +352,8 @@ impl Editor {
 
     /// The open file for `path`, opened (in the background of the Files
     /// list, not brought to the front) when it is not open yet.
-    fn doc_for_path(&mut self, path: &Path) -> Result<u64, String> {
+    // --- sessions: pub(crate) for session_files.rs (Restore From Backup)
+    pub(crate) fn doc_for_path(&mut self, path: &Path) -> Result<u64, String> {
         if let Some(d) = self.docs.iter().find(|d| d.path.as_deref() == Some(path)) {
             return Ok(d.id);
         }
@@ -380,7 +381,7 @@ impl Editor {
         }
         let key = self.project().unwrap().key;
         if pack {
-            self.backup_before_save(&p);
+            // --- sessions: a one-file session backs up its session part (save_pack)
             self.save_pack(&p)?;
             let pr = self.project_mut().unwrap();
             pr.mark_saved(p);

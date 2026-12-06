@@ -23,6 +23,7 @@
 #include "views/TimeRuler.h"
 #include "views/TimeView.h"
 #include "views/WaveformView.h"
+#include "views/LevelHud.h" // --- chrome: the level knob
 
 namespace {
 constexpr double kZoomStep = 2.0;
@@ -107,6 +108,10 @@ WaveformEditor::WaveformEditor(Session *session, QWidget *parent)
     layout->addWidget(m_ruler);
     layout->addWidget(m_split, 1);
     layout->addWidget(m_scroll);
+    // --- chrome: the level knob floats over the editor view (waveform and
+    // spectrum), on the page above them (upstream level_hud.rs).
+    m_hud = new LevelHud(session, m_split, m_wave, page);
+    // --- end chrome
     m_pages = new QStackedLayout(this);
     m_pages->addWidget(page);
     m_pages->addWidget(new EmptyEditor(this));

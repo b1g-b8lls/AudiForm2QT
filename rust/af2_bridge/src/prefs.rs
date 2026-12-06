@@ -193,6 +193,12 @@ impl Editor {
         }
     }
 
+    // --- sessions: how many backups to keep (None: backups off)
+    pub(crate) fn backups_keep(&self) -> Option<usize> {
+        self.autosave.backups.then_some(self.autosave.keep as usize)
+    }
+    // --- end sessions
+
     /// A session saved or closed: its recovery copy goes.
     pub(crate) fn forget_autosave(&self, key: u64) {
         if let Some(dir) = &self.autosave.dir {

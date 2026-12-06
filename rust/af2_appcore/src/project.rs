@@ -991,6 +991,12 @@ impl Project {
         let clips = &mut self.session.tracks[row].clips;
         overlap::restack(clips, id, &[]);
         self.select(Some(id));
+        // --- media: a video's picture goes on the video track, its sound
+        // here (upstream video.rs take_from_placed)
+        if let Some(p) = self.session.media.iter().find(|m| m.id == media).and_then(|m| m.path.clone()) {
+            af2_upstream_app::video::glue::take_from_placed(&mut self.session, &p, start.max(0.0));
+        }
+        // --- end media
         self.commit("Add clip", before);
         Some(id)
     }

@@ -6,7 +6,7 @@
 # say what an upstream change touches. Keep it current: `scripts/upstream-sync map-check`.
 af1_import.rs	rust/af2_bridge/src/af1.rs
 app_icon.rs	rust/af2_appcore/src/theme.rs src/Brand.cpp src/Brand.h
-archive.rs	?
+archive.rs	= rust/af2_upstream_app/src/archive_glue.rs rust/af2_bridge/src/session_files.rs src/sessions/SessionFiles.cpp src/sessions/SessionDialogs.cpp	in place (af2_upstream_app): planning, building and unpacking archives, Export Session Audio; its window and jobs ported
 backlit.rs	rust/af2_appcore/src/classic_themes.rs src/chrome/Backlit.cpp src/chrome/Backlit.h
 caustics.rs	rust/af2_appcore/src/theme.rs src/chrome/HudCaustics.h
 chapters.rs	= rust/af2_appcore/src/chapters.rs	in place (af2_upstream_app)
@@ -14,12 +14,12 @@ classic_themes.rs	rust/af2_appcore/src/classic_themes.rs rust/af2_appcore/src/th
 clip_lanes.rs	src/multitrack/MultitrackView.cpp src/Project.cpp
 clip_ops.rs	rust/af2_appcore/src/project_ops.rs rust/af2_appcore/src/project.rs
 clip_props.rs	rust/af2_bridge/src/multi2.rs src/dialogs/ClipPropertiesDialog.h
-corners.rs	?
+corners.rs	src/widgets/DockCorners.cpp src/widgets/DockCorners.h src/MainWindow.cpp	over QMainWindow's dock gaps (resizeDocks); PANEL_MIN is Qt's own minimum
 desktop_entry.rs	-	AppImage packaging
 diagnostics.rs	rust/af2_appcore/src/diagnostics.rs src/widgets/DiagnosticsPanel.cpp
 dir_cache.rs	-	egui per-frame cache
 dropouts.rs	= src/widgets/DropoutsLabel.cpp rust/af2_bridge/src/wave.rs	in place (af2_upstream_app); the status bar note
-drum_roll.rs	= src/multitrack/PianoRoll.cpp	in place (af2_upstream_app), not used yet: PianoRoll.cpp has its own
+drum_roll.rs	= rust/af2_bridge/src/mixwin.rs src/multitrack/PianoRoll.cpp	in place (af2_upstream_app): the Drums view, its rows, key maps, row moves
 drums_ui.rs	rust/af2_appcore/src/synth_params.rs src/dialogs/InstrumentDialog.cpp
 eq_editor.rs	src/fx/panels/Panels.h src/fx/panels/ParametricEq.cpp
 export.rs	rust/af2_appcore/src/project_ops.rs rust/af2_bridge/src/export.rs rust/af2_bridge/src/extras.rs rust/af2_bridge/src/multi2.rs src/dialogs/ExportDialog.cpp src/dialogs/ExportDialog.h
@@ -51,20 +51,20 @@ hud.rs	src/Brand.cpp src/Brand.h src/chrome/Boot.cpp src/chrome/ChromeFx.h src/c
 hwcursor.rs	src/chrome/Pointers.cpp src/chrome/Pointers.h
 i18n.rs	= rust/af2_bridge/src/i18n.rs src/Translator.cpp	in place (af2_upstream_app); the Language preference
 i18n/tests.rs	-	upstream tests
-inspector.rs	?
-instrument_picker.rs	src/multitrack/TrackHeaders.cpp
-instruments.rs	src/dialogs/InstrumentDialog.cpp src/multitrack/TrackHeaders.cpp rust/af2_bridge/src/midi.rs
+inspector.rs	src/multitrack/Inspector.cpp rust/af2_bridge/src/mixwin.rs	a dock panel (View > Inspector), hidden by default as upstream's window; no File info section (the Properties panel has it)
+instrument_picker.rs	src/multitrack/TrackHeaders.cpp rust/af2_bridge/src/mixwin.rs
+instruments.rs	src/dialogs/InstrumentDialog.cpp src/multitrack/TrackHeaders.cpp rust/af2_bridge/src/midi.rs rust/af2_bridge/src/mixwin.rs	no window for native instruments
 jingles.rs	rust/af2_appcore/src/theme.rs rust/af2_bridge/src/jingles.rs src/chrome/Jingles.cpp src/chrome/Jingles.h
 keymap.rs	= rust/af2_upstream_app/src/egui_key.rs rust/af2_appcore/src/keymap.rs rust/af2_bridge/src/keymap.rs src/Shortcuts.cpp src/Shortcuts.h src/MainWindowShell.cpp src/MainWindowExtras.cpp	in place (af2_upstream_app): commands, labels, groups, both key sets; presets in af2_appcore
 lane_menu.rs	rust/af2_appcore/src/project_ops.rs src/multitrack/TrackHeaders.cpp
 layers.rs	rust/af2_appcore/src/layers.rs rust/af2_bridge/src/multi3.rs src/multitrack/MultitrackView.cpp src/multitrack/TrackHeaders.cpp
-level_hud.rs	?
-linked.rs	?
+level_hud.rs	rust/af2_appcore/src/level_hud.rs rust/af2_bridge/src/level_hud.rs src/views/LevelHud.cpp src/views/LevelHud.h src/views/WaveformView.cpp src/views/WaveformEditor.cpp src/Session.cpp src/MainWindow.cpp
+linked.rs	= rust/af2_upstream_app/src/linked_glue.rs rust/af2_bridge/src/session_files.rs src/sessions/SessionFiles.cpp src/multitrack/MultitrackView.cpp	in place (af2_upstream_app): rendering and following; placing, the jobs and the menu items ported
 linux_desktop.rs	src/main.cpp src/Theme.cpp
 loudness_meter.rs	rust/af2_bridge/src/analysis.rs src/widgets/AnalysisPanels.cpp
 main.rs	src/main.cpp
 mall_life.rs	rust/af2_appcore/src/live.rs rust/af2_appcore/src/theme.rs src/chrome/MallLife.cpp src/chrome/MallLife.h
-marker.rs	?
+marker.rs	src/chrome/Marker.cpp src/chrome/Marker.h src/widgets/Chrome.cpp	pen boxes for buttons (push, transport, mode, checked tool buttons) and a paper-and-ink style sheet; sketch_frame's redraw of every egui box is egui-only
 mem_bench.rs	-	upstream bench
 memstat.rs	-	upstream tooling
 meters.rs	src/widgets/LevelMeter.cpp
@@ -74,18 +74,18 @@ mixing.rs	rust/af2_appcore/src/project_ops.rs rust/af2_bridge/src/multi2.rs
 mt_gesture_tests.rs	-	upstream tests
 multitrack.rs	rust/af2_appcore/src/project_midi.rs rust/af2_appcore/src/project.rs rust/af2_bridge/src/multi3.rs src/multitrack/MixerPanel.cpp src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h
 native_plugins.rs	rust/af2_bridge/src/native.rs src/fx/EffectMenu.cpp src/fx/PluginFace.cpp src/dialogs/PluginControlsDialog.cpp src/widgets/RackPanel.cpp src/dialogs/PluginManagerDialog.cpp
-new_dialogs.rs	src/MainWindow.cpp
+new_dialogs.rs	= src/MainWindow.cpp src/sessions/SessionDialogs.cpp src/sessions/SessionFiles.cpp rust/af2_bridge/src/session_files.rs	in place (af2_upstream_app): the choices, rates and lossless writing; New Multitrack Session dialog ported (New Audio File in MainWindow.cpp)
 noise_print.rs	rust/af2_bridge/src/repair.rs rust/af2_appcore/src/doc.rs
 overlap.rs	rust/af2_appcore/src/overlap.rs
 overview.rs	src/multitrack/OverviewStrip.cpp
 panels.rs	rust/af2_bridge/src/analysis.rs rust/af2_bridge/src/racks.rs src/widgets/AnalysisPanels.cpp src/widgets/HistoryPanel.cpp
 perf_bench.rs	-	upstream bench
 phasewheel.rs	rust/af2_bridge/src/analysis.rs src/widgets/AnalysisPanels.cpp
-piano_snap.rs	src/multitrack/PianoRoll.cpp
-piano_tune.rs	= src/multitrack/PianoRoll.cpp	in place (af2_upstream_app), not used yet: PianoRoll.cpp has its own
+piano_snap.rs	= rust/af2_bridge/src/mixwin.rs src/multitrack/PianoRoll.cpp	in place (af2_upstream_app)
+piano_tune.rs	= rust/af2_bridge/src/mixwin.rs src/multitrack/PianoRoll.cpp	in place (af2_upstream_app): the tuning lane
 pianoroll.rs	rust/af2_appcore/src/project_midi.rs
 pictures.rs	rust/af2_appcore/src/theme.rs src/chrome/HudPictures.h
-plugin_editor.rs	-	native plug-ins' own drawn panels (af2-plugin editor widgets): not carried over yet; the device panel stands in
+plugin_editor.rs	rust/af2_bridge/src/plugin_editor.rs src/fx/PluginEditorView.cpp src/fx/PluginEditorView.h src/fx/PluginFace.cpp src/dialogs/PluginControlsDialog.cpp	display list decoded in Rust, drawn with QPainter; mesh triangles flat-shaded
 plugin_face.rs	rust/af2_appcore/src/plugin_face.rs rust/af2_bridge/src/native.rs src/fx/PluginFace.cpp src/fx/PluginFace.h
 plugin_manager.rs	rust/af2_bridge/src/plugins.rs src/dialogs/PluginManagerDialog.cpp
 plugin_view.rs	= src/dialogs/PluginManagerDialog.cpp rust/af2_bridge/src/plugins.rs
@@ -102,16 +102,16 @@ retro.rs	rust/af2_appcore/src/theme.rs src/chrome/Retro.cpp src/chrome/Retro.h
 ruler.rs	src/views/TimeRuler.cpp src/multitrack/Snapping.cpp src/multitrack/Snapping.h
 selfshot.rs	-	upstream tooling
 separation.rs	rust/af2_appcore/src/separate.rs rust/af2_bridge/src/stems.rs src/widgets/StemsPanel.cpp src/widgets/StemsPanel.h
-session_pack.rs	rust/af2_appcore/src/session_pack.rs
-session_save.rs	src/MainWindow.cpp
-sessions.rs	rust/af2_appcore/src/autosave.rs rust/af2_bridge/src/media.rs rust/af2_bridge/src/multi2.rs rust/af2_bridge/src/multi.rs
+session_pack.rs	= rust/af2_appcore/src/session_pack.rs rust/af2_bridge/src/media.rs rust/af2_appcore/src/backups.rs	in place (af2_upstream_app)
+session_save.rs	src/MainWindow.cpp rust/af2_bridge/src/session_files.rs src/sessions/SessionFiles.cpp
+sessions.rs	rust/af2_appcore/src/autosave.rs rust/af2_bridge/src/media.rs rust/af2_bridge/src/multi2.rs rust/af2_bridge/src/multi.rs rust/af2_appcore/src/backups.rs rust/af2_bridge/src/session_files.rs src/sessions/SessionDialogs.cpp
 settings.rs	src/dialogs/PreferencesDialog.cpp src/Prefs.cpp src/main.cpp src/MainWindowExtras.cpp
 shortcuts_ui.rs	src/dialogs/ShortcutsDialog.cpp src/dialogs/ShortcutsDialog.h
 skin.rs	src/chrome/Fonts.cpp src/chrome/Fonts.h src/chrome/Retro.cpp src/chrome/Skin.cpp src/chrome/Skin.h
 snapshot.rs	-	upstream's egui screenshot tests
 space.rs	rust/af2_bridge/src/space.rs src/multitrack/SpacePanel.cpp
 space_export.rs	rust/af2_bridge/src/space.rs
-spatialize_ui.rs	src/dialogs/SpatializeDialog.cpp
+spatialize_ui.rs	src/dialogs/SpatializeDialog.cpp rust/af2_bridge/src/space.rs	no live analysis meters or Source/Upmix/Fold listening switch
 speakers.rs	rust/af2_appcore/src/speakers.rs rust/af2_bridge/src/wave.rs src/views/TimeLaneView.cpp
 spectral_select.rs	rust/af2_appcore/src/spec_sel.rs rust/af2_bridge/src/spec.rs src/views/SpectralView.h src/views/SpectralView.cpp src/views/SpectralTools.h rust/af2_appcore/src/doc.rs
 splash.rs	src/chrome/Splash.cpp src/chrome/Splash.h
@@ -127,9 +127,9 @@ tube_master_ui.rs	src/fx/panels/Panels.h src/fx/panels/TubeMaster.cpp
 ui.rs	src/MainWindow.cpp src/MainWindowExtras.cpp src/MainWindowShell.cpp src/widgets/Chrome.cpp
 undo_audio.rs	= rust/af2_appcore/src/doc.rs	in place (af2_upstream_app): undo keeps only what an edit changed
 updater.rs	-	deliberately left out
-video.rs	?
-visualizer.rs	?
-viz_ragdoll.rs	?
+video.rs	= rust/af2_upstream_app/src/video/glue.rs rust/af2_upstream_app/src/ui_stub.rs rust/af2_bridge/src/video.rs rust/af2_appcore/src/project.rs src/widgets/VideoPanel.cpp src/widgets/VideoPanel.h src/multitrack/VideoRow.cpp src/multitrack/VideoRow.h	in place (af2_upstream_app): decoding, player, thumbnails; panel and row drawn in Qt
+visualizer.rs	= rust/af2_upstream_app/src/visualizer/glue.rs rust/af2_upstream_app/src/ui_stub.rs rust/af2_upstream_app/src/theme.rs rust/af2_bridge/src/viz.rs src/widgets/VisualizerPanel.cpp src/widgets/VisualizerPanel.h	in place (af2_upstream_app): analysis, looks, canvas; the panel in Qt
+viz_ragdoll.rs	= rust/af2_upstream_app/src/visualizer/glue.rs	in place (af2_upstream_app), inside visualizer
 wave_channels.rs	rust/af2_appcore/src/channels.rs src/views/TimeLaneView.cpp
 waveform.rs	rust/af2_appcore/src/channels.rs rust/af2_appcore/src/spectral.rs src/views/WaveformView.cpp src/views/TimeLaneView.cpp src/views/SpectralView.cpp src/views/Readable.h rust/af2_bridge/src/wave.rs
 wayland_dnd.rs	-	Qt drops on Wayland itself
@@ -137,5 +137,5 @@ widgets.rs	src/fx/FxWidgets.cpp src/fx/FxWidgets.h
 wind.rs	src/chrome/HudPictures.h
 window_memory.rs	src/MainWindow.cpp
 workspace.rs	src/MainWindowExtras.cpp
-zoom.rs	rust/af2_appcore/src/spectral.rs src/views/WheelInput.h
+zoom.rs	= rust/af2_appcore/src/spectral.rs rust/af2_bridge/src/spec_zoom.rs src/views/SpectralView.cpp src/views/WheelInput.h	in place (af2_upstream_app) without its time View: SpecView (frequency view, zoom, pan, ticks); the time zoom stays ported
 zoom_bench.rs	-	upstream bench

@@ -82,6 +82,8 @@ public:
 
     // The track's menu (also from the lanes' header area).
     static void fillMenu(QMenu &menu, Project *project, const MtTrack &t, int row, QWidget *parent);
+    // A plug-in instrument's own window (a message when it has none here).
+    static void openInstrumentWindow(Project *project, quint64 track, const QString &trackName);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *e) override;

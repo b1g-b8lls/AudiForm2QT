@@ -1134,7 +1134,7 @@ mod tests {
 
     #[test]
     fn dragging_an_edge_stretches_the_whole_selection() {
-        let scale = FreqScale { log_step: 1 };
+        let scale = FreqScale::new(1);
         let ny = 24_000.0;
         let mut sel = SpecSel::default();
         sel.push(Region::Box { a: sp(2.0, 500.0), b: sp(4.0, 1000.0) });
@@ -1217,7 +1217,7 @@ mod tests {
 
     #[test]
     fn picture_marks_the_box_in_its_band() {
-        let scale = FreqScale { log_step: 0 };
+        let scale = FreqScale::new(0);
         let sel = [Region::Box { a: sp(2.0, 6000.0), b: sp(4.0, 18_000.0) }];
         // 10 s over 10 columns, 0..24 kHz over 4 rows (linear).
         let (mask, lines) = picture(&sel, 0.0, 10.0, 10, 4, scale, 24_000.0);

@@ -47,6 +47,15 @@ void WaveformView::zoomAmp(double notches) {
     }
 }
 
+// --- chrome: the level knob's waiting level (upstream waveform.rs hud_gain)
+void WaveformView::setPendingGain(float gain) {
+    if (gain != m_pendingGain) {
+        m_pendingGain = gain;
+        invalidate();
+    }
+}
+// --- end chrome
+
 void WaveformView::resetAmp() {
     m_amp = 1.0f;
     invalidate();
@@ -143,6 +152,13 @@ void WaveformView::drawChannel(QPainter &p, int ch, const QRectF &lane, int colu
     const double half = lane.height() / 2.0 - 2.0;
     const double rate = m_session->rate();
     auto yOf = [&](float s) { return mid - std::clamp(s * m_amp, -1.0f, 1.0f) * half; };
+    // --- chrome: the level knob's waiting level over the selection (or the
+    // whole file) on the channels switched on: the gain at time `t`.
+    const bool gained = m_pendingGain != 1.0f && m_session->isChannelOn(ch);
+    const bool sel = m_session->hasSelection();
+    const double sel0 = m_session->selectionStart(), sel1 = m_session->selectionEnd();
+    auto gainAt = [&](double t) { return gained && (!sel || (t >= sel0 && t <= sel1)) ? m_pendingGain : 1.0f; };
+    // --- end chrome
 
     p.save();
     p.setClipRect(lane);
@@ -161,9 +177,10 @@ void WaveformView::drawChannel(QPainter &p, int ch, const QRectF &lane, int colu
             if (std::isnan(mm[c * 2]))
                 continue;
             const double x = lane.left() + c / dpr;
-            const double y1 = yOf(mm[c * 2 + 1]);
+            const float g = gainAt((startFrame + (c + 0.5) * perColumn) / rate); // --- chrome
+            const double y1 = yOf(mm[c * 2 + 1] * g);
             // At least one device pixel tall, so silence still shows a line.
-            const double y2 = std::max(yOf(mm[c * 2]), y1 + 1.0 / dpr);
+            const double y2 = std::max(yOf(mm[c * 2] * g), y1 + 1.0 / dpr);
             p.drawLine(QPointF(x, y1), QPointF(x, y2));
         }
     } else {
@@ -174,7 +191,7 @@ void WaveformView::drawChannel(QPainter &p, int ch, const QRectF &lane, int colu
         QPolygonF line;
         line.reserve(static_cast<qsizetype>(s.size()));
         for (size_t i = 0; i < s.size(); ++i)
-            line << QPointF(timeToX((first + i) / rate), yOf(s[i]));
+            line << QPointF(timeToX((first + i) / rate), yOf(s[i] * gainAt((first + i) / rate))); // --- chrome: gain
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(QPen(wave, 1.25));
         p.drawPolyline(line);

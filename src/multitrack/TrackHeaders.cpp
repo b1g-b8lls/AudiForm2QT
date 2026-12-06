@@ -12,6 +12,8 @@
 #include <QColorDialog>
 #include <QDateTime>
 #include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -33,6 +35,7 @@
 #include "widgets/Chrome.h"
 #include "widgets/Knob.h"
 #include <QToolButton>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -397,7 +400,7 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     m_panText = new QLabel(m_mixRow);
     m_panText->setObjectName("Accent");
     m_panText->setFont(small);
-    m_pan->setValueLabel(m_panText, [](int v) { return QString::number(v); });
+    m_pan->setValueLabel(m_panText, panText);
     h->addWidget(glyphLabel(m_mixRow, Chrome::Glyph::Volume, tr("Volume")));
     h->addWidget(m_volume);
     h->addWidget(m_volumeText);
@@ -421,6 +424,13 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     h->addWidget(glyphLabel(m_instRow, Chrome::Glyph::Midi));
     h->addWidget(m_instrument, 1);
     connect(m_instrument, &QPushButton::clicked, this, [this] {
+        // --- mixwin: a plug-in instrument opens its own window (upstream
+        // track_views.rs instrument_control)
+        if (!m_project->session()->editor().mt_instrument_plugin(m_track.id).empty()) {
+            TrackHeader::openInstrumentWindow(m_project, m_track.id, m_track.name);
+            return;
+        }
+        // --- end mixwin
         InstrumentDialog dlg(m_project, m_track.id, this);
         dlg.exec();
     });
@@ -675,7 +685,7 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
         m_miniPan->setValue(m_pan->value());
     }
     m_miniVolume->setToolTip(tr("Volume (dB). Double-click for 0 dB.") + ' ' + dbText(t.volumeDb));
-    m_miniPan->setToolTip(tr("Pan. Double-click for centre.") + ' ' + QString::number(std::lround(t.pan * 100)));
+    m_miniPan->setToolTip(tr("Pan. Double-click for centre.") + ' ' + panText(static_cast<int>(std::lround(t.pan * 100))));
     {
         // Layers: on an audio track whose clips overlap, or unfolded.
         const bool open = m_project->unfolded(t.id);
@@ -723,6 +733,10 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
             else if (cur[0] >= 0 && size_t(cur[0]) < models.size())
                 name = qstr(models[cur[0]]);
         }
+        // --- mixwin: a SoundFont's preset (or its file)
+        if (const af2::SoundFontInfo sf = ed.mt_soundfont(t.id); sf.on && qstr(plug).isEmpty())
+            name = sf.preset_name.empty() ? QFileInfo(qstr(sf.path)).completeBaseName() : qstr(sf.preset_name);
+        // --- end mixwin
         m_instrument->setText(name.isEmpty() ? tr("Instrument…") : name);
     }
     const int sends = static_cast<int>(m_project->sends(t.id).size());
@@ -1058,6 +1072,9 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
         const rust::Vec<int32_t> cur = ed.mt_instrument(id);
         const rust::String plug = ed.mt_instrument_plugin(id);
         const QString curPlug = QString::fromUtf8(plug.data(), static_cast<qsizetype>(plug.size()));
+        // --- mixwin: a SoundFont plays in place of the built-ins
+        const bool font = ed.mt_soundfont(id).on && curPlug.isEmpty();
+        // --- end mixwin
         auto *grp = new QActionGroup(inst);
         int k = 0;
         for (const rust::String &name : af2::synth_models()) {
@@ -1067,7 +1084,7 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
                                                  p->notifyEdited();
                                          });
             a->setCheckable(true);
-            a->setChecked(curPlug.isEmpty() && cur.size() == 2 && cur[1] < 0 && cur[0] == k);
+            a->setChecked(curPlug.isEmpty() && !font && cur.size() == 2 && cur[1] < 0 && cur[0] == k);
             grp->addAction(a);
             ++k;
         }
@@ -1080,10 +1097,34 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
                                                  p->notifyEdited();
                                          });
             a->setCheckable(true);
-            a->setChecked(curPlug.isEmpty() && cur.size() == 2 && cur[1] == k);
+            a->setChecked(curPlug.isEmpty() && !font && cur.size() == 2 && cur[1] == k);
             grp->addAction(a);
             ++k;
         }
+        // --- mixwin: a SoundFont (upstream instrument_picker.rs, inspector.rs)
+        {
+            inst->addSeparator();
+            QAction *a = inst->addAction(QObject::tr("SoundFont (.sf2)..."), parent, [p, id, parent] {
+                const QString f = QFileDialog::getOpenFileName(parent, QObject::tr("SoundFont"), {},
+                                                               QStringLiteral("SoundFont (*.sf2)"));
+                if (f.isEmpty())
+                    return;
+                const QByteArray b = f.toUtf8();
+                const rust::String err =
+                    p->session()->editor().mt_set_soundfont(id, rust::Str(b.constData(), static_cast<size_t>(b.size())));
+                if (!err.empty())
+                    QMessageBox::warning(parent, QObject::tr("SoundFont"),
+                                         QString::fromUtf8(err.data(), static_cast<qsizetype>(err.size())));
+                else
+                    p->notifyEdited();
+            });
+            a->setObjectName("InstrumentSoundFont");
+            a->setToolTip(QObject::tr("Play the track through a SoundFont file"));
+            a->setCheckable(true);
+            a->setChecked(font);
+            grp->addAction(a);
+        }
+        // --- end mixwin
         // What it listens to: every MIDI input, one, or none.
         QMenu *in = menu.addMenu(QObject::tr("MIDI Input"));
         const rust::String curIn = ed.mt_midi_input(id);
@@ -1115,11 +1156,28 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
             InstrumentDialog dlg(p, id, parent);
             dlg.exec();
         })->setEnabled(curPlug.isEmpty());
-        // Instrument plug-ins (VST3 / VST 2), each in a host process.
-        bool anyPlug = false;
-        for (const af2::PluginEntry &e : af2::plugin_list()) {
+        // Instrument plug-ins (VST3 / VST 2), each in a host process; native
+        // (Rust) ones in a group of their own after the rest (upstream 2.5).
+        bool anyPlug = false, anyNative = false;
+        const rust::Vec<af2::PluginEntry> all = af2::plugin_list();
+        auto native = [](const af2::PluginEntry &e) {
+            return QString::fromUtf8(e.format.data(), static_cast<qsizetype>(e.format.size())) == QLatin1String("Native");
+        };
+        std::vector<const af2::PluginEntry *> entries;
+        for (const af2::PluginEntry &e : all)
+            entries.push_back(&e);
+        std::stable_sort(entries.begin(), entries.end(),
+                         [native](const af2::PluginEntry *a, const af2::PluginEntry *b) { return native(*a) < native(*b); });
+        for (const af2::PluginEntry *ep : entries) {
+            const af2::PluginEntry &e = *ep;
             if (!e.instrument || !e.enabled)
                 continue;
+            // --- mixwin: native instruments under their own heading
+            if (native(e) && !anyNative) {
+                inst->addSection(QObject::tr("Native (Rust)"));
+                anyNative = anyPlug = true;
+            }
+            // --- end mixwin
             if (!anyPlug)
                 inst->addSection(QObject::tr("Plug-ins"));
             anyPlug = true;
@@ -1137,6 +1195,19 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
         }
         if (!curPlug.isEmpty()) {
             inst->addSeparator();
+            // --- mixwin: the Drum Roll switch (upstream instrument_picker.rs)
+            QAction *roll = inst->addAction(QObject::tr("Drum Roll"), parent, [p, id] {
+                if (p->session()->editor().mt_flip_drum_roll(id))
+                    p->notifyEdited();
+            });
+            roll->setObjectName("InstrumentDrumRoll");
+            roll->setCheckable(true);
+            roll->setChecked(ed.mt_drum_roll(id) == 1);
+            roll->setToolTip(QObject::tr("Show this instrument's notes as named drum rows in the Piano Roll"));
+            inst->addAction(QObject::tr("Show Instrument Window"), parent,
+                            [p, id, name = t.name] { TrackHeader::openInstrumentWindow(p, id, name); });
+            inst->setToolTipsVisible(true);
+            // --- end mixwin
             inst->addAction(QObject::tr("Back to the Built-in Synth"), parent, [p, id] {
                 if (p->session()->editor().mt_set_instrument_plugin(id, rust::Str()))
                     p->notifyEdited();
@@ -1199,6 +1270,18 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
     menu.addAction(QObject::tr("Delete Track"), parent, [p, id] { p->deleteTrack(id); });
     menu.addAction(QObject::tr("Delete Empty Tracks"), parent, [p] { p->deleteEmptyTracks(); });
 }
+
+// --- mixwin: upstream instruments::open_editor
+void TrackHeader::openInstrumentWindow(Project *p, quint64 track, const QString &trackName) {
+    af2::Editor &ed = p->session()->editor();
+    const rust::String plug = ed.mt_instrument_plugin(track);
+    const rust::String name = af2::fx_name(rust::Str(plug.data(), plug.size()));
+    const QString title = trackName + QStringLiteral(": ") + qstr(name);
+    const QByteArray b = title.toUtf8();
+    if (!ed.mt_open_instrument_window(track, rust::Str(b.constData(), static_cast<size_t>(b.size()))))
+        Q_EMIT p->message(QObject::tr("%1 has no window of its own here.").arg(qstr(name)));
+}
+// --- end mixwin
 
 void TrackHeader::contextMenuEvent(QContextMenuEvent *e) {
     QMenu menu(this);

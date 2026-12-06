@@ -5,6 +5,7 @@
 // (slot_controls) and app/src/native_plugins.rs (slot_controls,
 // presets_row), © The Audiform2 contributors, GPL-3.0-or-later.
 #include "fx/PluginFace.h"
+#include "fx/PluginEditorView.h" // --- chrome: native plug-ins' own panels
 
 #include "Project.h"
 #include "Session.h"
@@ -249,6 +250,45 @@ void PluginFace::rebuild() {
         v->addLayout(row);
     }
 
+    // --- chrome: a native plug-in's own panel in place of the controls
+    // (upstream plugin_editor.rs; Generic Controls shows these instead).
+    if (f.native && f.run < 3) {
+        const auto k = static_cast<uint8_t>(m_kind);
+        const auto sl = static_cast<uint32_t>(m_slot);
+        af2::Editor &ed = m_session->editor();
+        if (m_details && ed.pe_available(k, m_target, sl)) {
+            auto *generic = new QPushButton(tr("Generic Controls"), m_body);
+            generic->setObjectName("GenericControls");
+            generic->setCheckable(true);
+            generic->setChecked(ed.pe_generic(k, m_target, sl));
+            generic->setToolTip(tr("Show AudiForm 2's device panel instead of the plug-in's own (and back)"));
+            connect(generic, &QPushButton::toggled, this, [this, k, sl](bool on) {
+                m_session->editor().pe_set_generic(k, m_target, sl, on);
+                QTimer::singleShot(0, this, &PluginFace::rebuild);
+            });
+            auto *row = new QHBoxLayout;
+            row->addWidget(generic);
+            row->addStretch();
+            v->addLayout(row);
+        }
+        if (const QString why = qs(ed.pe_failure(k, m_target, sl)); !why.isEmpty()) {
+            auto *note = small(tr("The plug-in's own panel stopped, so its generic controls show instead. The sound "
+                                  "is not affected.") +
+                                   QLatin1Char(' ') + why,
+                               m_body);
+            note->setObjectName("PluginPanelStopped");
+            note->setWordWrap(true);
+            v->addWidget(note);
+        }
+        if (ed.pe_showing(k, m_target, sl)) {
+            auto *view = new PluginEditorView(m_session, m_project, m_kind, m_target, m_slot, m_body);
+            connect(view, &PluginEditorView::stopped, this, [this] { QTimer::singleShot(0, this, &PluginFace::rebuild); });
+            v->addWidget(view, 1);
+            m_count = 0;
+            return;
+        }
+    }
+    // --- end chrome
     buildControls(v);
 }
 

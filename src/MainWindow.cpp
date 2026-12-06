@@ -7,8 +7,11 @@
 #include "chrome/LiveTheme.h" // Mall Pastel '95's phases
 #include "chrome/Skin.h"
 #include "chrome/Backlit.h" // retro: backlit transport caps
+#include "views/LevelHud.h" // --- chrome: the level knob
+#include "widgets/DockCorners.h" // --- chrome: four-corner dividers
 #include "chrome/Retro.h" // retro: the win95 chrome
 #include "Brand.h"
+#include "sessions/SessionFiles.h" // --- sessions: backups, archives, session clips, .otio, New Multitrack Session
 
 #include <QAction>
 #include <QActionGroup>
@@ -67,6 +70,9 @@
 #include "multitrack/MixerPanel.h"
 #include "multitrack/PianoRoll.h"
 #include "multitrack/SpacePanel.h"
+// --- mixwin: the Inspector
+#include "multitrack/Inspector.h"
+// --- end mixwin
 #include "Theme.h"
 #include "dialogs/PluginManagerDialog.h"
 #include "fx/EffectMenu.h" // --- fx
@@ -92,6 +98,10 @@
 #include "widgets/FileInfoPanel.h"
 #include "widgets/FilesPanel.h"
 #include "widgets/HistoryPanel.h"
+// --- media
+#include "widgets/VideoPanel.h"
+#include "widgets/VisualizerPanel.h"
+// --- end media
 #include "widgets/LevelMeter.h"
 #include "widgets/MarkersPanel.h"
 #include "widgets/Chrome.h"
@@ -198,6 +208,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildStatusBar();
     buildTransportBar();
     Hud::install(this); // the glass HUD look: backdrop, frames, scanlines (src/chrome/Hud)
+    DockCorners::install(this); // --- chrome: four-corner divider dragging (upstream corners.rs)
     Skin::install(this); // columns, bands, marble bars, title, status line (src/chrome/Skin)
     // Retro: panels as win95 windows; the transport as backlit caps (src/chrome/Retro, Backlit).
     Retro::install(this, m_center);
@@ -314,7 +325,10 @@ MainWindow::MainWindow(QWidget *parent)
         m_session->setCurrentIndex(doc);
     });
     connect(m_multi->lanes(), &MultitrackView::filesDropped, this,
-            [this](const QStringList &paths, int row, double t) {
+            [this](const QStringList &dropped, int row, double t) {
+                // --- sessions: session files go in as session clips (upstream linked.rs)
+                const QStringList paths = SessionFiles::of(this)->takeDroppedSessions(dropped, row, t);
+                // --- end sessions
                 for (const QString &p : paths) {
                     if (openFile(p) && !m_session->isMultitrack())
                         m_session->setMultitrack(true);
@@ -334,6 +348,26 @@ MainWindow::MainWindow(QWidget *parent)
     if (oldLayout || !restoreState(settings.value("window/state").toByteArray(), kLayoutVersion))
         applyWorkspace(settings.value("workspace/current", QStringLiteral("Music")).toString());
     settings.setValue("window/layout", kLayoutVersion);
+    // --- media: once, the Video panel joins an arrangement saved before
+    // it existed, behind History, and the Visualizer the Phase Wheel's
+    // (upstream ui.rs load_layout); closing them later is kept.
+    if (!settings.value("window/mediaJoined").toBool()) {
+        for (auto [lead, late] : {std::pair{"HistoryDock", "VideoDock"}, std::pair{"PhaseDock", "VisualizerDock"}}) {
+            auto *l = findChild<QDockWidget *>(QLatin1String(lead));
+            auto *d = findChild<QDockWidget *>(QLatin1String(late));
+            if (!l || !d)
+                continue;
+            if (l->isHidden() || l->isFloating()) {
+                d->hide();
+                continue;
+            }
+            tabifyDockWidget(l, d);
+            d->show();
+            l->raise();
+        }
+        settings.setValue("window/mediaJoined", true);
+    }
+    // --- end media
     applyShortcuts(); // the user's own keys over the defaults
 
     // Only the editor in front's tools and keys (T is a tool in both).
@@ -362,18 +396,21 @@ void MainWindow::buildFileMenu() {
         menuAction(m, tr("Save Se&lection As…"), {}, this, [this] { openExport(ExportDialog::SaveSelection); });
     m_waveOnly << m_saveSelectionAction;
     m->addSeparator();
-    menuAction(m, tr("New Sessio&n"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N), this, [this] {
-        // The session open is set aside, not closed (see the Files panel).
-        m_project->newSession();
-        m_session->setMultitrack(true);
-    });
+    // --- sessions: New Multitrack Session's dialog (upstream new_dialogs.rs);
+    // the session open is set aside, not closed (see the Files panel).
+    menuAction(m, tr("New Multitrack Sessio&n…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N), this,
+               [this] { SessionFiles::of(this)->newSession(); })
+        ->setProperty("af2Cmd", QStringLiteral("NewSession"));
+    // --- end sessions
     menuAction(m, tr("Open Session…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_O), this, [this] { chooseSession(); });
     m_multiOnly << menuAction(m, tr("Save Session"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S), this,
                               [this] { saveSession(false); });
     m_multiOnly << menuAction(m, tr("Save Session As…"), {}, this, [this] { saveSession(true); });
+    SessionFiles::of(this)->addRestore(m); // --- sessions: Restore From Backup
     menuAction(m, tr("Export C&hapters…"), {}, this, [this] { exportChapters(); })->setObjectName("ExportChapters");
     m_multiOnly << menuAction(m, tr("Export &Mixdown…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,
                               [this] { exportMixdown(); });
+    SessionFiles::of(this)->addExports(m); // --- sessions: Export Session Audio, the .otio copy
     m->addSeparator();
     menuAction(m, tr("&Quit"), QKeySequence::Quit, this, [this] { close(); })
         ->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ApplicationExit));
@@ -474,6 +511,19 @@ void MainWindow::buildViewMenu() {
     m_spectralViewAction->setCheckable(true);
     m_spectralViewAction->setChecked(e->isSpectralVisible());
     connect(m_spectralViewAction, &QAction::toggled, e, &WaveformEditor::setSpectralVisible);
+    // --- chrome: View > Show HUD, the level knob over the Waveform (U)
+    if (LevelHud *hud = e->levelHud()) {
+        QAction *a = m->addAction(tr("Show HUD"));
+        a->setObjectName("ShowLevelHud");
+        a->setProperty("af2Cmd", QStringLiteral("ToggleLevelHud"));
+        a->setToolTip(tr("The level knob floating over the Waveform editor"));
+        a->setCheckable(true);
+        a->setChecked(hud->isShownPref());
+        m_waveOnly << a;
+        connect(a, &QAction::toggled, hud, &LevelHud::setShownPref);
+        connect(hud, &LevelHud::shownPrefChanged, a, &QAction::setChecked);
+    }
+    // --- end chrome
     m->addSeparator();
     // Themes: listed when shown (the user's own files come and go).
     QMenu *themes = m->addMenu(tr("&Theme"));
@@ -809,6 +859,7 @@ void MainWindow::buildMultitrackMenu() {
     m_multiOnly << menuAction(m, tr("Add M&IDI Track"), {}, p, [p] { p->addMidiTrack(); });
     m_multiOnly << menuAction(m, tr("Add &Bus"), {}, p, [p] { p->addTrack(true); });
     m_multiOnly << menuAction(m, tr("T&empo and Time Signature…"), {}, this, [this] { editTempo(); });
+    m_multiOnly << SessionFiles::of(this)->addInsertSessionClip(m); // --- sessions: session clips
     {
         QMenu *spoken = m->addMenu(tr("Spoken &Word"));
         spoken->setObjectName("SpokenWordMenu");
@@ -1006,12 +1057,20 @@ void MainWindow::chooseSession() {
     const QString dir = QSettings().value("files/lastSessionDir", QSettings().value("files/lastDir")).toString();
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Open Session"), dir,
-        tr("Sessions (*.audfrm *.audpack *.altaudio *.altemplate *.sesx *.aup3 *.otio);;All files (*)"));
+        tr("Sessions (*.audfrm *.audpack *.audarc *.altaudio *.altemplate *.sesx *.aup3 *.otio);;All files (*)")); // --- sessions: .audarc
     if (!path.isEmpty())
         openSession(path);
 }
 
-bool MainWindow::openSession(const QString &path) {
+bool MainWindow::openSession(const QString &given) {
+    // --- sessions: an archive (.audarc) unpacks beside it, then its session opens
+    QString path = given;
+    if (QFileInfo(path).suffix().compare(QLatin1String("audarc"), Qt::CaseInsensitive) == 0) {
+        path = SessionFiles::of(this)->unpackArchive(given);
+        if (path.isEmpty())
+            return false;
+    }
+    // --- end sessions
     QString error;
     QApplication::setOverrideCursor(Pointers::cursor(Qt::WaitCursor)); // the theme's, if it has one
     statusBar()->showMessage(tr("Opening %1…").arg(QFileInfo(path).fileName()));
@@ -1288,10 +1347,8 @@ void MainWindow::buildDocks() {
     auto *files = new FilesPanel(m_session, m_project);
     connect(files, &FilesPanel::closeRequested, this, [this](int i) { closeDocument(i); });
     connect(files, &FilesPanel::sessionCloseRequested, this, [this](int i) { closeSession(i); });
-    connect(files, &FilesPanel::newSessionRequested, this, [this] {
-        m_project->newSession();
-        m_session->setMultitrack(true);
-    });
+    // --- sessions: the New Multitrack Session dialog (upstream files_panel.rs)
+    connect(files, &FilesPanel::newSessionRequested, this, [this] { SessionFiles::of(this)->newSession(); });
     connect(files, &FilesPanel::newFileRequested, this, [this] { newFile(); });
     connect(files, &FilesPanel::openRequested, this, [this] { chooseFile(); });
     addDock(tr("Files"), "FilesDock", files, Qt::LeftDockWidgetArea);
@@ -1299,9 +1356,26 @@ void MainWindow::buildDocks() {
     m_rack = new RackPanel(m_session, m_project);
     addDock(tr("Effects"), "RackDock", m_rack, Qt::LeftDockWidgetArea);
     addDock(tr("Properties"), "FileInfoDock", new FileInfoPanel(m_session), Qt::LeftDockWidgetArea);
+    // --- mixwin: the Inspector (upstream inspector.rs), in no workspace:
+    // shown from the View menu as upstream's Window menu opens it.
+    {
+        auto *inspector = new Inspector(m_project);
+        addDock(tr("Inspector"), "InspectorDock", inspector, Qt::RightDockWidgetArea)->hide();
+        connect(inspector, &Inspector::rackRequested, this, [this](int kind) {
+            m_rack->setTarget(kind);
+            if (auto *dock = findChild<QDockWidget *>("RackDock")) {
+                dock->show();
+                dock->raise();
+            }
+        });
+    }
+    // --- end mixwin
     auto *history = new HistoryPanel(m_session);
     history->setActions(m_undoAction, m_redoAction);
     addDock(tr("History"), "HistoryDock", history, Qt::LeftDockWidgetArea);
+    // --- media: the Video panel, at first behind History (upstream video.rs)
+    addDock(tr("Video"), "VideoDock", new VideoPanel(m_session), Qt::LeftDockWidgetArea);
+    // --- end media
     // The analysis panels.
     m_viewMenu->addSeparator();
     auto *range = new RangePanel(m_session, m_project);
@@ -1314,6 +1388,9 @@ void MainWindow::buildDocks() {
         v->setRange(a, b - a);
     };
     addDock(tr("Phase"), "PhaseDock", new PhaseWheelPanel(m_session), Qt::RightDockWidgetArea);
+    // --- media: the Visualizer, with the Phase Wheel (upstream visualizer.rs)
+    addDock(tr("Visualizer"), "VisualizerDock", new VisualizerPanel(m_session), Qt::RightDockWidgetArea);
+    // --- end media
     addDock(tr("Loudness"), "LoudnessDock", new LoudnessPanel(m_session), Qt::RightDockWidgetArea);
     addDock(tr("Spectrum"), "SpectrumDock", new SpectrumPanel(m_session), Qt::RightDockWidgetArea);
     addDock(tr("Statistics"), "StatisticsDock", new StatisticsPanel(m_session), Qt::RightDockWidgetArea);
@@ -1554,7 +1631,8 @@ TonesDialog *MainWindow::tonesDialog() {
 
 bool MainWindow::openFile(const QString &path) {
     // Session files open as sessions.
-    static const QStringList sessionExts = {"audfrm", "audpack", "altaudio", "altemplate", "sesx", "aup3", "otio"};
+    static const QStringList sessionExts = {"audfrm", "audpack", "altaudio", "altemplate", "sesx", "aup3", "otio",
+                                            "audarc"}; // --- sessions: archives
     if (sessionExts.contains(QFileInfo(path).suffix().toLower()))
         return openSession(path);
     QString error;

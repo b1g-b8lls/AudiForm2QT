@@ -9,7 +9,8 @@ upstream 2.3.0 (`5b8e589`).
 
 Brought level with upstream **2.5.2** on 2026-12-05 (core and interface;
 `docs/upstream-ui-base`). What 2.4–2.5.2 added is under
-[New in 2.4–2.5.2](#new-in-24252); what of it is still missing is listed
+[New in 2.4–2.5.2](#new-in-24252); everything else upstream had is under
+[The rest of upstream](#the-rest-of-upstream-ported-2026-12-05); what still differs is listed
 there too. See [upstream-sync.md](upstream-sync.md) for how releases are
 taken in.
 
@@ -305,14 +306,66 @@ Roughly by how much they'd matter to a user.
 - ✅ **Languages**: Settings › Appearance › Language with upstream's own
   translation files (its `i18n.rs` in place); strings worded as upstream's
   are translated (`scripts/upstream-sync strings` lists the rest)
-- Not yet: session backups and Restore From Backup, OTIO export, the New
-  Multitrack Session dialog's changes, smaller changes in the instrument,
-  drums, mixing, clip properties and spatialize windows; the Piano Roll on
-  upstream's `drum_roll.rs` / `piano_tune.rs` (compiled in place, not yet
-  used); snapping on a Settings page; native plug-ins' own drawn editors
-  (the device panel stands in); the level knob over the Waveform and the
-  frequency scale's zoom (the port has neither); VST3/VST2/CLAP still load
-  on Windows only, as upstream
+- ✅ **Pan readouts** say C, L50 or R50 everywhere (track headers and their
+  mini dials too, where upstream writes a plain number; the mixer's tooltip)
+
+## The rest of upstream (ported 2026-12-05)
+
+Features upstream had that the port had not carried over, all in now:
+
+- ✅ **Sessions**: session backups (one-file packs too) and File › Restore
+  From Backup (`sessions.rs`, `session_pack.rs` in place); Export Session
+  Audio and session archives (`.audarc`), written and opened (`archive.rs`
+  in place); session clips: Multitrack › Insert Session as Clip or a session
+  dropped on the lanes, the Linked Sessions folder, re-rendered when their
+  session changes, Open Session / Render Session Again (`linked.rs` in
+  place); Export Timeline for Video Editors (`.otio`); the New Multitrack
+  Session dialog (name, folder, template, rate, bits, mix; `new_dialogs.rs`
+  in place)
+- ✅ **Inspector** (`inspector.rs`): View › Inspector, a dock hidden at first
+  (upstream's is a window): the selected track's name, level, pan, Mono,
+  polarity, Solo safe, automation mode, output, sends, 3D position and MIDI
+  instrument (synth, AF2 Drums, SoundFont presets), or the master
+- ✅ **Piano Roll** on upstream's own `piano_snap.rs`, `drum_roll.rs` and
+  `piano_tune.rs` in place: its 16 snap values (Main follows Snapping,
+  Events, Ctrl+G), Keys / Drums view with Hide unused and GM / AD2 key maps,
+  the tuning lane's drag rules; SoundFont (.sf2) instruments, the Native
+  (Rust) group, Drum Roll, Show Instrument Window
+- ✅ **Windows as 2.5.2**: Spatialize to Surround with upstream's sections and
+  choices (Exact, Link, centre lows, heights, rear and height highs, Reset);
+  Clip Properties worded as upstream
+- ✅ **Level knob over the Waveform** (`level_hud.rs`): drag, wheel or type;
+  the change shows before release and applies as one "Amplify" step; red
+  when it would clip; pin; View › Show HUD
+- ✅ **Frequency zoom** in the spectral view (`zoom.rs` in place): wheel over
+  the picture or scale, drag the scale to pan, Zoom In / Out / Reset
+  (Frequency)
+- ✅ **Four-corner dragging** where panel dividers meet (`corners.rs`)
+- ✅ **The `marker` chrome** (`marker.rs`): felt-tip pen buttons and a
+  paper-and-ink look for themes that ask for it
+- ✅ **Native plug-ins' own panels** (`plugin_editor.rs`): drawn with QPainter,
+  undoable gestures, a Generic Controls switch, the generic controls back
+  if a panel stops
+- ✅ **Video** (`video.rs` in place): a video file in a session becomes its
+  video track, thumbnails under the ruler (drag to move, × to remove, the
+  strip's film button hides it); the Video panel (behind History) shows the
+  frame at the playhead at 1x / 0.5x / 0.25x; frames come from ffmpeg on
+  Linux, as upstream
+- ✅ **Visualizer** (`visualizer.rs`, `viz_ragdoll.rs` in place): Lava Lamp,
+  Bars, Waves, Plasma, Ripples, Starfield, Radial, TV Dancer and Ragdoll,
+  colour sets, reaction, 15 / 30 / 60 pictures a second, "Change every 30
+  seconds"; beside the Phase Wheel
+- Snapping on a Settings page: nothing to port (upstream keeps it on the
+  ruler and the Snapping button, as the port does)
+- Still differs: OTIO export is its own menu item; no Save as Session
+  Template (templates come from `<data>/templates`); no dragging a set-aside
+  session out of the Files panel as a clip; the Inspector has no File info
+  section; native instruments have no window; Spatialize has no live
+  analysis or Source / Upmix / Fold listening; plug-in panels shade meshes
+  flat and get no key events; the frequency scale has no Hertz / Notes
+  switch; the marker theme's lane art; the Visualizer's Theme colours don't
+  take the user's Phase Wheel colours; VST3/VST2/CLAP still load on Windows
+  only, as upstream
 
 ### Deliberately not carried over
 - The in-app updater and egui-specific renderer options

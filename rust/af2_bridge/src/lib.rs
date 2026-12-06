@@ -46,6 +46,7 @@ use jingles::{jingle_frames, theme_file_bytes};
 mod i18n; // the interface's languages, upstream's translations (src/Translator)
 use i18n::{i18n_current, i18n_init, i18n_languages, i18n_system, i18n_tr};
 mod live; // live themes: day into night by the sun (src/Theme.cpp, src/chrome/Skin)
+mod session_files; // --- sessions: backups, archives, session clips, .otio, New Multitrack Session
 // --- multi: the Multitrack's 2.4-2.5.2 additions (layers, box, resets, live takes)
 mod multi3;
 // --- end multi
@@ -65,6 +66,19 @@ use keymap::{
     keymap_user_presets, keymap_write_preset,
 };
 // --- end shell
+// --- mixwin: the Inspector's extras, the Piano Roll's drum rows, snap and tuning
+mod mixwin;
+use mixwin::{
+    piano_key_maps, piano_snap_cycled, piano_snap_default, piano_snap_drawn_step, piano_snap_items, piano_snap_place,
+    piano_snap_short, piano_tune_dragged, piano_tune_pos, piano_tune_text,
+};
+// --- end mixwin
+// --- media: the Video panel and video row, the Visualizer (upstream video.rs, visualizer.rs)
+mod video;
+use video::{video_is_path, video_new, video_scales, Video};
+mod viz;
+use viz::{viz_looks, viz_new, viz_rates, viz_schemes, Viz};
+// --- end media
 
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
 use extras::{
@@ -87,14 +101,134 @@ use repair::{diag_defaults, diag_pause_presets, duck_defaults, strip_defaults};
 use midi_in::midi_inputs;
 use af1::{af1_find, af1_find_in, af1_import_plugins, af1_settings};
 use space::{space_layouts, space_speakers, spatialize_modes};
+use space::{space_layout_parts, spatialize_start, spatialize_upmix_start}; // --- mixwin
 use themes::{theme_apply, theme_import, theme_json, theme_list, theme_save_as};
 use midi::{drum_kit_blurbs, drum_kit_shorts, drum_kits, drum_parts, gm_drum_name, synth_params, midi_controllers, midi_note_name, synth_models};
 use racks::{fx_catalog, fx_controls, fx_description, fx_menu, fx_name, fx_presets, fx_top_level, rack_preset_names, eq_bands, eq_gain_index, fx_data_clear, fx_data_kind, fx_data_load, fx_data_summary, fx_response, fx_ir_shape, fx_amp_summary, tube_meter};
 use spec::{hz_to_u, u_to_hz, SpecState};
+// --- chrome: the level knob, the frequency zoom, native plug-ins' own panels
+mod level_hud;
+mod plugin_editor;
+mod spec_zoom;
+use level_hud::{hud_prefs, hud_readout, hud_set_prefs, hud_travel};
+use spec_zoom::{
+    spectral_pan, spectral_settle_floor, spectral_zoom_reset, spectral_zoom_step, spectral_zoom_version,
+    spectral_zoom_wheel, spectral_zoomed,
+};
+// --- end chrome
 
 #[cxx::bridge(namespace = "af2")]
 #[allow(clippy::too_many_arguments)]
 mod ffi {
+    // --- chrome: the level knob (upstream level_hud.rs), the spectrum's
+    // frequency zoom (zoom.rs SpecView), native plug-ins' own panels
+    // (plugin_editor.rs)
+    /// The level knob's saved state: View > Show HUD, the pin, where its
+    /// grip moved it from the top centre of the editor (points).
+    struct HudState {
+        shown: bool,
+        pinned: bool,
+        x: f32,
+        y: f32,
+    }
+
+    /// One frame's input to a plug-in's own panel, in its design space
+    /// (af2_plugin's EditorInput; values are filled in by the bridge).
+    struct PeInput {
+        flags: u32,
+        pointer_x: f32,
+        pointer_y: f32,
+        press_x: f32,
+        press_y: f32,
+        drag_x: f32,
+        drag_y: f32,
+        wheel_x: f32,
+        wheel_y: f32,
+        scale: f32,
+        time: f64,
+        /// The fonts' widths of ' '..='~' at 100 px: 95 proportional,
+        /// then 95 monospaced (for the panel's text measuring).
+        widths: Vec<f32>,
+    }
+
+    /// One drawing operation of a panel's display list, in design units;
+    /// colours are 0xAARRGGBB (straight alpha). Kinds: 0 rect fill (f:
+    /// rect x0 y0 x1 y1, rounding nw ne sw se), 1 rect stroke (rect,
+    /// rounding, width), 2 gradient (rect, then each stop's t; colors per
+    /// stop; id 1 horizontal), 3 mesh (f: x y per vertex, colors per
+    /// vertex, indices), 4 line (f: width, then x y...; id 1 closed),
+    /// 5 circle fill (cx cy r), 6 circle stroke (cx cy r width), 7 arc
+    /// (cx cy r from to width), 8 convex (f: width, x y...; colors fill,
+    /// stroke), 9 text (x y size; id: h align | v << 8 | mono << 16),
+    /// 10 picture upload (id; f: w h; bytes RGBA straight), 11 picture
+    /// (id; rect, uv rect; colors tint), 12 clip push (rect), 13 clip pop.
+    struct PeOp {
+        kind: u8,
+        id: u32,
+        f: Vec<f32>,
+        colors: Vec<u32>,
+        indices: Vec<u32>,
+        text: String,
+        bytes: Vec<u8>,
+    }
+
+    struct PeFrame {
+        /// Drawn (false: no working panel; `failure` says if it panicked).
+        ok: bool,
+        failure: String,
+        ops: Vec<PeOp>,
+        /// "" for none.
+        tooltip: String,
+        /// af2_plugin's Cursor (0 default ... 7 crosshair), -1 none asked.
+        cursor: i32,
+        /// Paint again after this many seconds (negative: not asked).
+        repaint: f32,
+        /// The slot changed (a gesture ended, bypass): tell the views.
+        edited: bool,
+    }
+
+    extern "Rust" {
+        fn hud_prefs() -> HudState;
+        fn hud_set_prefs(s: HudState);
+        /// "+3.0 dB", "-1.5 dB", "+0 dB".
+        fn hud_readout(db: f64) -> String;
+        /// The knob's travel in dB: [min, max].
+        fn hud_travel() -> Vec<f64>;
+        /// Applies a level change to the selection (or the whole file) as
+        /// one undo step ("Amplify +3.0 dB"); false when nothing changed.
+        fn hud_apply(self: &mut Editor, db: f64) -> bool;
+        /// Whether `db` would take the loudest sample over 0 dBFS.
+        fn hud_would_clip(self: &Editor, db: f64) -> bool;
+        /// Whether the waveform shows the waiting level scaled in.
+        fn hud_previews(self: &Editor) -> bool;
+
+        /// The frequency zoom, one for the run, across files: the wheel's
+        /// `notches` around `anchor_hz`; the menu's steps (`at_hz` < 0: the
+        /// middle); dragging the scale by `d` of a band (down positive).
+        fn spectral_zoom_wheel(notches: f64, anchor_hz: f64, nyquist: f64, log_step: u8);
+        fn spectral_zoom_step(zoom_in: bool, at_hz: f64, nyquist: f64, log_step: u8);
+        fn spectral_pan(d: f64, nyquist: f64, log_step: u8);
+        fn spectral_zoom_reset();
+        fn spectral_zoomed() -> bool;
+        fn spectral_zoom_version() -> u64;
+        /// After the scale's bend changed: a zoom below a log scale's floor
+        /// starts at it.
+        fn spectral_settle_floor(log_step: u8);
+
+        /// A native plug-in slot's own panel: whether it has one that
+        /// works, whether the window shows it (Generic Controls off), the
+        /// design size [w, h, scale], why it stopped, and one frame.
+        fn pe_available(self: &Editor, kind: u8, target: u64, slot: u32) -> bool;
+        fn pe_showing(self: &Editor, kind: u8, target: u64, slot: u32) -> bool;
+        fn pe_generic(self: &Editor, kind: u8, target: u64, slot: u32) -> bool;
+        fn pe_set_generic(self: &Editor, kind: u8, target: u64, slot: u32, on: bool);
+        fn pe_size(self: &Editor, kind: u8, target: u64, slot: u32) -> Vec<f32>;
+        fn pe_failure(self: &Editor, kind: u8, target: u64, slot: u32) -> String;
+        fn pe_forget(self: &Editor, kind: u8, target: u64, slot: u32);
+        fn pe_draw(self: &mut Editor, kind: u8, target: u64, slot: u32, input: &PeInput) -> PeFrame;
+    }
+    // --- end chrome
+
     /// What was loaded, for the UI.
     struct FileSummary {
         rate: u32,
@@ -803,6 +937,12 @@ mod ffi {
         lfe_hz: f32,
         ambient_height: f32,
         diffusion: f32,
+        // --- mixwin: upstream's other upmix choices
+        center_lows: bool,
+        keep_center_low: bool,
+        rear_hf_db: f32,
+        top_hf_db: f32,
+        // --- end mixwin
     }
 
     /// Audiform 1's data on this system.
@@ -1848,6 +1988,332 @@ mod ffi {
         fn rec_take_message(self: &mut Editor) -> String;
     }
     // --- end multi
+
+    // --- mixwin: the Inspector and the Piano Roll (mixwin.rs)
+    /// A row of the Piano Roll's Drums view.
+    struct DrumRowInfo {
+        key: u8,
+        label: String,
+        /// Its drum group (rows of one group sit together).
+        group: u8,
+    }
+
+    /// How the Piano Roll may show a clip.
+    #[derive(Default)]
+    struct RollInfo {
+        /// Keys or Drums, as picked (a drum track, or a plug-in or SoundFont).
+        can_switch: bool,
+        /// Its notes are drum hits (opens in the Drums view).
+        drum_track: bool,
+        /// A plug-in instrument plays it (a key map can be picked).
+        plugin: bool,
+        /// 0 General MIDI, 1 Addictive Drums 2's map.
+        key_map: u8,
+    }
+
+    /// One of the Piano Roll's snap values (code 255: a line in the menu).
+    struct SnapItem {
+        code: u8,
+        label: String,
+        hint: String,
+    }
+
+    /// A MIDI track's SoundFont.
+    #[derive(Default)]
+    struct SoundFontInfo {
+        on: bool,
+        path: String,
+        bank: u16,
+        program: u8,
+        preset_name: String,
+        gain_db: f32,
+        /// Why it can't be read ("" when it can).
+        error: String,
+    }
+
+    struct SoundFontPreset {
+        bank: u16,
+        program: u8,
+        name: String,
+    }
+
+    extern "Rust" {
+        fn mt_roll_info(self: &Editor, clip: u64) -> RollInfo;
+        /// Bottom row first, by the track's key map.
+        fn mt_drum_rows(self: &Editor, clip: u64, hide_unused: bool) -> Vec<DrumRowInfo>;
+        /// The 128 keys' names on the clip's track (drums by the key map).
+        fn mt_drum_labels(self: &Editor, clip: u64) -> Vec<String>;
+        /// A notes drag in the Drums view (inside `mt_begin_notes`).
+        fn mt_drag_note_rows(self: &mut Editor, clip: u64, idx: &[u32], beats: f64, rows: i32, hide_unused: bool);
+        fn mt_drum_notes_in_box(self: &Editor, clip: u64, a: f64, b: f64, p0: i32, p1: i32, hide_unused: bool) -> Vec<u32>;
+        /// One undo step ("Key Map").
+        fn mt_set_key_map(self: &mut Editor, clip: u64, map: u8) -> bool;
+        /// -1 no plug-in instrument, else whether it shows as drum rows.
+        fn mt_drum_roll(self: &Editor, track: u64) -> i8;
+        fn mt_flip_drum_roll(self: &mut Editor, track: u64) -> bool;
+        /// A plug-in instrument's own window; false when it has none here.
+        fn mt_open_instrument_window(self: &mut Editor, track: u64, title: &str) -> bool;
+        fn piano_key_maps() -> Vec<String>;
+        fn piano_snap_items() -> Vec<SnapItem>;
+        fn piano_snap_short(snap: u8, main_on: bool) -> String;
+        fn piano_snap_default() -> u8;
+        fn piano_snap_cycled(snap: u8, back: bool) -> u8;
+        fn piano_snap_place(
+            snap: u8,
+            b: f64,
+            zoom: f32,
+            beat: f64,
+            bar: f64,
+            main_on: bool,
+            edges: &[f64],
+            down: bool,
+            free: bool,
+        ) -> f64;
+        fn piano_snap_drawn_step(snap: u8, zoom: f32, beat: f64, bar: f64, main_on: bool) -> f64;
+        fn piano_tune_pos(cents: f32) -> f32;
+        fn piano_tune_dragged(u: f32, from: f32, dy_up: f32, shift: bool, ctrl: bool, alt: bool) -> f32;
+        fn piano_tune_text(cents: f32) -> String;
+        /// The buses a track can feed (not itself, nor through a loop).
+        fn mt_route_buses(self: &Editor, track: u64) -> Vec<u64>;
+        /// Spatialize to Surround: upstream's start, and a layout's parts
+        /// ([channels, heights, a centre, an LFE]).
+        fn spatialize_start() -> SpotInfo;
+        fn spatialize_upmix_start() -> UpmixParams;
+        fn space_layout_parts(label: &str) -> Vec<u32>;
+        fn mt_soundfont(self: &Editor, track: u64) -> SoundFontInfo;
+        fn mt_soundfont_presets(self: &Editor, track: u64) -> Vec<SoundFontPreset>;
+        /// One undo step; the error, or "".
+        fn mt_set_soundfont(self: &mut Editor, track: u64, path: &str) -> String;
+        fn mt_set_soundfont_preset(self: &mut Editor, track: u64, bank: u16, program: u8, name: &str) -> bool;
+        /// Inside `mt_begin_live` .. `mt_end_drag`.
+        fn mt_set_soundfont_gain(self: &mut Editor, track: u64, db: f32);
+    }
+    // --- end mixwin
+
+    // --- sessions: backups, archives, session clips, the .otio copy, New
+    // Multitrack Session (session_files.rs; src/sessions/)
+    /// A backup of the session in front, as Restore From Backup lists it.
+    struct BackupInfo {
+        path: String,
+        /// When it was saved over (UTC, "YYYY-MM-DD HH:MM:SS").
+        stamp: String,
+        size: String,
+        /// A one-file session's backup (its session part only).
+        pack: bool,
+    }
+
+    /// Export Session Audio's choices (upstream archive.rs Options and
+    /// AudioOptions).
+    #[derive(Default)]
+    struct ArchiveChoices {
+        trim: bool,
+        handles: f64,
+        drop_hidden: bool,
+        exact_float: bool,
+        commit: bool,
+        keep_originals: bool,
+        bounce_buses: bool,
+        include_files: bool,
+        media: bool,
+        dry: bool,
+        wet: bool,
+        float_wav: bool,
+        archive: bool,
+    }
+
+    /// What Export Session Audio counts in the session in front.
+    struct ArchiveCounts {
+        files: u32,
+        tracks: u32,
+        renders: u32,
+        has_buses: bool,
+        /// The archive's file name (without .audarc).
+        name: String,
+    }
+
+    /// A background export's progress; `finished` once, when it ends.
+    #[derive(Default)]
+    struct JobState {
+        running: bool,
+        fraction: f32,
+        finished: bool,
+        ok: bool,
+        cancelled: bool,
+        message: String,
+        label: String,
+    }
+
+    /// What the .otio copy left out or moved.
+    struct OtioCounts {
+        tracks_left_out: u32,
+        clips_without_files: u32,
+        clips_on_extra_tracks: u32,
+    }
+
+    /// Session clips' renders taken in.
+    #[derive(Default)]
+    struct LinkedPoll {
+        /// Renders still running.
+        busy: bool,
+        /// The session changed (a clip placed or updated).
+        changed: bool,
+        toasts: Vec<String>,
+        errors: Vec<String>,
+    }
+
+    extern "Rust" {
+        /// Warnings the last save left (then cleared).
+        fn sess_take_notes(self: &mut Editor) -> Vec<String>;
+        fn sess_backups(self: &Editor) -> Vec<BackupInfo>;
+        /// Opens a backup as a new unsaved session; `notice` is its time.
+        fn sess_restore_backup(self: &mut Editor, backup: &str) -> Result<SessionSummary>;
+        fn sess_archive_choices(self: &Editor) -> ArchiveChoices;
+        fn sess_set_archive_choices(self: &mut Editor, c: &ArchiveChoices);
+        fn sess_archive_counts(self: &Editor) -> ArchiveCounts;
+        fn sess_export_audio_start(self: &mut Editor, c: &ArchiveChoices, folder: &str) -> Result<()>;
+        fn sess_archive_start(self: &mut Editor, c: &ArchiveChoices, out: &str) -> Result<()>;
+        /// 0: the export of the session's audio, 1: an archive.
+        fn sess_job_poll(self: &mut Editor, kind: u8) -> JobState;
+        fn sess_job_cancel(self: &mut Editor, kind: u8);
+        /// An .audarc unpacked: the session file to open.
+        fn sess_archive_unpack(self: &Editor, path: &str) -> Result<String>;
+        fn sess_export_otio(self: &mut Editor, path: &str, markers: bool) -> Result<OtioCounts>;
+        fn sess_is_session_file(self: &Editor, path: &str) -> bool;
+        /// A session's mix as a clip on `track` (0: a new track) at `at`.
+        fn sess_linked_insert(self: &mut Editor, path: &str, track: u64, at: f64) -> Result<String>;
+        fn sess_clip_session(self: &Editor, clip: u64) -> String;
+        fn sess_linked_render_again(self: &mut Editor, clip: u64) -> Result<String>;
+        fn sess_linked_check(self: &mut Editor) -> Vec<String>;
+        fn sess_linked_poll(self: &mut Editor) -> LinkedPoll;
+        fn sess_sample_rates(self: &Editor) -> Vec<u32>;
+        fn sess_mix_layouts(self: &Editor) -> Vec<String>;
+        fn sess_templates(self: &Editor) -> Vec<String>;
+        fn sess_folder_name(self: &Editor, name: &str) -> String;
+        /// Makes the session; the file to save it to (in its new folder).
+        fn sess_new_session(
+            self: &mut Editor,
+            name: &str,
+            folder: &str,
+            from_template: &str,
+            rate: u32,
+            bits: u16,
+            mix: &str,
+            ext: &str,
+        ) -> Result<String>;
+    }
+    // --- end sessions
+    // --- media: the Video panel and video row, the Visualizer (upstream video.rs, visualizer.rs)
+    /// The session's video track.
+    #[derive(Default)]
+    struct MtVideo {
+        present: bool,
+        path: String,
+        start: f64,
+        shown: bool,
+    }
+    /// What the Video panel shows now.
+    #[derive(Default)]
+    struct VideoNow {
+        /// There is something to show (a session video, a video file open).
+        active: bool,
+        path: String,
+        /// The time in the video (negative: before it starts).
+        time: f64,
+        /// Bumped with each new frame.
+        version: u64,
+        error: String,
+        has_frame: bool,
+        width: u32,
+        height: u32,
+        frame_time: f64,
+        /// The full-size picture, once known.
+        info_known: bool,
+        info_width: u32,
+        info_height: u32,
+        fps: f64,
+    }
+    struct VideoThumbs {
+        step: f64,
+        count: u32,
+        done: bool,
+        error: String,
+    }
+    #[derive(Default)]
+    struct VideoThumb {
+        time: f64,
+        width: u32,
+        height: u32,
+    }
+    struct VizChoice {
+        id: String,
+        name: String,
+    }
+    struct VizPrefsInfo {
+        look: String,
+        scheme: String,
+        sens: f32,
+        fps: u32,
+        auto_change: bool,
+    }
+    /// The theme's colours, 0xRRGGBB.
+    struct VizColors {
+        accent: u32,
+        accent_alt: u32,
+        wave_background: u32,
+    }
+    extern "Rust" {
+        type Video;
+        type Viz;
+        fn video_new() -> Box<Video>;
+        fn video_is_path(path: &str) -> bool;
+        fn video_scales() -> Vec<String>;
+        fn scale(self: &Video) -> u8;
+        fn set_scale(self: &mut Video, i: u8);
+        /// Each tick: what the panel shows at playhead `position`.
+        fn follow(self: &mut Video, ed: &Editor, position: f64, playing: bool) -> VideoNow;
+        /// The frame `follow` last saw, RGBA.
+        fn frame_into(self: &Video, out: &mut [u8]) -> bool;
+        fn thumbs(self: &mut Video, path: &str) -> VideoThumbs;
+        fn thumb(self: &Video, i: u32) -> VideoThumb;
+        fn thumb_into(self: &Video, i: u32, out: &mut [u8]) -> bool;
+        fn mt_video(self: &Editor) -> MtVideo;
+        /// Inside `mt_begin_live` .. `mt_end_drag("Move Video")`.
+        fn mt_set_video_start(self: &mut Editor, start: f64);
+        fn mt_remove_video(self: &mut Editor) -> bool;
+        fn mt_show_video(self: &mut Editor, on: bool) -> bool;
+
+        fn viz_new() -> Box<Viz>;
+        fn viz_looks() -> Vec<VizChoice>;
+        fn viz_schemes() -> Vec<VizChoice>;
+        fn viz_rates() -> Vec<u32>;
+        fn prefs(self: &Viz) -> VizPrefsInfo;
+        fn set_look(self: &mut Viz, id: &str);
+        fn set_scheme(self: &mut Viz, id: &str);
+        fn set_sens(self: &mut Viz, sens: f32);
+        fn set_fps(self: &mut Viz, fps: u32);
+        fn set_auto(self: &mut Viz, on: bool);
+        fn grabbable(self: &Viz) -> bool;
+        fn due(self: &Viz) -> bool;
+        fn next_in_ms(self: &Viz) -> u32;
+        fn area(self: &Viz, colors: &VizColors) -> u32;
+        /// The next picture for an area `w` x `h` points; false: too small.
+        fn step(
+            self: &mut Viz,
+            ed: &Editor,
+            w: f32,
+            h: f32,
+            scale: f32,
+            px: f32,
+            py: f32,
+            pointer: bool,
+            held: bool,
+            colors: &VizColors,
+        ) -> bool;
+        fn width(self: &Viz) -> u32;
+        fn height(self: &Viz) -> u32;
+        fn rgb_into(self: &Viz, out: &mut [u8]) -> bool;
+    }
+    // --- end media
 }
 
 use ffi::{FileSummary, Peaks, SaveReport};
@@ -2494,12 +2960,16 @@ const SPEC_MAX_CH: usize = 16;
 
 pub struct SpectrumJob {
     buf: Option<Arc<AudioBuffer>>,
+    // --- chrome: the frequency zoom as it was when the job was made
+    range: Option<(f64, f64)>,
+    // --- end chrome
 }
 
 impl Editor {
     fn spectrum_job(&self) -> Box<SpectrumJob> {
         Box::new(SpectrumJob {
             buf: self.doc().map(|d| Arc::clone(d.buf())),
+            range: spec_zoom::scale(0).range, // --- chrome
         })
     }
 }
@@ -2516,7 +2986,7 @@ impl SpectrumJob {
             cols as usize,
             rows as usize,
             fft as usize,
-            spectral::FreqScale { log_step },
+            spectral::FreqScale { log_step, range: self.range }, // --- chrome: zoomed
             SPEC_MAX_CH,
         )
     }
@@ -2527,15 +2997,15 @@ impl SpectrumJob {
 }
 
 fn spectral_freq_at(pos: f64, nyquist: f64, log_step: u8) -> f64 {
-    spectral::FreqScale { log_step }.freq_at(pos, nyquist)
+    spec_zoom::scale(log_step).freq_at(pos, nyquist) // --- chrome: zoomed
 }
 
 fn spectral_pos(hz: f64, nyquist: f64, log_step: u8) -> f64 {
-    spectral::FreqScale { log_step }.pos(hz, nyquist)
+    spec_zoom::scale(log_step).pos(hz, nyquist) // --- chrome: zoomed
 }
 
 fn spectral_ticks(nyquist: f64, log_step: u8, px: f32, gap: f32) -> Vec<ffi::SpecTick> {
-    spectral::FreqScale { log_step }
+    spec_zoom::scale(log_step) // --- chrome: zoomed
         .ticks(nyquist, px, gap)
         .into_iter()
         .map(|(hz, label)| ffi::SpecTick { hz, label })

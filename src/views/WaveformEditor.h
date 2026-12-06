@@ -31,6 +31,7 @@ public:
     SpectralTools *tools() const { return m_tools; }
     class OverviewStrip *overview() const { return m_overview; }
     bool isSpectralVisible() const;
+    class LevelHud *levelHud() const { return m_hud; } // --- chrome: the level knob
 
 public Q_SLOTS:
     void zoomIn();
@@ -61,6 +62,7 @@ private:
     QScrollBar *m_scroll;
     QStackedLayout *m_pages;
     class OverviewStrip *m_overview;
+    class LevelHud *m_hud = nullptr; // --- chrome: the level knob
     double m_lastDuration = 0.0;
     qint64 m_frontId = -1;
     QHash<qint64, QPair<double, double>> m_views; // id -> (start, length)

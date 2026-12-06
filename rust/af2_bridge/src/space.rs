@@ -258,9 +258,70 @@ fn upmix_of(u: &crate::ffi::UpmixParams) -> af2_space::render::Upmix {
         lfe_hz: u.lfe_hz.clamp(40.0, 250.0),
         ambient_height: u.ambient_height.clamp(0.0, 1.0),
         diffusion: u.diffusion.clamp(0.0, 1.0),
-        ..Upmix::default()
+        // --- mixwin: the rest of upstream's choices (spatialize_ui.rs)
+        center_lows: u.center_lows,
+        keep_center_low: u.keep_center_low,
+        rear_hf_db: u.rear_hf_db.clamp(-12.0, 0.0),
+        top_hf_db: u.top_hf_db.clamp(-12.0, 0.0),
+        // --- end mixwin
     }
 }
+
+// --- mixwin: Spatialize to Surround's starting point and layouts
+/// Upstream's starting spot (spatialize_ui::start_pos): front centre,
+/// Place Elements at 75%.
+pub fn spatialize_start() -> SpotInfo {
+    let p = af2_core::space::SpacePos {
+        spatialize: 0.75,
+        spatialize_mode: SpatializeMode::Steer,
+        ..Default::default()
+    };
+    SpotInfo {
+        placed: true,
+        stereo: true,
+        room: false,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        size: p.size,
+        width: p.width,
+        rotation: p.rotation,
+        lfe: p.lfe,
+        spread: p.spread,
+        spatialize: p.spatialize,
+        mode: MODES.iter().position(|m| *m == p.spatialize_mode).unwrap_or(0) as u8,
+    }
+}
+
+/// Every upmix choice off (upstream's `Upmix::default`).
+pub fn spatialize_upmix_start() -> crate::ffi::UpmixParams {
+    let u = af2_space::render::Upmix::default();
+    crate::ffi::UpmixParams {
+        exact: u.exact,
+        divergence: u.divergence,
+        dialogue: u.dialogue,
+        lfe_split: u.lfe_mode == af2_space::render::LfeMode::Split,
+        lfe_hz: u.lfe_hz,
+        ambient_height: u.ambient_height,
+        diffusion: u.diffusion,
+        center_lows: u.center_lows,
+        keep_center_low: u.keep_center_low,
+        rear_hf_db: u.rear_hf_db,
+        top_hf_db: u.top_hf_db,
+    }
+}
+
+/// What layout `label` has: [channels, heights, a centre, an LFE] (1/0).
+pub fn space_layout_parts(label: &str) -> Vec<u32> {
+    let Some(l) = SpaceLayout::from_label(label) else { return vec![0, 0, 0, 0] };
+    vec![
+        af2_space::speakers(l).len() as u32,
+        af2_space::render::has_heights(l) as u32,
+        af2_space::render::center_channel(l).is_some() as u32,
+        af2_space::lfe_channel(l).is_some() as u32,
+    ]
+}
+// --- end mixwin
 
 fn pos_of(v: &SpotInfo) -> af2_core::space::SpacePos {
     af2_core::space::SpacePos {
@@ -303,7 +364,8 @@ impl Editor {
         let Some((l, out)) = self.spatialized(layout, spot, up, false) else { return false };
         let Some(i) = self.current else { return false };
         let d = &mut self.docs[i];
-        d.set_buffer(&format!("Spatialize to {}", l.label()), out);
+        // --- mixwin: its history label translated, as upstream 2.5.2's
+        d.set_buffer(&af2_upstream_app::i18n::fill(af2_upstream_app::i18n::tr("Spatialize to {0}"), &[&l.label()]), out);
         d.channel_mask = Some(af2_space::pan::channel_mask(l));
         d.chans = af2_appcore::ChannelSet::all(d.channels());
         self.edited(true)

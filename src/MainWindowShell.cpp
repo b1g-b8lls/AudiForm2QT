@@ -167,7 +167,7 @@ void MainWindow::tagCommands() {
         {"SaveAs", m_saveAsAction},
         {"SaveSelectionAs", m_saveSelectionAction},
         {"Close", m_closeAction},
-        {"NewSession", byText(tr("New Sessio&n"))},
+        {"NewSession", byText(tr("New Multitrack Sessio&n…"))}, // --- sessions: (also tagged where it is made)
         {"Exit", byText(tr("&Quit"))},
         {"Undo", m_undoAction},
         {"Redo", m_redoAction},

@@ -211,9 +211,41 @@ impl Editor {
             m.path = Some(PathBuf::from(name));
         }
         let base = self.multi.project.as_ref().unwrap().base.clone();
-        let doc = af2_interop::audfrm::export(&mut s, base.as_ref());
+        let mut doc = af2_interop::audfrm::export(&mut s, base.as_ref());
+        // --- sessions: the member names are the relative paths too (as
+        // upstream's pack_members), not a stale one from an earlier save.
+        let names: HashSet<String> = members.iter().map(|m| m.name.clone()).collect();
+        if let Some(list) = doc.get_mut("media").and_then(|m| m.as_array_mut()) {
+            for m in list {
+                if let Some(p) = m["path"].as_str().filter(|p| names.contains(*p)).map(str::to_string) {
+                    m["relative_path"] = serde_json::json!(p);
+                }
+            }
+        }
+        // --- end sessions
         let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
-        session_pack::write(path, &text, &members)?;
+        // --- sessions: one-file backups (upstream sessions.rs): the session
+        // part as it was, and audio a kept backup needs saved as the new
+        // pack replaces the old.
+        let keep = self.backups_keep();
+        let job = match af2_appcore::backups::back_up_pack(path, keep) {
+            Ok(j) => j,
+            Err(e) => {
+                crate::session_files::note(format!("Could not back up the session first: {e}"));
+                None
+            }
+        };
+        let mut media_err = None;
+        session_pack::write_then(path, &text, &members, |new| {
+            if let Some(j) = &job {
+                media_err = j.keep_media(new).err();
+            }
+        })?;
+        if let Some(e) = media_err {
+            crate::session_files::note(format!("Could not keep the audio a backup needs: {e}"));
+        }
+        af2_appcore::backups::prune_media_store(path);
+        // --- end sessions
         let _ = std::fs::remove_dir_all(&tmp);
         Ok(())
     }

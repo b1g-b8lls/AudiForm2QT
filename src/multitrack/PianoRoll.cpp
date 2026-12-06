@@ -4,12 +4,17 @@
 
 #include "Project.h"
 #include "Session.h"
+#include "multitrack/Snapping.h"
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
+#include <QActionGroup>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QMenu>
+#include <QSettings>
 #include <QInputDialog>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -25,12 +30,13 @@
 
 namespace {
 constexpr int kEdge = 6;          // how far an end grabs for stretching
-const double kGrids[] = {1.0, 0.5, 0.25, 0.125, 1.0 / 3, 1.0 / 6};
 
 bool isBlack(int pitch) {
     const int k = pitch % 12;
     return k == 1 || k == 3 || k == 6 || k == 8 || k == 10;
 }
+
+QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
 QString noteName(int pitch) {
     const rust::String s = af2::midi_note_name(static_cast<uint8_t>(std::clamp(pitch, 0, 127)));
@@ -46,11 +52,81 @@ PianoRoll::PianoRoll(Project *project, QWidget *parent) : QWidget(parent), m_pro
     m_toolBox->setObjectName("PianoTool");
     m_toolBox->addItems({tr("Draw"), tr("Select")});
     m_toolBox->setToolTip(tr("Draw: click for a note. Select: drag to pick notes in a box."));
-    m_gridBox = new QComboBox(this);
-    m_gridBox->setObjectName("PianoGrid");
-    m_gridBox->addItems({tr("1/4"), tr("1/8"), tr("1/16"), tr("1/32"), tr("1/8 triplet"), tr("1/16 triplet")});
-    m_gridBox->setCurrentIndex(2);
-    m_gridBox->setToolTip(tr("Where notes land (hold Alt to leave the grid)"));
+    // --- mixwin: upstream's snap list (piano_snap.rs), kept as its
+    // piano_snap preference is.
+    m_snap = QSettings().value(QStringLiteral("piano/snap"), int(af2::piano_snap_default())).toInt();
+    m_snapButton = new QToolButton(this);
+    m_snapButton->setObjectName("PianoSnap");
+    m_snapButton->setPopupMode(QToolButton::InstantPopup);
+    m_snapButton->setToolTip(tr("Where notes land (hold Alt to leave the grid). Ctrl+G steps through the "
+                                "common values (with Shift, back)"));
+    auto *snapMenu = new QMenu(m_snapButton);
+    snapMenu->setToolTipsVisible(true);
+    auto *snapGroup = new QActionGroup(snapMenu);
+    for (const af2::SnapItem &it : af2::piano_snap_items()) {
+        if (it.code == 255) {
+            snapMenu->addSeparator();
+            continue;
+        }
+        const QString hint = qs(it.hint);
+        QAction *a = snapMenu->addAction(hint.isEmpty() ? qs(it.label) : qs(it.label) + QStringLiteral("\t") + hint);
+        a->setObjectName(QStringLiteral("PianoSnap:%1").arg(it.code));
+        a->setCheckable(true);
+        a->setData(int(it.code));
+        snapGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, code = int(it.code)] { setSnap(code); });
+    }
+    connect(snapMenu, &QMenu::aboutToShow, this, [this, snapMenu] {
+        for (QAction *a : snapMenu->actions())
+            if (a->isCheckable())
+                a->setChecked(a->data().toInt() == m_snap);
+    });
+    m_snapButton->setMenu(snapMenu);
+    connect(Snapping::instance(), &Snapping::changed, this, [this] {
+        showSnap();
+        m_grid->update();
+    });
+    // The Drums view's switches (upstream pianoroll.rs).
+    m_viewRow = new QWidget(this);
+    auto *vr = new QHBoxLayout(m_viewRow);
+    vr->setContentsMargins(0, 0, 0, 0);
+    m_keysButton = new QToolButton(m_viewRow);
+    m_keysButton->setObjectName("PianoViewKeys");
+    m_keysButton->setText(tr("Keys"));
+    m_keysButton->setCheckable(true);
+    m_keysButton->setToolTip(tr("Piano keys, labelled with the drums they play on a drum track"));
+    m_drumsButton = new QToolButton(m_viewRow);
+    m_drumsButton->setObjectName("PianoViewDrums");
+    m_drumsButton->setText(tr("Drums"));
+    m_drumsButton->setCheckable(true);
+    m_drumsButton->setToolTip(tr("The kit's drums as named rows; notes drawn as hits"));
+    m_hideUnused = new QCheckBox(tr("Hide unused"), m_viewRow);
+    m_hideUnused->setObjectName("PianoHideUnused");
+    m_hideUnused->setToolTip(tr("Show only the drums this clip uses, and the core kit"));
+    m_hideUnused->setChecked(QSettings().value(QStringLiteral("piano/drumsHide"), false).toBool());
+    m_keyMap = new QComboBox(m_viewRow);
+    m_keyMap->setObjectName("PianoKeyMap");
+    for (const rust::String &m : af2::piano_key_maps())
+        m_keyMap->addItem(tr("Key map: %1").arg(qs(m)));
+    m_keyMap->setToolTip(tr("How the drums are named: General MIDI, or Addictive Drums 2's own default map "
+                            "(picked for it by its name; AD2 can be set to GM itself). Keys off the map show "
+                            "their note names"));
+    vr->addWidget(new QLabel(tr("View:"), m_viewRow));
+    vr->addWidget(m_keysButton);
+    vr->addWidget(m_drumsButton);
+    vr->addWidget(m_hideUnused);
+    vr->addWidget(m_keyMap);
+    connect(m_keysButton, &QToolButton::clicked, this, [this] { setDrumView(false); });
+    connect(m_drumsButton, &QToolButton::clicked, this, [this] { setDrumView(true); });
+    connect(m_hideUnused, &QCheckBox::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("piano/drumsHide"), on);
+        m_grid->reload();
+    });
+    connect(m_keyMap, &QComboBox::activated, this, [this](int i) {
+        if (m_clip && m_project->session()->editor().mt_set_key_map(m_clip, static_cast<uint8_t>(i)))
+            m_project->notifyEdited();
+    });
+    // --- end mixwin
     m_laneBox = new QComboBox(this);
     m_laneBox->setObjectName("PianoLane");
     m_laneBox->addItem(tr("Velocity"), -1);
@@ -77,10 +153,11 @@ PianoRoll::PianoRoll(Project *project, QWidget *parent) : QWidget(parent), m_pro
 
     auto *bar = new QHBoxLayout;
     bar->addWidget(m_title, 1);
+    bar->addWidget(m_viewRow);
     bar->addWidget(new QLabel(tr("Tool:"), this));
     bar->addWidget(m_toolBox);
-    bar->addWidget(new QLabel(tr("Grid:"), this));
-    bar->addWidget(m_gridBox);
+    bar->addWidget(new QLabel(tr("Snap:"), this));
+    bar->addWidget(m_snapButton);
     bar->addWidget(quant);
     // Tools: velocity, pan, tuning, channel, humanize; quantize settings.
     auto *tools = new QToolButton(this);
@@ -138,10 +215,52 @@ PianoRoll::PianoRoll(Project *project, QWidget *parent) : QWidget(parent), m_pro
     connect(project, &Project::changed, this, &PianoRoll::refresh);
     connect(project, &Project::loaded, this, [this] { setClip(0); });
     connect(project->session(), &Session::positionChanged, m_grid, qOverload<>(&QWidget::update));
+    showSnap();
     setEnabled(false);
 }
 
-double PianoRoll::gridStep() const { return kGrids[std::clamp(m_gridBox->currentIndex(), 0, 5)]; }
+// --- mixwin: snap and the Drums view
+double PianoRoll::meterBeat() const {
+    const af2::TempoInfo t = m_project->session()->editor().mt_tempo();
+    return t.beat_unit > 0 ? 4.0 / t.beat_unit : 1.0;
+}
+
+double PianoRoll::meterBar() const {
+    const af2::TempoInfo t = m_project->session()->editor().mt_tempo();
+    return std::max(1u, t.beats_per_bar) * meterBeat();
+}
+
+double PianoRoll::gridStep() const {
+    return af2::piano_snap_drawn_step(static_cast<uint8_t>(m_snap), static_cast<float>(m_grid->pxPerBeat()), meterBeat(),
+                                      meterBar(), Snapping::ruler());
+}
+
+double PianoRoll::placed(double beat, bool down, bool free, const QList<double> &edges) const {
+    const std::vector<double> e(edges.begin(), edges.end());
+    return af2::piano_snap_place(static_cast<uint8_t>(m_snap), beat, static_cast<float>(m_grid->pxPerBeat()), meterBeat(),
+                                 meterBar(), Snapping::ruler(), rust::Slice<const double>(e.data(), e.size()), down, free);
+}
+
+void PianoRoll::setSnap(int code) {
+    m_snap = code;
+    QSettings().setValue(QStringLiteral("piano/snap"), code);
+    showSnap();
+    m_grid->update();
+}
+
+void PianoRoll::showSnap() {
+    m_snapButton->setText(qs(af2::piano_snap_short(static_cast<uint8_t>(m_snap), Snapping::ruler())));
+}
+
+bool PianoRoll::drumView() const { return m_grid->drumView(); }
+
+bool PianoRoll::hideUnused() const { return m_hideUnused->isChecked(); }
+
+void PianoRoll::setDrumView(bool on) {
+    m_viewChoice = on ? 1 : 0;
+    refresh();
+}
+// --- end mixwin
 
 bool PianoRoll::drawTool() const { return m_toolBox->currentIndex() == 0; }
 
@@ -166,7 +285,31 @@ void PianoRoll::refresh() {
     for (const MtClip &c : m_project->clips())
         if (c.id == m_clip)
             m_title->setText(tr("<b>%1</b>").arg(c.name.toHtmlEscaped()));
+    // --- mixwin: the view the clip shows (upstream drum_roll::view_for)
+    af2::Editor &ed = m_project->session()->editor();
+    const af2::RollInfo info = ed.mt_roll_info(m_clip);
+    quint64 track = 0;
+    const QList<MtTrack> tracks = m_project->tracks();
+    for (const MtClip &c : m_project->clips())
+        if (c.id == m_clip && c.track < tracks.size())
+            track = tracks[c.track].id;
+    if (track != m_viewTrack) {
+        m_viewTrack = track;
+        m_viewChoice = -1;
+    }
+    const bool drums = info.can_switch && (m_viewChoice < 0 ? info.drum_track : m_viewChoice == 1);
+    m_viewRow->setVisible(info.can_switch);
+    m_keysButton->setChecked(!drums);
+    m_drumsButton->setChecked(drums);
+    m_hideUnused->setVisible(drums);
+    m_keyMap->setVisible(info.plugin && (info.drum_track || drums));
+    m_keyMap->setCurrentIndex(info.key_map);
+    const bool switched = m_grid->drumView() != drums;
+    m_grid->setDrumView(drums);
+    // --- end mixwin
     m_grid->reload();
+    if (switched) // the Drums view from its top row; the keys about middle C
+        m_grid->showPitch(drums ? 127 : 60);
 }
 
 void PianoRoll::quantize() {
@@ -280,7 +423,24 @@ void PianoGrid::reload() {
         for (const MtClip &c : m_project->clips())
             if (c.id == m_clip && c.track < tracks.size())
                 m_track = tracks[c.track].id;
-        m_drums = m_track && ed.mt_is_drum_track(m_track);
+        // --- mixwin: drum tracks and the Drums view's rows (drum_roll.rs)
+        const af2::RollInfo info = ed.mt_roll_info(m_clip);
+        m_drums = info.drum_track;
+        m_keyMap = info.key_map;
+        m_rowKeys.clear();
+        m_rowGroups.clear();
+        m_rowLabels.clear();
+        m_keyLabels.clear();
+        if (m_drums || m_drumView)
+            for (const rust::String &l : ed.mt_drum_labels(m_clip))
+                m_keyLabels << qs(l);
+        if (m_drumView)
+            for (const af2::DrumRowInfo &r : ed.mt_drum_rows(m_clip, m_roll->hideUnused())) {
+                m_rowKeys << r.key;
+                m_rowGroups << r.group;
+                m_rowLabels << qs(r.label);
+            }
+        // --- end mixwin
         const rust::Vec<double> span = ed.mt_midi_span(m_clip);
         if (span.size() >= 3)
             m_length = span[2];
@@ -301,20 +461,44 @@ int PianoGrid::yToPitch(double y) const {
 
 QRectF PianoGrid::noteRect(const PianoNote &n) const {
     const double x0 = beatToX(n.start), x1 = beatToX(n.start + n.length);
-    return QRectF(x0, pitchToY(n.pitch), std::max(3.0, x1 - x0), m_keyH);
+    return QRectF(x0, pitchToY(shownPitch(n.pitch)), std::max(3.0, x1 - x0), m_keyH);
+}
+
+int PianoGrid::shownPitch(int key) const {
+    if (!m_drumView || m_rowKeys.isEmpty())
+        return key;
+    const int r = static_cast<int>(m_rowKeys.indexOf(key));
+    return r < 0 ? -1 : 128 - static_cast<int>(m_rowKeys.size()) + r;
+}
+
+int PianoGrid::keyAt(int shown) const {
+    if (!m_drumView || m_rowKeys.isEmpty())
+        return shown;
+    const int n = static_cast<int>(m_rowKeys.size());
+    return m_rowKeys[std::clamp(shown - (128 - n), 0, n - 1)];
 }
 
 void PianoGrid::showPitch(int pitch) {
     const int rows = std::max(1, static_cast<int>(gridBottom() / m_keyH));
+    if (m_drumView && !m_rowKeys.isEmpty()) {
+        // Never past the top row, nor so low that space shows under the kick.
+        const int base = 128 - static_cast<int>(m_rowKeys.size());
+        m_topPitch = std::clamp(pitch + rows / 2, std::min(127, base + rows - 1), 127);
+        update();
+        return;
+    }
     m_topPitch = std::clamp(pitch + rows / 2, std::min(127, rows - 1), 127);
     update();
 }
 
-double PianoGrid::snapped(double beat, bool free) const {
-    if (free)
-        return beat;
-    const double g = m_roll->gridStep();
-    return std::round(beat / g) * g;
+double PianoGrid::snapped(double beat, bool free) const { return m_roll->placed(beat, false, free, edges()); }
+
+QList<double> PianoGrid::edges() const {
+    QList<double> e;
+    for (int i = 0; i < m_notes.size(); ++i)
+        if (!m_picked.contains(i))
+            e << m_notes[i].start << m_notes[i].start + m_notes[i].length;
+    return e;
 }
 
 std::vector<uint32_t> PianoGrid::pickedIdx() const {
@@ -340,12 +524,26 @@ void PianoGrid::paintEvent(QPaintEvent *) {
     const QPalette &pal = palette();
     const double bottom = gridBottom();
     p.fillRect(rect(), pal.color(QPalette::Base));
-    // Rows: black keys darker; C lines stronger.
-    for (int pitch = m_topPitch; pitch >= 0; --pitch) {
+    // Rows: black keys darker; C lines stronger. The Drums view: its
+    // groups shaded in turn, a line where each begins.
+    const int base = m_drumView ? 128 - static_cast<int>(m_rowKeys.size()) : 0;
+    for (int pitch = m_topPitch; pitch >= base; --pitch) {
         const double y = pitchToY(pitch);
         if (y > bottom)
             break;
         const QRectF row(keysW(), y, width() - keysW(), m_keyH);
+        if (m_drumView) {
+            const int r = pitch - base;
+            if (r < 0 || r >= m_rowKeys.size())
+                continue;
+            if (m_rowGroups[r] % 2)
+                p.fillRect(row, pal.color(QPalette::AlternateBase));
+            if (r > 0 && m_rowGroups[r] != m_rowGroups[r - 1]) {
+                p.setPen(pal.color(QPalette::Mid));
+                p.drawLine(QPointF(keysW(), y + m_keyH), QPointF(width(), y + m_keyH));
+            }
+            continue;
+        }
         if (isBlack(pitch))
             p.fillRect(row, pal.color(QPalette::AlternateBase));
         if (pitch % 12 == 0) {
@@ -354,13 +552,15 @@ void PianoGrid::paintEvent(QPaintEvent *) {
         }
     }
     // Beats: grid lines, beat lines, bar lines (four beats).
-    const double g = m_roll->gridStep();
+    const double g = std::max(1e-3, m_roll->gridStep());
+    const af2::TempoInfo meter = m_project->session()->editor().mt_tempo();
+    const double barLen = std::max(1u, meter.beats_per_bar) * (meter.beat_unit > 0 ? 4.0 / meter.beat_unit : 1.0);
     const double first = std::floor(m_beat0 / g) * g;
     for (double b = first; beatToX(b) < width(); b += g) {
         const double x = beatToX(b);
         if (x < keysW())
             continue;
-        const bool bar = std::fmod(std::abs(b) + 1e-9, 4.0) < 1e-6;
+        const bool bar = std::fmod(std::abs(b) + 1e-9, barLen) < 1e-6;
         const bool beat = std::fmod(std::abs(b) + 1e-9, 1.0) < 1e-6;
         QColor c = pal.color(QPalette::Mid);
         c.setAlpha(bar ? 255 : beat ? 140 : 60);
@@ -387,7 +587,8 @@ void PianoGrid::paintEvent(QPaintEvent *) {
         p.drawRect(r.adjusted(0, 1, 0, -1));
         if (r.width() > 28 && m_keyH >= 9) {
             p.setPen(pal.color(QPalette::HighlightedText));
-            p.drawText(r.adjusted(3, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, noteName(n.pitch));
+            p.drawText(r.adjusted(3, 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                       m_drums && n.pitch < m_keyLabels.size() ? m_keyLabels[n.pitch] : noteName(n.pitch));
         }
     }
 
@@ -412,9 +613,27 @@ void PianoGrid::paintEvent(QPaintEvent *) {
         }
     }
 
-    // Keys down the left.
+    // Keys down the left (the Drums view: its rows' names).
     p.fillRect(QRectF(0, 0, keysW(), bottom), pal.color(QPalette::Window));
-    for (int pitch = m_topPitch; pitch >= 0; --pitch) {
+    if (m_drumView) {
+        for (int pitch = m_topPitch; pitch >= base; --pitch) {
+            const double y = pitchToY(pitch);
+            if (y > bottom)
+                break;
+            const int r = pitch - base;
+            if (r < 0 || r >= m_rowKeys.size())
+                continue;
+            const QRectF key(0, y, keysW() - 1, m_keyH);
+            p.fillRect(key, m_rowGroups[r] % 2 ? QColor(225, 225, 225) : QColor(240, 240, 240));
+            p.setPen(QColor(120, 120, 120));
+            p.drawLine(key.bottomLeft(), key.bottomRight());
+            if (m_keyH >= 8) {
+                p.setPen(QColor(40, 40, 40));
+                p.drawText(key.adjusted(3, 0, -3, 0), Qt::AlignLeft | Qt::AlignVCenter, m_rowLabels[r]);
+            }
+        }
+    }
+    for (int pitch = m_drumView ? -1 : m_topPitch; pitch >= 0; --pitch) {
         const double y = pitchToY(pitch);
         if (y > bottom)
             break;
@@ -424,9 +643,8 @@ void PianoGrid::paintEvent(QPaintEvent *) {
         p.setPen(QColor(120, 120, 120));
         p.drawLine(key.bottomLeft(), key.bottomRight());
         if (m_drums && m_keyH >= 8) {
-            // A drum kit: each key named by its drum.
-            const rust::String d = af2::gm_drum_name(static_cast<uint8_t>(pitch));
-            const QString name = QString::fromUtf8(d.data(), static_cast<qsizetype>(d.size()));
+            // A drum track: each key named by its drum (the key map's).
+            const QString name = pitch < m_keyLabels.size() ? m_keyLabels[pitch] : QString();
             p.setPen(isBlack(pitch) ? QColor(230, 230, 230) : QColor(40, 40, 40));
             p.drawText(key.adjusted(3, 0, -3, 0), Qt::AlignLeft | Qt::AlignVCenter, name.isEmpty() ? noteName(pitch) : name);
         } else if (pitch % 12 == 0 && m_keyH >= 8) {
@@ -480,13 +698,21 @@ void PianoGrid::paintEvent(QPaintEvent *) {
         const double x = beatToX(n.start);
         if (x < keysW() || x > width())
             continue;
-        const double frac = lane == -1 ? n.velocity / 127.0 : lane == -2 ? (n.pan + 1) / 2 : (n.cents / 1200.0 + 1) / 2;
+        // The tuning lane on upstream's scale (piano_tune::lane_pos).
+        const double frac = lane == -1   ? n.velocity / 127.0
+                            : lane == -2 ? (n.pan + 1) / 2
+                                         : (af2::piano_tune_pos(n.cents) + 1) / 2;
         const double base = lane == -1 ? yOf(0) : yOf(0.5);
         const bool sel = m_picked.contains(i);
         p.setPen(QPen(sel ? pal.color(QPalette::Text) : accent, 2));
         p.drawLine(QPointF(x, base), QPointF(x, yOf(frac)));
         p.setBrush(sel ? pal.color(QPalette::Text) : accent);
         p.drawEllipse(QPointF(x, yOf(frac)), 2.5, 2.5);
+        if (lane == -3 && n.cents != 0 && (sel || noteRect(n).width() > 40)) {
+            // Its tag: "+33.5 ct", "−1 st".
+            p.setPen(pal.color(QPalette::Text));
+            p.drawText(QPointF(x + 4, frac >= 0.5 ? yOf(frac) + 10 : yOf(frac) - 2), qs(af2::piano_tune_text(n.cents)));
+        }
     }
 }
 
@@ -526,7 +752,7 @@ void PianoGrid::mousePressEvent(QMouseEvent *e) {
     if (m_press.x() < keysW()) {
         // The keys play when clicked.
         if (e->button() == Qt::LeftButton && m_press.y() < gridBottom())
-            audition(yToPitch(m_press.y()));
+            audition(keyAt(yToPitch(m_press.y())));
         return;
     }
     if (m_press.y() >= gridBottom()) {
@@ -534,6 +760,14 @@ void PianoGrid::mousePressEvent(QMouseEvent *e) {
             ed.mt_begin_live();
             m_drag = Drag::Velocity;
             m_laneFrom = std::max(0.0, xToBeat(m_press.x()));
+            // A Shift tuning drag goes on from the first note's tuning.
+            m_tuneFrom = 0;
+            if (!m_picked.isEmpty())
+                m_tuneFrom = m_notes[m_picked.first()].cents;
+            else
+                for (const PianoNote &n : std::as_const(m_notes))
+                    if (std::abs(beatToX(n.start) - m_press.x()) < 8)
+                        m_tuneFrom = n.cents;
             setLaneAt(m_press.x(), m_press.y());
         }
         return;
@@ -573,13 +807,13 @@ void PianoGrid::mousePressEvent(QMouseEvent *e) {
         return;
     }
     if (m_roll->drawTool() && !shift) {
-        // A new note one grid step long, at the grid line before the click.
+        // A new note one grid step long, in the snap step it is put in.
         const double g = m_roll->gridStep();
         const double raw = xToBeat(m_press.x());
-        const double b = m_free ? raw : std::floor(raw / g + 1e-9) * g;
+        const double b = m_roll->placed(raw, true, m_free, edges());
         if (b < 0 || b >= m_length)
             return;
-        const int pitch = yToPitch(m_press.y());
+        const int pitch = keyAt(yToPitch(m_press.y()));
         const qint64 i = ed.mt_add_note(m_clip, static_cast<uint8_t>(pitch), b, g, 100);
         if (i < 0)
             return;
@@ -614,9 +848,16 @@ void PianoGrid::mouseMoveEvent(QMouseEvent *e) {
     switch (m_drag) {
     case Drag::Move: {
         const double to = snapped(m_pressBeat + dBeat, m_free);
-        const int semis = yToPitch(m_now.y()) - yToPitch(m_press.y());
-        ed.mt_drag_notes(slice, 0, to - m_pressBeat, semis);
-        audition(std::clamp(m_pressPitch + semis, 0, 127)); // heard at its new pitch
+        const int steps = yToPitch(m_now.y()) - yToPitch(m_press.y());
+        if (m_drumView) {
+            // Row by row (upstream DrumRows::move_rows).
+            ed.mt_drag_note_rows(m_clip, slice, to - m_pressBeat, steps, m_roll->hideUnused());
+            const int sp = shownPitch(m_pressPitch);
+            audition(sp < 0 ? m_pressPitch : keyAt(sp + steps));
+            break;
+        }
+        ed.mt_drag_notes(slice, 0, to - m_pressBeat, steps);
+        audition(std::clamp(m_pressPitch + steps, 0, 127)); // heard at its new pitch
         break;
     }
     case Drag::End:
@@ -630,8 +871,11 @@ void PianoGrid::mouseMoveEvent(QMouseEvent *e) {
         return;
     case Drag::Box: {
         const QRectF b = QRectF(m_press, m_now).normalized();
-        const rust::Vec<uint32_t> in = ed.mt_notes_in_box(m_clip, xToBeat(b.left()), xToBeat(b.right()),
-                                                          yToPitch(b.bottom()), yToPitch(b.top()));
+        const rust::Vec<uint32_t> in =
+            m_drumView ? ed.mt_drum_notes_in_box(m_clip, xToBeat(b.left()), xToBeat(b.right()), yToPitch(b.bottom()),
+                                                 yToPitch(b.top()), m_roll->hideUnused())
+                       : ed.mt_notes_in_box(m_clip, xToBeat(b.left()), xToBeat(b.right()), yToPitch(b.bottom()),
+                                            yToPitch(b.top()));
         QList<int> picked;
         for (uint32_t i : in)
             picked << static_cast<int>(i);
@@ -682,7 +926,8 @@ void PianoGrid::wheelEvent(QWheelEvent *e) {
         m_beat0 = std::max(0.0, m_beat0 - steps * 80 / m_pxPerBeat);
     } else {
         const int rows = static_cast<int>(gridBottom() / m_keyH);
-        m_topPitch = std::clamp(m_topPitch + static_cast<int>(std::lround(steps * 3)), std::min(127, rows - 1), 127);
+        const int base = m_drumView ? 128 - static_cast<int>(m_rowKeys.size()) : 0;
+        m_topPitch = std::clamp(m_topPitch + static_cast<int>(std::lround(steps * 3)), std::min(127, base + rows - 1), 127);
     }
     update();
     e->accept();
@@ -736,6 +981,12 @@ void PianoGrid::keyPressEvent(QKeyEvent *e) {
         update();
         return;
     }
+    // --- mixwin: Ctrl+G steps through the common snap values (Shift: back).
+    if (e->key() == Qt::Key_G && (e->modifiers() & Qt::ControlModifier)) {
+        m_roll->setSnap(af2::piano_snap_cycled(static_cast<uint8_t>(m_roll->snap()), e->modifiers() & Qt::ShiftModifier));
+        return;
+    }
+    // --- end mixwin
     if (e->key() == Qt::Key_Q && e->modifiers() == Qt::NoModifier) {
         m_roll->quantize();
         return;
@@ -746,6 +997,26 @@ void PianoGrid::keyPressEvent(QKeyEvent *e) {
         return;
     }
     QWidget::keyPressEvent(e);
+}
+
+void PianoGrid::mouseDoubleClickEvent(QMouseEvent *e) {
+    // A double-clicked tuning stem: no tuning (one undo step).
+    const QPointF pos = e->position();
+    if (m_clip && m_roll->lane() == -3 && pos.y() >= gridBottom() && pos.x() >= keysW()) {
+        m_drag = Drag::None;
+        for (int i = 0; i < m_notes.size(); ++i)
+            if (std::abs(beatToX(m_notes[i].start) - pos.x()) < 8 && m_notes[i].cents != 0) {
+                af2::Editor &ed = m_project->session()->editor();
+                const uint32_t idx = static_cast<uint32_t>(i);
+                ed.mt_begin_live();
+                ed.mt_set_note_cents(m_clip, rust::Slice<const uint32_t>(&idx, 1), 0.0f);
+                ed.mt_end_drag("Note tuning");
+                m_project->notifyEdited();
+                return;
+            }
+        return;
+    }
+    QWidget::mouseDoubleClickEvent(e);
 }
 
 double PianoGrid::laneValueAt(double y) const { return std::clamp((height() - 2 - y) / (kLaneH - 6), 0.0, 1.0); }
@@ -781,10 +1052,18 @@ void PianoGrid::setLaneAt(double x, double y) {
         idx.push_back(static_cast<uint32_t>(best));
     }
     const rust::Slice<const uint32_t> sl(idx.data(), idx.size());
-    if (lane == -2)
+    if (lane == -2) {
         ed.mt_set_note_pan(m_clip, sl, static_cast<float>(frac * 2 - 1));
-    else
-        ed.mt_set_note_cents(m_clip, sl, static_cast<float>(std::round((frac * 2 - 1) * 1200)));
+    } else {
+        // Upstream's tuning drag (piano_tune::dragged_cents): to the cent;
+        // Shift finely from where it was, Ctrl semitones, Alt quarter tones.
+        const Qt::KeyboardModifiers mods = QGuiApplication::keyboardModifiers();
+        const float u = static_cast<float>(frac * 2 - 1);
+        const float dyUp = static_cast<float>(m_press.y() - y);
+        ed.mt_set_note_cents(m_clip, sl,
+                             af2::piano_tune_dragged(u, m_tuneFrom, dyUp, mods & Qt::ShiftModifier,
+                                                     mods & Qt::ControlModifier, mods & Qt::AltModifier));
+    }
     m_project->notifyLive();
     reload();
 }

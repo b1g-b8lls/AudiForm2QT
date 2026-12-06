@@ -25,6 +25,7 @@
 #include "multitrack/Snapping.h"
 #include <QMenu>
 #include "multitrack/TrackHeaders.h"
+#include "multitrack/VideoRow.h" // --- media
 #include "views/TimeRuler.h"
 #include "views/TimeView.h"
 
@@ -156,9 +157,7 @@ MasterHeader::MasterHeader(Project *project, QWidget *parent) : QWidget(parent),
     auto *panText = new QLabel(this);
     panText->setObjectName("Accent");
     panText->setFont(small);
-    m_pan->setValueLabel(panText, [](int v) {
-        return v == 0 ? QStringLiteral("C") : v < 0 ? QStringLiteral("L%1").arg(-v) : QStringLiteral("R%1").arg(v);
-    });
+    m_pan->setValueLabel(panText, ::panText);
     m_mono = new QToolButton(this);
     m_invert = new QToolButton(this);
     for (auto [b, g, tip] : {std::tuple{m_mono, Chrome::Glyph::Mono, tr("Mono: sum the master to mono")},
@@ -254,6 +253,9 @@ MultitrackEditor::MultitrackEditor(Project *project, QWidget *parent)
     g->addWidget(m_hscroll, 3, 1);
     g->setColumnStretch(1, 1);
     g->setRowStretch(2, 1);
+    // --- media: the session's video row under the ruler (upstream video.rs)
+    VideoRow::install(g, corner, m_ruler, project, m_view);
+    // --- end media
 
     connect(project, &Project::loaded, this, [this] { syncDuration(true); });
     connect(project, &Project::changed, this, [this] {

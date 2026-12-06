@@ -46,6 +46,10 @@ endif()
 # Everything but main() is a library, so the GUI tests drive the same code.
 qt_add_library(af2qt_ui STATIC
     src/MainWindow.cpp src/MainWindow.h src/MainWindowExtras.cpp
+    # --- sessions: backups, archives, session clips, .otio, New Multitrack Session
+    src/sessions/SessionFiles.cpp src/sessions/SessionFiles.h
+    src/sessions/SessionDialogs.cpp src/sessions/SessionDialogs.h
+    # --- end sessions
     src/Prefs.cpp src/Prefs.h
     src/Translator.cpp src/Translator.h
     src/Project.cpp src/Project.h
@@ -103,6 +107,9 @@ qt_add_library(af2qt_ui STATIC
     # --- multi: snapping choices (upstream 2.5.2)
     src/multitrack/Snapping.cpp src/multitrack/Snapping.h
     # --- end multi
+    # --- mixwin: the Inspector (upstream inspector.rs)
+    src/multitrack/Inspector.cpp src/multitrack/Inspector.h
+    # --- end mixwin
     src/views/SpectralTools.h
     src/views/SpectralView.cpp src/views/SpectralView.h
     src/views/TimeLaneView.cpp src/views/TimeLaneView.h
@@ -143,6 +150,19 @@ qt_add_library(af2qt_ui STATIC
     src/chrome/Splash.cpp src/chrome/Splash.h
     src/chrome/Jingles.cpp src/chrome/Jingles.h
     src/chrome/Pointers.cpp src/chrome/Pointers.h
+    # --- chrome: the level knob (level_hud.rs), four-corner dividers
+    # (corners.rs), the marker chrome (marker.rs), native plug-ins' own
+    # panels (plugin_editor.rs)
+    src/views/LevelHud.cpp src/views/LevelHud.h
+    src/widgets/DockCorners.cpp src/widgets/DockCorners.h
+    src/chrome/Marker.cpp src/chrome/Marker.h
+    src/fx/PluginEditorView.cpp src/fx/PluginEditorView.h
+    # --- end chrome
+    # --- media: the Video panel and video row (video.rs), the Visualizer (visualizer.rs)
+    src/widgets/VideoPanel.cpp src/widgets/VideoPanel.h
+    src/multitrack/VideoRow.cpp src/multitrack/VideoRow.h
+    src/widgets/VisualizerPanel.cpp src/widgets/VisualizerPanel.h
+    # --- end media
 )
 target_include_directories(af2qt_ui PUBLIC src)
 target_link_libraries(af2qt_ui PUBLIC Qt6::Widgets af2_bridge_cxx)

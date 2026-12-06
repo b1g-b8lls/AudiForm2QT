@@ -74,6 +74,7 @@ private:
         quint64 version = 0;
         double start = 0, length = 0;
         int cols = 0, rows = 0, fft = 0, logStep = 0;
+        quint64 zoom = 0; // --- chrome: the frequency zoom's version
         bool operator==(const Key &) const = default;
     };
     Key currentKey(qreal dpr) const;
@@ -125,9 +126,27 @@ private:
         quint64 version = 0;
         double start = 0, length = 0;
         int cols = 0, rows = 0, logStep = 0;
+        quint64 zoom = 0; // --- chrome: the frequency zoom's version
         bool operator==(const SelKey &) const = default;
     } m_selKey;
 
     QFrame *m_bar = nullptr;
     QList<QToolButton *> m_barEdits;
+
+    // --- chrome: the frequency zoom (upstream waveform.rs over zoom.rs's
+    // SpecView): the wheel over the spectrum zooms the frequencies at the
+    // pointer, dragging the scale slides through them when zoomed in, and
+    // the right-click menu zooms in, out and back.
+public:
+    // The frequencies shown changed: draw again.
+    void frequencyZoomed();
+    // Zooms the frequencies by wheel `notches` around the one at `y`.
+    void zoomFrequencyAt(double y, double notches);
+private:
+    // The selection tools take the pointer at `pos` (an edge or the
+    // inside of the spectral selection), not the frequency scale.
+    bool toolsTake(const QPointF &pos) const;
+    bool m_panning = false;
+    double m_panY = 0;
+    // --- end chrome
 };

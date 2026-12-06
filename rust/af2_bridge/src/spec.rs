@@ -13,7 +13,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use af2_appcore::spec_sel::{self, Drawing, Edges, Move, Resize, SPoint, Tool};
-use af2_appcore::spectral::FreqScale;
+// (FreqScale: the frequency zoom gives it, crate::spec_zoom::scale; chrome)
 use af2_core::AudioBuffer;
 use af2_dsp::spectral_edit::Action;
 
@@ -248,7 +248,7 @@ impl Editor {
         let edges = Edges { l, r, t, b };
         self.spec.resize = self
             .doc()
-            .and_then(|d| Resize::begin(&d.spec_sel, edges, FreqScale { log_step }, ny));
+            .and_then(|d| Resize::begin(&d.spec_sel, edges, crate::spec_zoom::scale(log_step), ny)); // --- chrome: zoomed
         self.spec.resize.is_some()
     }
 
@@ -279,7 +279,7 @@ impl Editor {
             len,
             cols,
             rows,
-            FreqScale { log_step },
+            crate::spec_zoom::scale(log_step), // --- chrome: zoomed
             d.rate() as f64 / 2.0,
         );
         SpecPicture {

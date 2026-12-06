@@ -131,6 +131,7 @@ void SpectralView::setLogStep(int step) {
         return;
     m_logStep = step;
     QSettings().setValue("spectral/logStep", step);
+    af2::spectral_settle_floor(static_cast<uint8_t>(step)); // --- chrome: a zoom below a log scale's floor
     invalidate();
     updateSelectionPicture();
     placeBar();
@@ -158,6 +159,7 @@ SpectralView::Key SpectralView::currentKey(qreal dpr) const {
     k.rows = std::clamp(static_cast<int>(std::lround(height() * dpr / n)), 1, kMaxRows);
     k.fft = m_fft;
     k.logStep = m_logStep;
+    k.zoom = af2::spectral_zoom_version(); // --- chrome
     return k;
 }
 
@@ -306,6 +308,33 @@ void SpectralView::contextMenuEvent(QContextMenuEvent *e) {
         addEdgeEditors(menu);
         menu.addSeparator();
     }
+    // --- chrome: the frequency zoom, around where the menu opened (its
+    // zooms keep that frequency in place, as Audiform 1's do).
+    {
+        const QPointF at = e->pos();
+        const double hz = m_session->isLoaded() && at.x() >= kLabelWidth
+                              ? Session::uToHz(uAt(laneAt(at.y()), at.y()))
+                              : -1.0;
+        const double ny = nyquist();
+        const auto step = static_cast<uint8_t>(m_logStep);
+        QAction *in = menu.addAction(tr("Zoom In (Frequency)"), this, [this, hz, ny, step] {
+            af2::spectral_zoom_step(true, hz, ny, step);
+            frequencyZoomed();
+        });
+        in->setObjectName("ZoomInFrequency");
+        QAction *out = menu.addAction(tr("Zoom Out (Frequency)"), this, [this, hz, ny, step] {
+            af2::spectral_zoom_step(false, hz, ny, step);
+            frequencyZoomed();
+        });
+        out->setEnabled(af2::spectral_zoomed());
+        QAction *reset = menu.addAction(tr("Zoom Reset (Frequency)"), this, [this] {
+            af2::spectral_zoom_reset();
+            frequencyZoomed();
+        });
+        reset->setEnabled(af2::spectral_zoomed());
+        menu.addSeparator();
+    }
+    // --- end chrome
     QMenu *scale = menu.addMenu(tr("Frequency Scale"));
     auto *scaleGroup = new QActionGroup(scale);
     const QString names[] = {tr("Linear"), tr("Slightly Logarithmic"), tr("Half Logarithmic"),
@@ -433,6 +462,7 @@ void SpectralView::updateSelectionPicture() {
     key.cols = std::clamp(static_cast<int>((width() - kLabelWidth) / 2), 8, 2048);
     key.rows = std::clamp(static_cast<int>(bandHeight() / 2), 8, 1024);
     key.logStep = m_logStep;
+    key.zoom = af2::spectral_zoom_version(); // --- chrome
     if (key == m_selKey && !m_selImage.isNull())
         return;
     m_selKey = key;
@@ -544,8 +574,18 @@ void SpectralView::resizeEvent(QResizeEvent *e) {
 // --- Pointer -----------------------------------------------------------------------
 
 void SpectralView::mousePressEvent(QMouseEvent *e) {
-    // (Shapes reach behind the frequency scale, which here does not
-    // slide: upstream's takes_pointer gives the pointer to the tools.)
+    // --- chrome: dragging the frequency scale slides through the
+    // frequencies when zoomed in, unless the selection tools take the
+    // pointer there (shapes reach behind the scale; upstream's
+    // takes_pointer).
+    if (e->button() == Qt::LeftButton && m_session->isLoaded() && af2::spectral_zoomed() &&
+        e->position().x() >= width() - kScaleW && !toolsTake(e->position())) {
+        m_panning = true;
+        m_panY = e->position().y();
+        setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+    // --- end chrome
     if (!m_tools->isSpectral() || !m_session->isLoaded() || e->position().x() < kLabelWidth) {
         TimeLaneView::mousePressEvent(e);
         return;
@@ -577,6 +617,24 @@ void SpectralView::mousePressEvent(QMouseEvent *e) {
 }
 
 void SpectralView::mouseMoveEvent(QMouseEvent *e) {
+    // --- chrome: the frequency scale's drag, and its hand when it can slide
+    if (m_panning) {
+        const double dy = e->position().y() - m_panY;
+        m_panY = e->position().y();
+        if (dy != 0) {
+            af2::spectral_pan(dy / std::max(1.0, bandHeight()), nyquist(), static_cast<uint8_t>(m_logStep));
+            frequencyZoomed();
+        }
+        return;
+    }
+    if (e->buttons() == Qt::NoButton && m_gesture == Gesture::None && af2::spectral_zoomed() &&
+        e->position().x() >= width() - kScaleW && !toolsTake(e->position())) {
+        m_hover = e->position();
+        setCursor(Qt::OpenHandCursor);
+        update();
+        return;
+    }
+    // --- end chrome
     if (!m_tools->isSpectral()) {
         TimeLaneView::mouseMoveEvent(e);
         return;
@@ -645,6 +703,13 @@ void SpectralView::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void SpectralView::mouseReleaseEvent(QMouseEvent *e) {
+    // --- chrome: the frequency scale's drag ends
+    if (m_panning && e->button() == Qt::LeftButton) {
+        m_panning = false;
+        setCursor(Qt::OpenHandCursor);
+        return;
+    }
+    // --- end chrome
     if (m_gesture == Gesture::None) {
         TimeLaneView::mouseReleaseEvent(e);
         return;
@@ -699,8 +764,47 @@ void SpectralView::wheelEvent(QWheelEvent *e) {
         e->accept();
         return;
     }
+    // --- chrome: the wheel zooms the frequencies (upstream zoom.rs
+    // wheel_action): over the frequency scale with any modifier (not a
+    // sideways swipe), over the picture without one (Ctrl still zooms
+    // time, Alt the level, Shift and sideways scroll).
+    if (m_session->isLoaded() && w.notches != 0) {
+        const bool onScale = e->position().x() >= width() - kScaleW;
+        const bool zoomFreq = onScale ? !(w.sideways && !w.ctrl) : !w.ctrl && !w.alt && !w.shift && !w.sideways;
+        if (zoomFreq && e->position().x() >= kLabelWidth) {
+            zoomFrequencyAt(e->position().y(), w.notches);
+            e->accept();
+            return;
+        }
+    }
+    // --- end chrome
     TimeLaneView::wheelEvent(e);
 }
+
+// --- chrome: the frequency zoom ----------------------------------------------------
+
+void SpectralView::zoomFrequencyAt(double y, double notches) {
+    const double hz = Session::uToHz(uAt(laneAt(y), y));
+    af2::spectral_zoom_wheel(notches, hz, nyquist(), static_cast<uint8_t>(m_logStep));
+    frequencyZoomed();
+}
+
+void SpectralView::frequencyZoomed() {
+    invalidate();
+    updateSelectionPicture();
+    placeBar();
+    update();
+}
+
+bool SpectralView::toolsTake(const QPointF &pos) const {
+    if (!m_tools->isSpectral() || !stretchable())
+        return false;
+    if (edgeAt(pos).any())
+        return true;
+    const double t = std::clamp(xToTime(pos.x()), 0.0, m_session->duration());
+    return m_session->editor().spec_covers(t, uAt(laneAt(pos.y()), pos.y()));
+}
+// --- end chrome
 
 void SpectralView::leaveEvent(QEvent *e) {
     m_hover = {-1, -1};

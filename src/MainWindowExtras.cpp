@@ -64,6 +64,7 @@ struct Layout {
 };
 
 // Upstream's arrangements (workspace.rs, 2.5): the left and right
+// (--- media: Video behind History, the Visualizer with the Phase Wheel, as 2.5.2's.)
 // columns run the full height, Levels sits under the main panel only,
 // and Range is at the foot of a column.
 const QList<Layout> &workspaces() {
@@ -75,8 +76,8 @@ const QList<Layout> &workspaces() {
                                          "AI Stems and Range below; Levels under the Editor"),
          {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}, 40},
           {A::LeftDockWidgetArea, {"RackDock", "FileInfoDock"}, 41},
-          {A::LeftDockWidgetArea, {"HistoryDock"}},
-          {A::RightDockWidgetArea, {"PhaseDock", "SpectrumDock", "StatisticsDock", "LoudnessDock"}, 41},
+          {A::LeftDockWidgetArea, {"HistoryDock", "VideoDock"}},
+          {A::RightDockWidgetArea, {"PhaseDock", "VisualizerDock", "SpectrumDock", "StatisticsDock", "LoudnessDock"}, 41},
           {A::RightDockWidgetArea, {"SpaceDock", "StemsDock"}, 44},
           {A::RightDockWidgetArea, {"RangeDock"}},
           {A::BottomDockWidgetArea, {"LevelsDock"}}},
@@ -85,24 +86,24 @@ const QList<Layout> &workspaces() {
          QT_TRANSLATE_NOOP("MainWindow", "The Mixer up front with tall meters; files and markers on the left; the track "
                                          "Inspector on the right"),
          {{A::LeftDockWidgetArea, {"FilesDock"}, 55},
-          {A::LeftDockWidgetArea, {"MarkersDock", "HistoryDock"}},
+          {A::LeftDockWidgetArea, {"MarkersDock", "HistoryDock", "VideoDock"}},
           {A::RightDockWidgetArea, {"RackDock", "FileInfoDock"}, 80},
           {A::RightDockWidgetArea, {"RangeDock"}},
           {A::BottomDockWidgetArea, {"LevelsDock"}}},
          true, true, true, 15, 19, 20},
         {QT_TRANSLATE_NOOP("MainWindow", "Focused Edit"),
          QT_TRANSLATE_NOOP("MainWindow", "As much room as possible for the timeline: files on the left, levels below"),
-         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock", "HistoryDock"}, 85},
+         {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock", "HistoryDock", "VideoDock"}, 85},
           {A::LeftDockWidgetArea, {"RangeDock"}},
           {A::BottomDockWidgetArea, {"LevelsDock"}}},
          true, true, false, 13, 0, 12},
         {QT_TRANSLATE_NOOP("MainWindow", "Mastering"),
          QT_TRANSLATE_NOOP("MainWindow", "Loudness statistics, spectrum and Phase Wheel on the right; the effect rack on the left"),
          {{A::LeftDockWidgetArea, {"RackDock", "FileInfoDock"}, 62},
-          {A::LeftDockWidgetArea, {"FilesDock", "HistoryDock"}},
+          {A::LeftDockWidgetArea, {"FilesDock", "HistoryDock", "VideoDock"}},
           {A::RightDockWidgetArea, {"StatisticsDock", "LoudnessDock"}, 34},
           {A::RightDockWidgetArea, {"SpectrumDock"}, 33},
-          {A::RightDockWidgetArea, {"PhaseDock"}, 20},
+          {A::RightDockWidgetArea, {"PhaseDock", "VisualizerDock"}, 20},
           {A::RightDockWidgetArea, {"RangeDock"}},
           {A::BottomDockWidgetArea, {"LevelsDock"}}},
          true, false, false, 18, 23, 20},
@@ -110,7 +111,7 @@ const QList<Layout> &workspaces() {
          QT_TRANSLATE_NOOP("MainWindow", "For podcasts and voice work: files, markers and the effect rack on the left; "
                                          "Diagnostics and the live Loudness meter on the right"),
          {{A::LeftDockWidgetArea, {"FilesDock", "MarkersDock"}, 45},
-          {A::LeftDockWidgetArea, {"RackDock", "HistoryDock"}},
+          {A::LeftDockWidgetArea, {"RackDock", "HistoryDock", "VideoDock"}},
           {A::RightDockWidgetArea, {"DiagnosticsDock"}, 47},
           {A::RightDockWidgetArea, {"LoudnessDock", "StatisticsDock"}, 38},
           {A::RightDockWidgetArea, {"RangeDock"}},

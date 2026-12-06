@@ -244,7 +244,16 @@ impl Editor {
             .multi
             .project
             .as_mut()
-            .is_some_and(|p| p.edit_track(track, "Instrument", |t| t.instrument_plugin = slot));
+            .is_some_and(|p| {
+                p.edit_track(track, "Instrument", |t| {
+                    // --- mixwin: a plug-in plays in place of a SoundFont
+                    if slot.is_some() {
+                        t.soundfont = None;
+                    }
+                    // --- end mixwin
+                    t.instrument_plugin = slot
+                })
+            });
         self.mt_edited(ok)
     }
 

@@ -16,6 +16,7 @@
 #include <QComboBox>
 #include <QDataStream>
 #include <QFile>
+#include <QDir>
 #include <QFrame>
 #include <QJsonObject>
 #include <QCheckBox>
@@ -87,6 +88,14 @@
 #include "dialogs/SpokenWordDialog.h"
 #include "multitrack/TrackHeaders.h"
 #include "multitrack/Snapping.h" // --- multi: snapping choices
+#include "multitrack/Inspector.h" // --- mixwin: the Inspector
+#include <QGroupBox> // --- mixwin
+// --- chrome: the level knob, frequency zoom, corners, marker, plug-in panels
+#include "chrome/Marker.h"
+#include "fx/PluginEditorView.h"
+#include "views/LevelHud.h"
+#include "widgets/DockCorners.h"
+// --- end chrome
 #include "widgets/Knob.h"
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
@@ -111,7 +120,42 @@
 #include <QContextMenuEvent> // --- wave
 #include "widgets/MarkersPanel.h"
 #include "dialogs/ShortcutsDialog.h" // --- shell
+// --- media
+#include <QDockWidget>
+#include <QProcess>
+#include "multitrack/VideoRow.h"
+#include "widgets/VideoPanel.h"
+#include "widgets/VisualizerPanel.h"
+// --- end media
 #include "widgets/Chrome.h" // --- shell
+// --- sessions
+#include "sessions/SessionDialogs.h"
+#include "sessions/SessionFiles.h"
+#include <QRadioButton>
+#include <functional>
+#include <memory>
+namespace {
+// Runs `f` on the modal dialog named `name` once it shows (f closes it,
+// so the exec() that showed it returns).
+void sessionsOnModal(const QString &name, std::function<void(QDialog *)> f) {
+    auto tick = std::make_shared<std::function<void()>>();
+    *tick = [name, f, tick] {
+        if (auto *d = qobject_cast<QDialog *>(QApplication::activeModalWidget()); d && d->objectName() == name) {
+            f(d);
+            return;
+        }
+        QTimer::singleShot(20, *tick);
+    };
+    QTimer::singleShot(0, *tick);
+}
+// With AF2QT_TEST_SHOTS=<dir>, saves a picture of a dialog there.
+void sessionsShot(QWidget *w, const char *name) {
+    const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS");
+    if (!dir.isEmpty())
+        w->grab().save(QStringLiteral("%1/%2.png").arg(dir, QLatin1String(name)));
+}
+} // namespace
+// --- end sessions
 
 namespace {
 // A 16-bit stereo WAV: `secs` of a tone (L, 440 Hz unless asked) and
@@ -264,6 +308,13 @@ private Q_SLOTS:
         // Edits leave the file dirty; close without the save prompt.
         delete m_win;
         m_win = nullptr;
+    }
+
+    // Pan readouts say C at the centre and L/R with the amount elsewhere.
+    void panReadsCentreLeftRight() {
+        QCOMPARE(panText(0), QStringLiteral("C"));
+        QCOMPARE(panText(-50), QStringLiteral("L50"));
+        QCOMPARE(panText(100), QStringLiteral("R100"));
     }
 
     void translationsUseUpstreamKeys() {
@@ -1302,7 +1353,7 @@ private Q_SLOTS:
         ClipPropertiesDialog dlg(pr(), id, m_win);
         auto boxes = dlg.findChildren<QCheckBox *>();
         for (QCheckBox *c : boxes)
-            if (c->text() == QStringLiteral("Reversed"))
+            if (c->objectName() == QStringLiteral("ClipReverse")) // mixwin: worded as upstream ("Reverse")
                 c->setChecked(true);
         auto *mode = dlg.findChildren<QComboBox *>().value(0);
         mode->setCurrentIndex(1); // live stretch
@@ -1370,6 +1421,10 @@ private Q_SLOTS:
     void severalSessions() {
         multitrackWithClip();
         const QString first = pr()->name();
+        // --- sessions: New Multitrack Session asks first (upstream new_dialogs.rs)
+        QSettings().setValue("newSession/folder", m_dir.filePath("several"));
+        sessionsOnModal("NewSessionDialog", [](QDialog *d) { d->accept(); });
+        // --- end sessions
         key(Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
         QCOMPARE(pr()->sessionCount(), 2);
         QVERIFY(pr()->clips().isEmpty());
@@ -3716,6 +3771,667 @@ private Q_SLOTS:
     }
     // --- end multi
 
+    // --- chrome: waveform overlays, settings and window chrome
+    void chromeLevelHud() {
+        LevelHud *hud = m_win->editor()->levelHud();
+        QVERIFY(hud);
+        hud->setShownPref(true);
+        hud->setPinned(true);
+        QApplication::processEvents();
+        QVERIFY(hud->isVisible()); // pinned: up without the pointer over it
+        // At the top centre of the waveform.
+        const QPoint top = hud->mapTo(m_win->editor(), QPoint(0, 0));
+        const QPoint w0 = wave()->mapTo(m_win->editor(), QPoint(0, 0));
+        QVERIFY(std::abs(top.y() - (w0.y() + 8)) <= 2);
+        shot("chrome-level-hud");
+        // Turning the knob up 30 px: +3 dB waiting, drawn on the waveform,
+        // not applied yet.
+        s()->setSelection(1.0, 2.0);
+        const double before = rmsAt(0, 1.5), outside = rmsAt(0, 0.5);
+        const QPoint knob(LevelHud::kKnobX, LevelHud::kHeight / 2);
+        QTest::mousePress(hud, Qt::LeftButton, {}, knob);
+        for (int i = 1; i <= 6; ++i)
+            QTest::mouseMove(hud, knob - QPoint(0, 5 * i));
+        QVERIFY2(hud->pendingDb() > 2.5, qPrintable(QString::number(hud->pendingDb())));
+        QVERIFY(wave()->pendingGain() > 1.3f);
+        QCOMPARE(rmsAt(0, 1.5), before);
+        QTest::mouseRelease(hud, Qt::LeftButton, {}, knob - QPoint(0, 30));
+        // Applied as one step; back to +0 dB.
+        QVERIFY2(s()->undoLabel().startsWith(QStringLiteral("Amplify +")), qPrintable(s()->undoLabel()));
+        QCOMPARE(hud->pendingDb(), 0.0);
+        QCOMPARE(wave()->pendingGain(), 1.0f);
+        QVERIFY(rmsAt(0, 1.5) > before * 1.3);
+        QCOMPARE(rmsAt(0, 0.5), outside);
+        // A typed value (double-click the readout).
+        QTest::mouseDClick(hud, Qt::LeftButton, {}, QPoint(96, LevelHud::kHeight / 2));
+        auto *edit = hud->findChild<QLineEdit *>("LevelHudValue");
+        QVERIFY(edit);
+        edit->setText(QStringLiteral("-6"));
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Amplify -6.0 dB"));
+        // The wheel over the knob: waits, then applies once it rests.
+        QWheelEvent wheel(QPointF(knob), hud->mapToGlobal(QPointF(knob)), {}, QPoint(0, 120), Qt::NoButton, {},
+                          Qt::NoScrollPhase, false);
+        QApplication::sendEvent(hud, &wheel);
+        QCOMPARE(hud->pendingDb(), 0.5);
+        QTRY_COMPARE_WITH_TIMEOUT(s()->undoLabel(), QStringLiteral("Amplify +0.5 dB"), 3000);
+        // View > Show HUD hides it; unpinned it shows only near the editor.
+        auto *show = m_win->findChild<QAction *>("ShowLevelHud");
+        QVERIFY(show && show->isChecked());
+        QCOMPARE(show->property("af2Cmd").toString(), QStringLiteral("ToggleLevelHud"));
+        show->trigger();
+        QVERIFY(!hud->isVisible() && !hud->isShownPref());
+        show->trigger();
+        QVERIFY(hud->isVisible());
+        // Dragged by its grip, it stays inside the editor view.
+        QTest::mousePress(hud, Qt::LeftButton, {}, QPoint(8, LevelHud::kHeight / 2));
+        for (int i = 1; i <= 5; ++i)
+            QTest::mouseMove(hud, QPoint(8, LevelHud::kHeight / 2) + QPoint(-4000 * i, 0));
+        QTest::mouseRelease(hud, Qt::LeftButton, {}, QPoint(8, LevelHud::kHeight / 2));
+        QVERIFY(hud->mapTo(m_win->editor(), QPoint(0, 0)).x() >= w0.x() - 1);
+        hud->setPinned(false);
+        hud->setPinned(true);
+    }
+
+    void chromeSpectralFrequencyZoom() {
+        af2::spectral_zoom_reset();
+        m_win->editor()->setSpectralVisible(true);
+        QApplication::processEvents();
+        SpectralView *sv = spectral();
+        const double ny = s()->rate() / 2.0;
+        const auto step = static_cast<uint8_t>(sv->logStep());
+        QVERIFY(!af2::spectral_zoomed());
+        const double topBefore = af2::spectral_freq_at(1.0, ny, step);
+        // The plain wheel over the picture zooms the frequencies there.
+        const QPointF at(sv->width() / 2.0, sv->height() / 4.0);
+        QWheelEvent in(at, sv->mapToGlobal(at), {}, QPoint(0, 240), Qt::NoButton, {}, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(sv, &in);
+        QVERIFY(af2::spectral_zoomed());
+        QVERIFY(af2::spectral_freq_at(1.0, ny, step) < topBefore);
+        // Ctrl+wheel still zooms time, not the frequencies.
+        const quint64 v = af2::spectral_zoom_version();
+        QWheelEvent ctrl(at, sv->mapToGlobal(at), {}, QPoint(0, 120), Qt::NoButton, Qt::ControlModifier,
+                         Qt::NoScrollPhase, false);
+        QApplication::sendEvent(sv, &ctrl);
+        QCOMPARE(af2::spectral_zoom_version(), v);
+        // Dragging the scale down brings higher frequencies in.
+        s()->clearSpecSelection();
+        const double lowBefore = af2::spectral_freq_at(0.0, ny, step);
+        const QPoint a(sv->width() - 10, sv->height() / 4);
+        QTest::mousePress(sv, Qt::LeftButton, {}, a);
+        for (int i = 1; i <= 4; ++i)
+            QTest::mouseMove(sv, a + QPoint(0, 5 * i));
+        QTest::mouseRelease(sv, Qt::LeftButton, {}, a + QPoint(0, 20));
+        QVERIFY(af2::spectral_freq_at(0.0, ny, step) > lowBefore);
+        QTest::qWait(100);
+        shot("chrome-frequency-zoom");
+        // The right-click menu: Zoom Reset (Frequency) shows it all again.
+        QTimer::singleShot(50, this, [] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            for (QAction *x : menu->actions())
+                if (x->text() == QStringLiteral("Zoom Reset (Frequency)")) {
+                    QVERIFY(x->isEnabled());
+                    x->trigger();
+                }
+            menu->close();
+        });
+        QContextMenuEvent ev(QContextMenuEvent::Mouse, at.toPoint(), sv->mapToGlobal(at.toPoint()));
+        QApplication::sendEvent(sv, &ev);
+        QVERIFY(!af2::spectral_zoomed());
+        QCOMPARE(af2::spectral_freq_at(1.0, ny, step), topBefore);
+    }
+
+    void chromeDockCorners() {
+        // A left column of two panels beside the central widget: where the
+        // divider between them meets the column's edge, both move at once.
+        QMainWindow w;
+        w.setDockNestingEnabled(true);
+        w.setCentralWidget(new QLabel(QStringLiteral("centre")));
+        auto *a = new QDockWidget(QStringLiteral("A"), &w);
+        auto *b = new QDockWidget(QStringLiteral("B"), &w);
+        a->setWidget(new QLabel(QStringLiteral("a")));
+        b->setWidget(new QLabel(QStringLiteral("b")));
+        w.addDockWidget(Qt::LeftDockWidgetArea, a);
+        w.splitDockWidget(a, b, Qt::Vertical);
+        w.resize(800, 600);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        DockCorners *c = DockCorners::install(&w);
+        const auto d = c->dividers();
+        const auto list = c->junctions(d);
+        QVERIFY2(!list.isEmpty(), "a T where the panels meet");
+        const QPoint at = list.first().at;
+        const QSize sa = a->size();
+        QTest::mousePress(&w, Qt::LeftButton, {}, at);
+        for (int i = 1; i <= 5; ++i)
+            QTest::mouseMove(&w, at + QPoint(6 * i, 4 * i));
+        QTest::mouseRelease(&w, Qt::LeftButton, {}, at + QPoint(30, 20));
+        QApplication::processEvents();
+        QVERIFY2(std::abs(a->width() - (sa.width() + 30)) <= 3, qPrintable(QString::number(a->width())));
+        QVERIFY2(std::abs(a->height() - (sa.height() + 20)) <= 3, qPrintable(QString::number(a->height())));
+        QCOMPARE(a->width(), b->width());
+        // Away from the meeting point a grab is QMainWindow's own.
+        QCOMPARE(c->junctionAt(list, at + QPoint(0, 80)), -1);
+        // The main window has it too.
+        QVERIFY(m_win->findChild<DockCorners *>());
+    }
+
+    void chromeMarkerTheme() {
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
+        QString error;
+        const QString path = Theme::instance()->saveCurrentAs(QStringLiteral("Felt Tip Test"), &error);
+        QVERIFY2(!path.isEmpty(), qPrintable(error));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+        o.insert(QStringLiteral("chrome"), QStringLiteral("marker"));
+        o.insert(QStringLiteral("name"), QStringLiteral("Felt Tip Marker"));
+        const QString edited = m_dir.filePath("felt-tip.af2theme");
+        QFile out(edited);
+        QVERIFY(out.open(QIODevice::WriteOnly));
+        out.write(QJsonDocument(o).toJson());
+        out.close();
+        QVERIFY2(!Theme::instance()->import(edited, &error).isEmpty(), qPrintable(error));
+        QApplication::processEvents();
+        QVERIFY(MarkerChrome::on());
+        // A chosen button: coloured in with the accent, outlined by hand.
+        QPushButton button(QStringLiteral("Felt"));
+        button.setCheckable(true);
+        button.setChecked(true);
+        button.resize(120, 32);
+        const QImage img = button.grab().toImage();
+        const QColor accent = Theme::instance()->lookColor("accent");
+        const QColor mid = img.pixelColor(img.width() / 4, img.height() / 2);
+        QVERIFY2(std::abs(mid.hue() - accent.hue()) < 30 || mid.saturation() < 30,
+                 qPrintable(mid.name() + " vs " + accent.name()));
+        shot("chrome-marker");
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
+        QVERIFY(!MarkerChrome::on());
+        QFile::remove(path);
+        QDir themes(Theme::dataDir() + QStringLiteral("/themes"));
+        for (const QString &n : themes.entryList({QStringLiteral("Felt Tip*"), QStringLiteral("felt*")}))
+            themes.remove(n);
+    }
+
+    void chromePluginEditorPaint() {
+        // A display list as the bridge hands it over: a red fill, a
+        // picture uploaded and drawn, words.
+        rust::Vec<af2::PeOp> ops;
+        auto op = [](uint8_t kind) {
+            af2::PeOp o;
+            o.kind = kind;
+            o.id = 0;
+            return o;
+        };
+        af2::PeOp fill = op(0);
+        for (float v : {10.f, 10.f, 50.f, 30.f, 0.f, 0.f, 0.f, 0.f})
+            fill.f.push_back(v);
+        fill.colors.push_back(0xFFFF0000u);
+        ops.push_back(std::move(fill));
+        af2::PeOp up = op(10);
+        up.id = 7;
+        up.f.push_back(2);
+        up.f.push_back(2);
+        for (int i = 0; i < 4; ++i)
+            for (uint8_t b : {uint8_t(0), uint8_t(0), uint8_t(255), uint8_t(255)})
+                up.bytes.push_back(b);
+        ops.push_back(std::move(up));
+        af2::PeOp pic = op(11);
+        pic.id = 7;
+        for (float v : {60.f, 10.f, 90.f, 30.f, 0.f, 0.f, 1.f, 1.f})
+            pic.f.push_back(v);
+        pic.colors.push_back(0xFFFFFFFFu);
+        ops.push_back(std::move(pic));
+        af2::PeOp text = op(9);
+        text.id = 1 | (1 << 8);
+        for (float v : {50.f, 45.f, 10.f})
+            text.f.push_back(v);
+        text.colors.push_back(0xFF000000u);
+        text.text = "Drive";
+        ops.push_back(std::move(text));
+        QImage img(200, 120, QImage::Format_ARGB32);
+        img.fill(Qt::white);
+        QHash<quint32, QImage> images;
+        {
+            QPainter p(&img);
+            PluginEditorView::paintOps(p, ops, QPointF(0, 0), 2.0, images);
+        }
+        QCOMPARE(img.pixelColor(60, 40), QColor(Qt::red)); // (30, 20) at twice the size
+        QCOMPARE(img.pixelColor(150, 40), QColor(Qt::blue));
+        QVERIFY(images.contains(7));
+        bool ink = false;
+        for (int x = 80; x < 120; ++x)
+            ink |= img.pixelColor(x, 90).lightness() < 128;
+        QVERIFY(ink); // the words, centred at (100, 90)
+    }
+    // --- end chrome
+
+    // --- media: the Video panel and video row (video.rs), the Visualizer (visualizer.rs)
+    // A two-second test picture with a tone, made with the installed
+    // ffmpeg (as upstream, video needs one on this system); "" without.
+    QString makeVideo() {
+        const QString exe = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+        if (exe.isEmpty())
+            return {};
+        const QString out = m_dir.filePath(QStringLiteral("film.mp4"));
+        if (QFile::exists(out))
+            return out;
+        QProcess p;
+        p.start(exe, {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=10:duration=2", "-f", "lavfi",
+                      "-i", "sine=frequency=440:duration=2", "-shortest", "-pix_fmt", "yuv420p", out});
+        if (!p.waitForFinished(30000) || p.exitCode() != 0)
+            return {};
+        return out;
+    }
+
+    void mediaVideoTrackRowAndPanel() {
+        const QString film = makeVideo();
+        if (film.isEmpty())
+            QSKIP("no ffmpeg here to make (and decode) a video");
+        QVERIFY(m_win->openFile(film));
+        const int doc = s()->currentIndex();
+        // In the Waveform editor the panel shows the open video at the cursor.
+        auto *dock = m_win->findChild<QDockWidget *>("VideoDock");
+        QVERIFY(dock);
+        dock->show();
+        dock->raise();
+        auto *panel = dock->findChild<VideoPanel *>();
+        QVERIFY(panel);
+        s()->setCursor(1.0);
+        QVERIFY(QTest::qWaitFor([&] { panel->tick(); return !panel->frame().isNull(); }, 8000));
+        QVERIFY(panel->note().isEmpty());
+        // Put on a track, it becomes the session's video at the clip's start.
+        key(Qt::Key_2, Qt::AltModifier);
+        QVERIFY(pr()->addFileClip(doc, 0, 1.0));
+        QApplication::processEvents();
+        af2::MtVideo v = s()->editor().mt_video();
+        QVERIFY(v.present && v.shown);
+        QCOMPARE(v.start, 1.0);
+        auto *lane = m_win->multitrack()->findChild<VideoLane *>();
+        auto *head = m_win->multitrack()->findChild<VideoHead *>();
+        auto *strip = m_win->multitrack()->findChild<QToolButton *>("StripVideo");
+        QVERIFY(lane && head && strip);
+        QVERIFY(lane->isVisible() && head->isVisible() && strip->isVisible() && strip->isChecked());
+        // Its thumbnails along the row.
+        QVERIFY(QTest::qWaitFor([&] { return lane->thumbCount() > 0; }, 8000));
+        // The panel follows the playhead, less where the video starts;
+        // before it: the first picture, dimmed.
+        pr()->setCursor(0.5);
+        QVERIFY(QTest::qWaitFor([&] { panel->tick(); return !panel->frame().isNull(); }, 8000));
+        shot("video-row");
+        // Dragging the row moves it, one undo step, never before 0.
+        m_win->multitrack()->timeView()->setRange(0, 10);
+        QApplication::processEvents();
+        const int px = lane->width() / 10; // a second
+        drag(lane, QPoint(px * 2, 15), QPoint(px * 4, 15));
+        v = s()->editor().mt_video();
+        QVERIFY2(std::abs(v.start - 3.0) < 0.15, qPrintable(QString::number(v.start)));
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Move Video"));
+        drag(lane, QPoint(px * 5, 15), QPoint(1, 15));
+        QCOMPARE(s()->editor().mt_video().start, 0.0);
+        // The strip's button hides the row (the panel still plays it).
+        strip->click();
+        QApplication::processEvents();
+        QVERIFY(!s()->editor().mt_video().shown);
+        QVERIFY(!lane->isVisible() && !strip->isChecked());
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Hide Video Track"));
+        strip->click();
+        QApplication::processEvents();
+        QVERIFY(lane->isVisible());
+        // The cross takes it out of the session; its sound stays.
+        QTest::mouseClick(head, Qt::LeftButton, {}, head->crossRect().center());
+        QApplication::processEvents();
+        QVERIFY(!s()->editor().mt_video().present);
+        QVERIFY(!lane->isVisible() && !strip->isVisible());
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Remove Video"));
+        QCOMPARE(pr()->clips().size(), 1);
+        QVERIFY(QTest::qWaitFor([&] { panel->tick(); return !panel->note().isEmpty(); }, 2000));
+    }
+
+    void mediaVideoPanelScalesAndNotes() {
+        // Nothing to show: it says how to get a picture.
+        auto *dock = m_win->findChild<QDockWidget *>("VideoDock");
+        QVERIFY(dock);
+        dock->show();
+        dock->raise();
+        auto *panel = dock->findChild<VideoPanel *>();
+        QVERIFY(panel);
+        panel->tick();
+        QCOMPARE(panel->note(), QStringLiteral("Put a video file in a session, or open one in the Waveform editor"));
+        // The decoding scale: one of three, kept.
+        QList<QToolButton *> scales;
+        for (QToolButton *b : panel->findChildren<QToolButton *>())
+            if (b->text().endsWith(QLatin1Char('x')))
+                scales << b;
+        QCOMPARE(scales.size(), 3);
+        QCOMPARE(scales[0]->text(), QStringLiteral("1x"));
+        scales[2]->click();
+        QVERIFY(scales[2]->isChecked() && !scales[1]->isChecked());
+        VideoPanel other(s());
+        QList<QToolButton *> again;
+        for (QToolButton *b : other.findChildren<QToolButton *>())
+            if (b->text().endsWith(QLatin1Char('x')))
+                again << b;
+        QVERIFY(again.size() == 3 && again[2]->isChecked());
+        scales[1]->click();
+        // Window > Video and Window > Visualizer.
+        QStringList titles;
+        for (QDockWidget *d : m_win->findChildren<QDockWidget *>())
+            titles << d->toggleViewAction()->text();
+        QVERIFY(titles.contains(QStringLiteral("Video")) && titles.contains(QStringLiteral("Visualizer")));
+    }
+
+    void mediaVisualizerDrawsEveryLook() {
+        auto *dock = m_win->findChild<QDockWidget *>("VisualizerDock");
+        QVERIFY(dock);
+        dock->setFloating(true);
+        dock->resize(420, 320);
+        dock->show();
+        dock->raise();
+        auto *viz = dock->findChild<VisualizerPanel *>();
+        QVERIFY(viz);
+        auto *look = viz->findChild<QComboBox *>("VizLook");
+        auto *colors = viz->findChild<QComboBox *>("VizColors");
+        auto *fps = viz->findChild<QComboBox *>("VizFps");
+        QVERIFY(look && colors && fps);
+        QCOMPARE(look->count(), 9);
+        QCOMPARE(look->itemText(0), QStringLiteral("Lava Lamp"));
+        QVERIFY(look->findText(QStringLiteral("Ragdoll")) >= 0 && look->findText(QStringLiteral("Starfield")) >= 0);
+        QCOMPARE(colors->itemText(0), QStringLiteral("Theme colors"));
+        QCOMPARE(fps->count(), 3);
+        // Stopped, it moves gently: every look draws pictures that change.
+        for (int i = 0; i < look->count(); ++i) {
+            look->setCurrentIndex(i);
+            Q_EMIT look->activated(i);
+            QImage first;
+            QVERIFY(QTest::qWaitFor([&] { first = viz->picture().copy(); return !first.isNull(); }, 3000));
+            QVERIFY2(QTest::qWaitFor([&] { return viz->picture() != first; }, 3000), qPrintable(look->itemText(i)));
+        }
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+            viz->grab().save(dir + QStringLiteral("/visualizer.png"));
+        // Ragdoll can be grabbed: a hand over the picture.
+        QCOMPARE(look->currentText(), QStringLiteral("Ragdoll"));
+        const QPoint mid = viz->pictureRect().center();
+        QTest::mouseMove(viz, mid);
+        QCOMPARE(viz->cursor().shape(), Qt::OpenHandCursor);
+        // Its choices are kept.
+        colors->setCurrentIndex(colors->findText(QStringLiteral("Fire")));
+        Q_EMIT colors->activated(colors->currentIndex());
+        VisualizerPanel again(s());
+        QCOMPARE(again.findChild<QComboBox *>("VizColors")->currentText(), QStringLiteral("Fire"));
+        QCOMPARE(again.findChild<QComboBox *>("VizLook")->currentText(), QStringLiteral("Ragdoll"));
+        look->setCurrentIndex(0);
+        Q_EMIT look->activated(0);
+        colors->setCurrentIndex(0);
+        Q_EMIT colors->activated(0);
+    }
+    // --- end media
+
+    // --- sessions: backups and Restore From Backup, Export Session Audio and
+    // archives, session clips, the .otio copy, New Multitrack Session
+    void sessionsNewMultitrackSessionDialog() {
+        const QString folder = m_dir.filePath("new sessions");
+        QSettings().setValue("newSession/folder", folder);
+        QSettings().setValue("newSession/rate", 48000);
+        QSettings().setValue("newSession/mix", "2.0");
+        bool seen = false;
+        sessionsOnModal("NewSessionDialog", [&](QDialog *d) {
+            seen = true;
+            auto *name = d->findChild<QLineEdit *>("NewSessionName");
+            QCOMPARE(name->text(), QStringLiteral("Untitled Session"));
+            QVERIFY(d->findChild<QLabel *>("NewSessionTarget")->text().startsWith("Saved in"));
+            sessionsShot(d, "sessions-new");
+            name->setText("Band Demo");
+            auto *rate = d->findChild<QComboBox *>("NewSessionRate");
+            rate->setCurrentIndex(rate->findData(44100));
+            auto *mix = d->findChild<QComboBox *>("NewSessionMix");
+            QCOMPARE(mix->itemText(0), tr("Stereo"));
+            QVERIFY(mix->findData("5.1") >= 0);
+            d->accept();
+        });
+        QAction *a = nullptr;
+        for (QAction *x : m_win->findChildren<QAction *>())
+            if (x->property("af2Cmd").toString() == "NewSession")
+                a = x;
+        QVERIFY(a);
+        a->trigger();
+        QVERIFY(seen);
+        // Made in its own folder and saved there at once.
+        const QString file = folder + "/Band Demo/Band Demo.audfrm";
+        QVERIFY(QFileInfo::exists(file));
+        QCOMPARE(QFileInfo(pr()->path()).absoluteFilePath(), QFileInfo(file).absoluteFilePath());
+        QCOMPARE(pr()->rate(), 44100);
+        QCOMPARE(pr()->name(), QStringLiteral("Band Demo"));
+        QVERIFY(s()->isMultitrack());
+        QCOMPARE(QSettings().value("newSession/rate").toInt(), 44100);
+    }
+
+    void sessionsRestoreFromBackup() {
+        multitrackWithClip();
+        QDir().mkpath(m_dir.filePath("backed"));
+        const QString file = m_dir.filePath("backed/Show.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(file, &err), qPrintable(err));
+        const int tracks = pr()->tracks().size();
+        pr()->addTrack(false);
+        QVERIFY2(pr()->save(file, &err), qPrintable(err));
+        QVERIFY(QFileInfo(m_dir.filePath("backed/Backups")).isDir());
+        // File > Restore From Backup: on for a saved session.
+        auto *restore = m_win->findChild<QAction *>("RestoreBackup");
+        QVERIFY(restore);
+        bool listed = false;
+        sessionsOnModal("RestoreBackupDialog", [&](QDialog *d) {
+            auto *list = d->findChild<QTreeWidget *>("RestoreBackupList");
+            listed = list && list->topLevelItemCount() == 1;
+            sessionsShot(d, "sessions-restore");
+            if (auto *open = d->findChild<QPushButton *>("RestoreBackupOpen"))
+                open->click();
+            else
+                d->reject();
+        });
+        restore->trigger();
+        QVERIFY(listed);
+        // Opened as a new session that has never been saved.
+        QVERIFY(pr()->name().endsWith(QStringLiteral("(restored)")));
+        QVERIFY(pr()->path().isEmpty());
+        QVERIFY(pr()->isDirty());
+        QCOMPARE(pr()->tracks().size(), tracks);
+        QCOMPARE(pr()->clips().size(), 1);
+        QVERIFY(pr()->sessionCount() >= 2);
+        // No backups yet: the dialog says how they are made instead of a list.
+        RestoreBackupDialog empty(file, {}, m_win);
+        QVERIFY(!empty.findChild<QTreeWidget *>("RestoreBackupList"));
+    }
+
+    void sessionsExportAudioAndArchive() {
+        multitrackWithClip();
+        QDir().mkpath(m_dir.filePath("arc"));
+        const QString file = m_dir.filePath("arc/Mix Demo.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(file, &err), qPrintable(err));
+        auto *exportAudio = m_win->findChild<QAction *>("ExportSessionAudio");
+        QVERIFY(exportAudio);
+        QVERIFY(m_win->findChild<QAction *>("ExportOtio"));
+        bool seen = false;
+        sessionsOnModal("ExportSessionAudioDialog", [&](QDialog *d) {
+            seen = true;
+            auto *dlg = static_cast<ExportSessionAudioDialog *>(d);
+            QCOMPARE(QFileInfo(dlg->folder()).absoluteFilePath(), QFileInfo(m_dir.filePath("arc")).absoluteFilePath());
+            auto *arc = d->findChild<QCheckBox *>("ExportArchive");
+            arc->setChecked(true);
+            sessionsShot(d, "sessions-export");
+            d->findChild<QPushButton *>("ExportSessionAudioGo")->click();
+        });
+        exportAudio->trigger();
+        QVERIFY(seen);
+        SessionFiles *files = SessionFiles::of(m_win);
+        QVERIFY(QTest::qWaitFor([&] { return !files->isJobRunning(0) && !files->isJobRunning(1) &&
+                                             QFileInfo::exists(m_dir.filePath("arc/Mix Demo.audarc")); },
+                                20000));
+        QVERIFY(QFileInfo(m_dir.filePath("arc/Recordings")).isDir());
+        // Opening the archive unpacks it beside it and opens its session.
+        QVERIFY(m_win->openSession(m_dir.filePath("arc/Mix Demo.audarc")));
+        QCOMPARE(QFileInfo(pr()->path()).absoluteFilePath(),
+                 QFileInfo(m_dir.filePath("arc/Mix Demo/session.audfrm")).absoluteFilePath());
+        QCOMPARE(pr()->clips().size(), 1);
+        // The .otio copy.
+        const QByteArray otio = m_dir.filePath("arc/Mix Demo.otio").toUtf8();
+        s()->editor().sess_export_otio(rust::Str(otio.constData(), static_cast<size_t>(otio.size())), true);
+        QVERIFY(QFileInfo::exists(m_dir.filePath("arc/Mix Demo.otio")));
+    }
+
+    void sessionsSessionClips() {
+        multitrackWithClip();
+        QDir().mkpath(m_dir.filePath("linked"));
+        const QString inner = m_dir.filePath("linked/Inner.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(inner, &err), qPrintable(err));
+        pr()->newSession();
+        QVERIFY2(pr()->save(m_dir.filePath("linked/Host.audfrm"), &err), qPrintable(err));
+        QVERIFY(m_win->findChild<QAction *>("InsertSessionClip"));
+        // A session file dropped on the lanes goes in as a session clip; the
+        // rest are left to open as files.
+        const QStringList rest = SessionFiles::of(m_win)->takeDroppedSessions({inner, m_wav}, 0, 1.0);
+        QCOMPARE(rest, QStringList{m_wav});
+        QVERIFY(QTest::qWaitFor([&] { return pr()->clips().size() == 1; }, 20000));
+        const MtClip c = pr()->clips()[0];
+        QCOMPARE(c.name, QStringLiteral("Inner"));
+        QVERIFY(std::abs(c.start - 1.0) < kEps);
+        QVERIFY(SessionFiles::of(m_win)->isSessionClip(c.id));
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Insert Session as Clip"));
+        QVERIFY(QFileInfo(m_dir.filePath("linked/Linked Sessions")).isDir());
+    }
+    // --- end sessions
+
+    // --- mixwin: the Inspector (inspector.rs), the Piano Roll on upstream's
+    // piano_snap / drum_roll / piano_tune, Spatialize to Surround's words
+    void mixwinInspector() {
+        multitrackWithClip();
+        auto *dock = m_win->findChild<QDockWidget *>("InspectorDock");
+        QVERIFY(dock);
+        QVERIFY(dock->isHidden()); // in no workspace: opened from the menu, as upstream's window
+        auto *ins = m_win->findChild<Inspector *>();
+        QVERIFY(ins);
+        pr()->selectTrack(-1);
+        QApplication::processEvents();
+        QCOMPARE(ins->track(), quint64(0));
+        QVERIFY(!ins->findChild<QWidget *>("InspectorShowMaster"));
+        QVERIFY(ins->findChild<QSlider *>("Inspector:Master"));
+        // A track: its name, and one drag of Volume is one undo step.
+        const quint64 id = pr()->tracks()[0].id;
+        pr()->selectTrack(static_cast<qint64>(id));
+        QApplication::processEvents();
+        QCOMPARE(ins->track(), id);
+        auto *name = ins->findChild<QLineEdit *>("InspectorName");
+        QVERIFY(name);
+        QCOMPARE(name->text(), pr()->tracks()[0].name);
+        auto *vol = ins->findChild<QSlider *>("Inspector:Volume");
+        QVERIFY(vol);
+        const int steps = static_cast<int>(s()->undoLabels().size());
+        vol->setSliderDown(true);
+        vol->setValue(vol->value() - 100);
+        vol->setValue(vol->value() - 100);
+        vol->setSliderDown(false);
+        QVERIFY(pr()->tracks()[0].volumeDb < -5);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Track level"));
+        QCOMPARE(static_cast<int>(s()->undoLabels().size()), steps + 1);
+        // Pan reads as the port's other pan controls.
+        auto *pan = ins->findChild<QSlider *>("Inspector:Pan");
+        QVERIFY(pan);
+        // Sends: with a bus there is something to send to.
+        QVERIFY(!ins->findChild<QWidget *>("InspectorAddSend"));
+        pr()->addTrack(true);
+        pr()->selectTrack(static_cast<qint64>(id));
+        QApplication::processEvents();
+        QVERIFY(ins->findChild<QWidget *>("InspectorAddSend"));
+        // Open Rack: the Effects panel shows.
+        auto *open = ins->findChild<QPushButton *>("InspectorOpenRack");
+        QVERIFY(open);
+        open->click();
+        QVERIFY(m_win->findChild<QDockWidget *>("RackDock")->isVisible() ||
+                !m_win->findChild<QDockWidget *>("RackDock")->isHidden());
+        // Show Master: back to the master view.
+        qobject_cast<QAbstractButton *>(ins->findChild<QWidget *>("InspectorShowMaster"))->click();
+        QApplication::processEvents();
+        QCOMPARE(ins->track(), quint64(0));
+        // A MIDI track: its instrument and the built-in synth's waves.
+        const quint64 midi = pr()->addMidiTrack();
+        pr()->selectTrack(static_cast<qint64>(midi));
+        QApplication::processEvents();
+        QVERIFY(ins->findChild<QWidget *>("InspectorInstrument"));
+        auto *square = qobject_cast<QAbstractButton *>(ins->findChild<QWidget *>("InspectorWaveSquare"));
+        QVERIFY(square);
+        square->click();
+        QCOMPARE(QString::fromStdString(std::string(s()->editor().mt_synth_get(midi, "wave"))).toLower(),
+                 QStringLiteral("square"));
+    }
+
+    void mixwinPianoSnapDrumsTuning() {
+        multitrackWithClip();
+        const quint64 midi = pr()->addMidiTrack();
+        const int row = static_cast<int>(pr()->tracks().size()) - 1;
+        QApplication::processEvents();
+        QTest::mouseDClick(lanes(), Qt::LeftButton, {}, at(0.5, row));
+        auto *roll = m_win->findChild<PianoRoll *>();
+        PianoGrid *g = roll->grid();
+        g->resize(700, 400);
+        g->showPitch(60);
+        // Upstream's snap values: Step by default, Beat steps by a beat,
+        // Ctrl+G goes to the next value.
+        QCOMPARE(roll->snap(), static_cast<int>(af2::piano_snap_default()));
+        QCOMPARE(roll->gridStep(), 0.25);
+        QVERIFY(roll->findChild<QToolButton *>("PianoSnap"));
+        roll->setSnap(13); // Beat
+        QCOMPARE(roll->gridStep(), 1.0);
+        QCOMPARE(roll->placed(1.7, true, false, {}), 1.0);
+        QCOMPARE(roll->placed(1.7, false, false, {}), 2.0);
+        QCOMPARE(roll->placed(1.7, false, true, {}), 1.7);
+        g->setFocus();
+        QTest::keyClick(g, Qt::Key_G, Qt::ControlModifier);
+        QCOMPARE(roll->snap(), static_cast<int>(af2::piano_snap_cycled(13, false)));
+        roll->setSnap(af2::piano_snap_default());
+        // The tuning lane: a note dragged up is tuned sharp, one step.
+        QTest::mouseClick(g, Qt::LeftButton, {}, QPointF(g->beatToX(1.0), g->pitchToY(60) + 4).toPoint());
+        QCOMPARE(g->notes().size(), 1);
+        roll->setLane(-3);
+        const int x = static_cast<int>(g->beatToX(1.0)) + 2;
+        const int mid = g->height() - PianoGrid::kLaneH / 2;
+        drag(g, QPoint(x, mid), QPoint(x, g->height() - PianoGrid::kLaneH + 4));
+        QVERIFY(g->notes()[0].cents > 0);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Note tuning"));
+        // A drum kit: the Drums view, rows named by the kit.
+        QVERIFY(!roll->drumView());
+        QVERIFY(s()->editor().mt_set_drum_kit(midi, 0));
+        pr()->notifyEdited();
+        QApplication::processEvents();
+        QVERIFY(roll->drumView());
+        QVERIFY(g->drums());
+        const rust::Vec<af2::DrumRowInfo> rows = s()->editor().mt_drum_rows(roll->clip(), false);
+        QVERIFY(!rows.empty());
+        QCOMPARE(g->keysW(), PianoGrid::kDrumKeysW);
+    }
+
+    void mixwinWordsAsUpstream() {
+        // Spatialize to Surround: upstream's sections and Reset.
+        SpatializeDialog dlg(s(), m_win);
+        QStringList titles;
+        for (QGroupBox *b : dlg.findChildren<QGroupBox *>())
+            titles << b->title();
+        for (const char *t : {"Spot", "Centre", "Low frequencies", "Height", "Tone"})
+            QVERIFY2(titles.contains(QLatin1String(t)), t);
+        dlg.setLayout("7.1.4");
+        QVERIFY(dlg.apply());
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Spatialize to 7.1.4"));
+        s()->undo();
+        // Clip Properties: upstream's words.
+        multitrackWithClip();
+        ClipPropertiesDialog clip(pr(), pr()->clips()[0].id, m_win);
+        QCOMPARE(clip.findChild<QCheckBox *>("ClipReverse")->text(), QStringLiteral("Reverse"));
+        QCOMPARE(clip.findChild<QCheckBox *>("ClipLock")->text(), QStringLiteral("Lock in Time"));
+    }
+    // --- end mixwin
 };
 
 QTEST_MAIN(GuiTests)

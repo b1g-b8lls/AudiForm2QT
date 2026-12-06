@@ -8,6 +8,8 @@
 #include "Project.h"
 #include "Session.h"
 #include "fx/PluginFace.h"
+#include "fx/PluginEditorView.h" // --- chrome: native plug-ins' own panels
+#include <QScreen>
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -39,6 +41,19 @@ PluginControlsDialog::PluginControlsDialog(Session *session, Project *project, i
     v->addWidget(buttons);
     const int cols = std::clamp(m_face->property("cols").toInt(), 4, 6);
     resize(std::max(380, cols * 104 + 60), std::min(640, 220 + (m_face->controlCount() + cols - 1) / std::max(cols, 1) * 92));
+    // --- chrome: a plug-in's own panel at its preferred zoom, within the
+    // screen (upstream plugin_editor.rs window_size).
+    if (auto *view = m_face->findChild<PluginEditorView *>()) {
+        QSize want = view->sizeHint();
+        if (const QScreen *sc = screen()) {
+            const QSize room = sc->availableSize() * 0.9 - QSize(40, 170);
+            const double k = std::min({1.0, room.width() / double(std::max(1, want.width())),
+                                       room.height() / double(std::max(1, want.height()))});
+            want = QSize(int(want.width() * std::max(0.1, k)), int(want.height() * std::max(0.1, k)));
+        }
+        resize(want + QSize(40, 170));
+    }
+    // --- end chrome
 }
 
 int PluginControlsDialog::controlCount() const { return m_face->controlCount(); }

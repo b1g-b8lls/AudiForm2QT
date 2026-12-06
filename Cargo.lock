@@ -200,11 +200,16 @@ name = "af2_upstream_app"
 version = "0.1.0"
 dependencies = [
  "af2-core",
+ "af2-dsp",
  "af2-engine",
+ "af2-interop",
+ "af2-io",
+ "af2-osdecode",
  "af2-vst3",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

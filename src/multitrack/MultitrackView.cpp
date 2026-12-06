@@ -29,6 +29,7 @@
 #include "views/TimeView.h"
 #include "views/WheelInput.h"
 #include "multitrack/Snapping.h"
+#include "sessions/SessionFiles.h" // --- sessions: session clips
 
 namespace {
 // Room under the last track.
@@ -1064,6 +1065,10 @@ void MultitrackView::mouseDoubleClickEvent(QMouseEvent *e) {
         return;
     }
     if (h.hit != Hit::None) {
+        // --- sessions: a session clip opens its session (upstream multitrack.rs)
+        if (auto *files = SessionFiles::forWidget(this); files && files->openClipSession(m_clips[h.clip].id))
+            return;
+        // --- end sessions
         Q_EMIT openClip(m_clips[h.clip].id);
         return;
     }
@@ -1145,6 +1150,15 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
         const MtClip c = m_clips[h.clip];
         if (!c.selected)
             p->selectClip(static_cast<qint64>(c.id));
+        // --- sessions: a session clip's session (upstream lane_menu.rs clip_items)
+        if (auto *files = SessionFiles::forWidget(this); files && files->isSessionClip(c.id)) {
+            menu.addAction(tr("Open Session"), this, [files, c] { files->openClipSession(c.id); })
+                ->setToolTip(tr("The session this clip stands in for; saving it updates the clip"));
+            menu.addAction(tr("Render Session Again"), this, [files, c] { files->renderAgain(c.id); })
+                ->setToolTip(tr("Renders that session's mix now (as it is here when it's open, unsaved edits included)"));
+            menu.addSeparator();
+        }
+        // --- end sessions
         menu.addAction(tr("Clip Properties…"), this, [this, p, c] {
             ClipPropertiesDialog dlg(p, c.id, this);
             dlg.exec();

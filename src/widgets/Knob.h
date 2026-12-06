@@ -7,6 +7,10 @@
 
 class QLabel;
 
+// A pan of -100..100 as text: "C" at the centre, else "L50" / "R50" (as
+// upstream's mixer pan knob, multitrack.rs pan_knob, writes it).
+QString panText(int v);
+
 // A small dial, as upstream's track headers have (track_views.rs dial):
 // drag up or down (Shift: finer), the wheel steps, double-click goes back
 // to the default. With a value label beside it when given one.

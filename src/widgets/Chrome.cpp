@@ -5,6 +5,7 @@
 #include "chrome/Skin.h" // the skin's bevels and bars
 #include "chrome/Backlit.h" // retro: backlit buttons
 #include "chrome/Retro.h" // retro: the win95 chrome
+#include "chrome/Marker.h" // --- chrome: felt-tip pen buttons (upstream marker.rs)
 #include "Theme.h"
 
 #include <QApplication>
@@ -631,7 +632,9 @@ QFrame#RackLine { border: none; border-top: 1px solid %3; max-height: 1px; }
            // The skin's bevels, bars, clock and tabs (src/chrome/Skin).
            + Skin::styleSheet()
            // Retro: the Analog theme's smoky plastic buttons (src/chrome/Backlit).
-           + Backlit::styleSheet();
+           + Backlit::styleSheet()
+           // --- chrome: a marker theme's paper and ink (src/chrome/Marker)
+           + MarkerChrome::styleSheet();
 }
 
 void installDockChrome(QMainWindow *window) { new DockChrome(window); }
