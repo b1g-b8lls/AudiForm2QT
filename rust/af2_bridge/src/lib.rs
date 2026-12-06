@@ -170,6 +170,10 @@ use spec_zoom::{
     spectral_zoom_wheel, spectral_zoomed,
 };
 // --- end chrome
+// --- p2-instr: the Instrument window's model row (src/dialogs/InstrumentDialog)
+mod synth_win;
+use synth_win::{synth_model_blurbs, synth_model_groups};
+// --- end p2-instr
 
 #[cxx::bridge(namespace = "af2")]
 #[allow(clippy::too_many_arguments)]
@@ -1913,6 +1917,14 @@ mod ffi {
         /// A3 at sustain (two cycles of its lowest part), then the same
         /// with the filter wide open, each half the vector.
         fn mt_synth_preview(&self, track: u64) -> Vec<f32>;
+        // --- p2-instr: the Instrument window's model row
+        /// Each synth model's description, and the heading the model
+        /// picker lists it under, in `synth_models` order.
+        fn synth_model_blurbs() -> Vec<String>;
+        fn synth_model_groups() -> Vec<String>;
+        /// Whether the track's synth differs from its model as it comes.
+        fn mt_synth_model_edited(&self, track: u64) -> bool;
+        // --- end p2-instr
         fn mt_tempo_changes(&self) -> Vec<TempoChangeInfo>;
         fn mt_tempo_add_change(&mut self, bar: u32) -> i32;
         /// Change `i` (-1: the start).
@@ -2336,6 +2348,12 @@ mod ffi {
         fn sess_sample_rates(self: &Editor) -> Vec<u32>;
         fn sess_mix_layouts(self: &Editor) -> Vec<String>;
         fn sess_templates(self: &Editor) -> Vec<String>;
+        // --- p2-tmpl: File > Save as Session Template
+        /// `<data>/templates`, made if missing.
+        fn sess_templates_dir(self: &Editor) -> String;
+        /// The session written as a template at `path`; the toast.
+        fn sess_save_template(self: &mut Editor, path: &str) -> Result<String>;
+        // --- end p2-tmpl
         fn sess_folder_name(self: &Editor, name: &str) -> String;
         /// Makes the session; the file to save it to (in its new folder).
         fn sess_new_session(
@@ -2486,6 +2504,10 @@ pub struct Editor {
     /// until then it still says playing: code that stops and then moves the
     /// cursor ("restart from there while playing") would start it again.
     stop_sent: bool,
+    /// The file's length when it started playing in the Waveform editor:
+    /// an edit while playing moves the stop at its end (upstream's
+    /// follow_end).
+    wave_play_end: Option<f64>,
     engine_error: String,
     docs: Vec<Doc>,
     current: Option<usize>,
@@ -2528,6 +2550,7 @@ fn new_editor() -> Box<Editor> {
         engine,
         engine_error,
         stop_sent: false,
+        wave_play_end: None,
         docs: Vec::new(),
         current: None,
         clipboard: None,
@@ -2674,12 +2697,28 @@ impl Editor {
         true
     }
 
-    /// After an edit: playback stops (the audio under it changed) and the
-    /// engine gets the new audio.
+    /// After an edit of the file. Playing carries on, as upstream's: the
+    /// engine takes the new audio where it is, and a stop (or a loop of
+    /// the whole file) at the old end moves to the new one. A recording,
+    /// a preview or an audition still rendering stops, as before.
     pub(crate) fn edited(&mut self, changed: bool) -> bool {
         if changed {
-            self.stop();
-            self.refresh_program();
+            let keep = !self.multitrack
+                && self.is_playing()
+                && !self.is_recording()
+                && !self.is_previewing()
+                && self.spec.pending_play.is_none();
+            if !keep {
+                self.stop();
+                self.refresh_program();
+            } else if !self.refresh_program() {
+                self.stop();
+            } else {
+                let len = self.duration();
+                if let (Some(old), Some(e)) = (self.wave_play_end.replace(len), &mut self.engine) {
+                    e.follow_end(old, len, true);
+                }
+            }
         }
         changed
     }
@@ -3027,6 +3066,7 @@ impl Editor {
         if let Some(e) = &mut self.engine {
             e.play(from, to, looping, len);
         }
+        self.wave_play_end = (!self.multitrack).then_some(len);
         if self.multitrack {
             // A restart (the cursor moved while playing) ends the pass so far.
             self.auto_stop();
@@ -3082,6 +3122,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         engine: None,
         engine_error: String::new(),
         stop_sent: false,
+        wave_play_end: None,
         docs: Vec::new(),
         current: None,
         clipboard: None,

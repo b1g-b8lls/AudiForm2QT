@@ -3,7 +3,8 @@
 // Adapted from AudiForm 2's app/src/sessions.rs (Restore From Backup),
 // app/src/archive.rs (Export Session Audio, session archives),
 // app/src/linked.rs (session clips), app/src/session_save.rs (the .otio
-// copy) and app/src/new_dialogs.rs (New Multitrack Session).
+// copy), app/src/new_dialogs.rs (New Multitrack Session) and
+// app/src/ui.rs (the File menu's templates).
 #pragma once
 
 #include <QObject>
@@ -39,12 +40,22 @@ public:
     QAction *addRestore(QMenu *m);
     // File menu: Export Session Audio and the .otio copy (after Export Mixdown).
     void addExports(QMenu *m);
+    // File menu: New Session from Template (after New Multitrack Session):
+    // the templates, each opening the New Session dialog with it chosen,
+    // and Open Templates Folder.
+    QMenu *addTemplatesMenu(QMenu *m);
+    // File menu: Save as Session Template... (after Save Session As).
+    QAction *addSaveTemplate(QMenu *m);
     // Multitrack menu: Insert Session as Clip.
     QAction *addInsertSessionClip(QMenu *m);
 
     // File > New Multitrack Session...: the dialog, then the session made,
     // in its own folder and saved there at once.
-    void newSession();
+    void newSession(const QString &templ = QString());
+    // File > Save as Session Template...: asks for the name in the
+    // templates folder, then writes the session there (upstream's
+    // save_template: tracks, levels, clips, markers).
+    void saveTemplate();
     void restoreFromBackup();
     void exportSessionAudio();
     void exportOtio();

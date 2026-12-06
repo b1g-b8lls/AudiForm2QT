@@ -438,10 +438,12 @@ void MainWindow::buildFileMenu() {
                [this] { SessionFiles::of(this)->newSession(); })
         ->setProperty("af2Cmd", QStringLiteral("NewSession"));
     // --- end sessions
+    SessionFiles::of(this)->addTemplatesMenu(m); // --- p2-tmpl: New Session from Template // --- end p2-tmpl
     menuAction(m, tr("Open Session…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_O), this, [this] { chooseSession(); });
     m_multiOnly << menuAction(m, tr("Save Session"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S), this,
                               [this] { saveSession(false); });
     m_multiOnly << menuAction(m, tr("Save Session As…"), {}, this, [this] { saveSession(true); });
+    SessionFiles::of(this)->addSaveTemplate(m); // --- p2-tmpl: Save as Session Template // --- end p2-tmpl
     SessionFiles::of(this)->addRestore(m); // --- sessions: Restore From Backup
     menuAction(m, tr("Export C&hapters…"), {}, this, [this] { exportChapters(); })->setObjectName("ExportChapters");
     m_multiOnly << menuAction(m, tr("Export &Mixdown…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,

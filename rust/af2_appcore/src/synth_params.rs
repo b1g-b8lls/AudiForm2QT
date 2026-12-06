@@ -96,7 +96,13 @@ pub fn params() -> Vec<Param> {
         num!("LFO", "lpwm", "PWM", "ext.lfo_pwm", 0.0, 0.45, 0.0, false),
         num!("LFO", "lamp", "Amp", "ext.lfo_amp", 0.0, 1.0, 0.0, false),
         Param { section: "Voice", key: "mode", label: "Mode", path: "ext.mode", kind: Choice(&["Poly", "Mono", "Legato"]) },
+        // --- p2-instr: upstream's Voices and Unison dials
+        Param { section: "Voice", key: "voices", label: "Voices", path: "ext.voices", kind: Int(1, af2_core::synth_model::MAX_VOICES as i64) },
+        // --- end p2-instr
         num!("Voice", "glide", "Glide", "ext.glide", 0.0, 2.0, 0.0, false),
+        // --- p2-instr
+        Param { section: "Voice", key: "unison", label: "Unison", path: "ext.unison", kind: Int(1, af2_core::synth_model::MAX_UNISON as i64) },
+        // --- end p2-instr
         num!("Voice", "spread", "Spread", "ext.spread", 0.0, 60.0, 15.0, false),
         num!("Voice", "width", "Width", "ext.width", 0.0, 1.0, 0.5, false),
         num!("Voice", "bend", "Bend Range", "ext.bend_range", 0.0, 24.0, 2.0, false),

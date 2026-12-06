@@ -117,8 +117,6 @@ All of AudiForm 2's features are in, but a few details still differ:
   AudiForm 2's own plug-in host. On Linux and macOS the plug-in manager says
   so.
 - **No installers or packages yet**, only building from source.
-- **The Instrument window** lays its controls out in a simple column instead of
-  AudiForm 2's panels of dials.
 - **Small visual differences:**
   - some effect windows and theme effects are close approximations;
   - on themes with a background picture, a few panels still paint a solid

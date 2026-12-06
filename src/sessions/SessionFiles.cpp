@@ -3,11 +3,13 @@
 // Adapted from AudiForm 2's app/src/sessions.rs (Restore From Backup),
 // app/src/archive.rs (Export Session Audio, session archives),
 // app/src/linked.rs (session clips), app/src/session_save.rs (the .otio
-// copy) and app/src/new_dialogs.rs (New Multitrack Session).
+// copy), app/src/new_dialogs.rs (New Multitrack Session) and
+// app/src/ui.rs (the File menu's templates).
 #include "SessionFiles.h"
 
 #include <QAction>
 #include <QApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -17,6 +19,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QUrl>
 
 #include "MainWindow.h"
 #include "Project.h"
@@ -92,6 +95,37 @@ void SessionFiles::addExports(QMenu *m) {
     });
 }
 
+QMenu *SessionFiles::addTemplatesMenu(QMenu *m) {
+    QMenu *sub = m->addMenu(tr("New Session from Template"));
+    sub->setObjectName("NewSessionFromTemplate");
+    // Listed again each time it opens: one saved a moment ago is there.
+    connect(sub, &QMenu::aboutToShow, this, [this, sub] {
+        sub->clear();
+        const rust::Vec<rust::String> list = m_session->editor().sess_templates();
+        if (list.empty())
+            sub->addAction(tr("No templates yet: File > Save as Session Template."))->setEnabled(false);
+        for (const rust::String &t : list) {
+            const QString path = qs(t);
+            QAction *a = sub->addAction(QFileInfo(path).completeBaseName(), this, [this, path] { newSession(path); });
+            a->setData(path);
+        }
+        sub->addSeparator();
+        sub->addAction(tr("Open Templates Folder"), this, [this] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(qs(m_session->editor().sess_templates_dir())));
+        });
+    });
+    return sub;
+}
+
+QAction *SessionFiles::addSaveTemplate(QMenu *m) {
+    QAction *a = m->addAction(tr("Save as Session Template…"), this, [this] { saveTemplate(); });
+    a->setObjectName("SaveSessionTemplate");
+    // Upstream always has a session to save; here there is none until one
+    // is made or opened.
+    connect(m, &QMenu::aboutToShow, a, [this, a] { a->setEnabled(m_project->hasSession()); });
+    return a;
+}
+
 QAction *SessionFiles::addInsertSessionClip(QMenu *m) {
     QAction *a = m->addAction(tr("Insert Session as Clip…"), this, [this] { insertSessionClipDialog(); });
     a->setObjectName("InsertSessionClip");
@@ -112,9 +146,10 @@ void SessionFiles::showNotes() {
 
 // --- New Multitrack Session (new_dialogs.rs) -------------------------------------
 
-void SessionFiles::newSession() {
+void SessionFiles::newSession(const QString &templ) {
     QSettings s;
     NewSessionDialog::Choices start;
+    start.templ = templ;
     start.folder = s.value("newSession/folder", defaultSessionsFolder()).toString();
     // 0 (the old "the device's rate" default) starts at 48 kHz now.
     start.rate = s.value("newSession/rate", 48000).toInt();
@@ -172,6 +207,32 @@ void SessionFiles::newSession() {
         error(err);
     else
         QSettings().setValue("files/lastSessionDir", QFileInfo(file).absolutePath());
+}
+
+// --- Save as Session Template (sessions.rs) -------------------------------------
+
+void SessionFiles::saveTemplate() {
+    if (!m_project->hasSession())
+        return;
+    // As upstream asks: a save dialog in the templates folder, the
+    // session's name given; saving over a template asks first.
+    const QString dir = qs(m_session->editor().sess_templates_dir());
+    QFileDialog dlg(m_window, tr("Save as Session Template…"), dir, tr("Session template") + QStringLiteral(" (*.audfrm)"));
+    dlg.setObjectName("SaveTemplateDialog");
+    dlg.setAcceptMode(QFileDialog::AcceptSave);
+    dlg.setDefaultSuffix(QStringLiteral("audfrm"));
+    dlg.selectFile(m_project->name() + QStringLiteral(".audfrm"));
+    if (dlg.exec() != QDialog::Accepted || dlg.selectedFiles().isEmpty())
+        return;
+    QString path = dlg.selectedFiles().constFirst();
+    if (QFileInfo(path).suffix().compare(QLatin1String("audfrm"), Qt::CaseInsensitive) != 0)
+        path += QStringLiteral(".audfrm");
+    const QByteArray b = path.toUtf8();
+    try {
+        Q_EMIT toast(qs(m_session->editor().sess_save_template(rs(b))));
+    } catch (const rust::Error &x) {
+        error(QString::fromUtf8(x.what()));
+    }
 }
 
 // --- Restore From Backup (sessions.rs) -------------------------------------------

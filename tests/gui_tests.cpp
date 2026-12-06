@@ -51,6 +51,7 @@
 #include <QPainter>
 #include <QJsonDocument>
 #include <QBuffer>
+#include <QFileDialog> // --- p2-tmpl // --- end p2-tmpl
 #include "MainWindow.h"
 #include "Project.h"
 #include "Session.h"
@@ -2385,31 +2386,169 @@ private Q_SLOTS:
         QCOMPARE(g->keysW(), PianoGrid::kDrumKeysW);
     }
 
+    // --- p2-instr: the Instrument window laid out as upstream's synth window
+    void instrumentWindowDials() {
+        multitrackWithClip();
+        const quint64 midi = pr()->addMidiTrack();
+        InstrumentDialog dlg(pr(), midi, m_win);
+        auto num = [this, midi](const char *k) { return std::stod(std::string(s()->editor().mt_synth_get(midi, k))); };
+        // Three bands of numbered sections, in upstream's order, each
+        // with its dials and switches.
+        const QList<QStringList> sections{{"Oscillators", "Tone", "Waveform"},
+                                          {"Filter", "Amp", "Envelopes"},
+                                          {"LFO", "Voice", "Effects"}};
+        const QList<QStringList> dials{
+            {"o1oct", "o1semi", "o1fine", "o1lvl", "o2oct", "o2semi", "o2fine", "o2lvl", "pw", "sub", "noise", "air",
+             "fm", "fmr", "fm2", "fmd", "sweep"},
+            {"cut", "res", "drive", "lowcut", "fenv", "ktrk", "fvel", "gain", "vel", "curve", "accent", "aa", "ad", "as",
+             "ar", "fa", "fd", "fs", "fr"},
+            {"lrate", "ldepth", "lwheel", "lpitch", "lfilt", "lpwm", "lamp", "voices", "glide", "unison", "spread",
+             "width", "bend", "chorus", "crate", "cdepth", "echo", "etime", "efb", "analog", "cbits", "cdown"}};
+        for (int b = 0; b < 3; ++b) {
+            QWidget *band = dlg.band(b);
+            QVERIFY(band);
+            for (const QString &sec : sections[b])
+                QVERIFY2(band->findChild<QFrame *>("SynthSection_" + sec), qPrintable(sec));
+            for (const QString &k : dials[b])
+                QVERIFY2(band->findChild<Fx::Dial *>("Synth_" + k), qPrintable(k));
+        }
+        QVERIFY(!dlg.band(3));
+        QCOMPARE(dlg.findChildren<Fx::Dial *>().size(), 17 + 19 + 22);
+        for (const char *k : {"wave", "o2wave", "ftype", "fkind", "lshape", "mode"})
+            QVERIFY2(dlg.findChild<Fx::Segmented *>(QStringLiteral("Synth_") + k), k);
+        QVERIFY(dlg.findChild<Fx::Lamp *>("Synth_sync"));
+        QVERIFY(dlg.band(0)->findChild<QWidget *>("SynthWaveform"));
+        QVERIFY(dlg.band(1)->findChild<QWidget *>("SynthFilterCurve"));
+        QVERIFY(dlg.band(1)->findChild<QWidget *>("SynthEnvelopes"));
+        // The bands are the same width, side by side.
+        QCOMPARE(dlg.band(0)->width(), dlg.band(2)->width());
+        dlg.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+        auto *cut = dlg.findChild<Fx::Dial *>("Synth_cut");
+        const QPoint knob(cut->width() / 2, 23); // the dial's centre (46 across, at the top)
+        // The wheel on the cutoff: up, one undo step, through the bridge.
+        const double cut0 = num("cut");
+        {
+            QWheelEvent ev(QPointF(knob), cut->mapToGlobal(QPointF(knob)), QPoint(), QPoint(0, 120), Qt::NoButton,
+                           Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(cut, &ev);
+        }
+        QVERIFY(num("cut") > cut0);
+        QCOMPARE(cut->value(), num("cut"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Synth settings"));
+        // A drag up on the resonance: higher, the whole drag one step.
+        auto *res = dlg.findChild<Fx::Dial *>("Synth_res");
+        const double res0 = num("res");
+        const int depth = s()->undoLabels().size();
+        drag(res, knob, knob - QPoint(0, 40));
+        QVERIFY(num("res") > res0 + 0.1);
+        QCOMPARE(res->value(), num("res"));
+        QCOMPARE(s()->undoLabels().size(), depth + 1);
+        // Keys: Up steps a whole-number dial by one, Delete resets it.
+        auto *oct = dlg.findChild<Fx::Dial *>("Synth_o1oct");
+        oct->setFocus();
+        QTest::keyClick(oct, Qt::Key_Up);
+        QCOMPARE(s()->editor().mt_synth_get(midi, "o1oct"), rust::String("1"));
+        QTest::keyClick(oct, Qt::Key_Delete);
+        QCOMPARE(s()->editor().mt_synth_get(midi, "o1oct"), rust::String("0"));
+        // A whole-number dial's wheel takes whole steps (Voices from 16).
+        auto *voices = dlg.findChild<Fx::Dial *>("Synth_voices");
+        QCOMPARE(num("voices"), 16.0);
+        {
+            QWheelEvent ev(QPointF(knob), voices->mapToGlobal(QPointF(knob)), QPoint(), QPoint(0, -120), Qt::NoButton,
+                           Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(voices, &ev);
+        }
+        QCOMPARE(num("voices"), 15.0);
+        QCOMPARE(voices->value(), 15.0);
+        // Double-click: back to the default (upstream's 6 kHz cutoff).
+        QTest::mouseDClick(cut, Qt::LeftButton, {}, knob);
+        QCOMPARE(num("cut"), 6000.0);
+        QCOMPARE(cut->value(), 6000.0);
+        // The readouts as upstream writes them.
+        dlg.setControl("o2fine", "7");
+        dlg.setControl("lowcut", "0");
+        auto readout = [&dlg](const char *k) {
+            return dlg.findChild<Fx::Dial *>(QStringLiteral("Synth_") + k)->findChild<Fx::ValueBox *>();
+        };
+        QVERIFY(readout("cut") && readout("lowcut"));
+        // A switch: the 24 dB ladder.
+        auto *kind = dlg.findChild<Fx::Segmented *>("Synth_fkind");
+        QTest::mouseClick(kind, Qt::LeftButton, {}, QPoint(kind->width() * 3 / 4, kind->height() / 2));
+        QCOMPARE(s()->editor().mt_synth_get(midi, "fkind"), rust::String("Ladder"));
+        // Undone, the switch and the dials follow.
+        s()->undo();
+        QCOMPARE(kind->current(), 0);
+        // The model row: edited, and Revert puts the model back as it comes.
+        auto *edited = dlg.findChild<QLabel *>("SynthModelEdited");
+        auto *revert = dlg.findChild<QPushButton *>("SynthModelRevert");
+        QVERIFY(edited && revert);
+        QVERIFY(edited->isVisible() && revert->isVisible());
+        revert->click();
+        QVERIFY(!s()->editor().mt_synth_model_edited(midi));
+        QVERIFY(!edited->isVisible() && !revert->isVisible());
+        QCOMPARE(voices->value(), 16.0);
+        // Picking a model from the picker: its preset, its description.
+        auto *model = dlg.findChild<QToolButton *>("SynthModel");
+        QVERIFY(model && model->menu());
+        QAction *acid = nullptr;
+        for (QAction *a : model->menu()->actions())
+            if (a->text() == QStringLiteral("Acid Line"))
+                acid = a;
+        QVERIFY(acid);
+        acid->trigger();
+        QCOMPARE(s()->editor().mt_instrument(midi)[0], 3);
+        QCOMPARE(model->text(), QStringLiteral("Acid Line"));
+        QVERIFY(!dlg.findChild<QLabel *>("SynthModelBlurb")->text().isEmpty());
+        QCOMPARE(cut->value(), num("cut"));
+        if (const QString dir = qEnvironmentVariable("AF2QT_INSTR_SHOTS"); !dir.isEmpty()) {
+            const QString before = Theme::instance()->current();
+            for (const QString &theme : {QStringLiteral("Analog"), QStringLiteral("System")}) {
+                QVERIFY(Theme::instance()->apply(theme));
+                InstrumentDialog shot(pr(), midi, m_win);
+                shot.resize(1300, 1000); // the whole window (the offscreen screen is small)
+                shot.show();
+                shot.resize(1300, 1000);
+                QVERIFY(QTest::qWaitForWindowExposed(&shot));
+                QApplication::processEvents();
+                shot.grab().save(dir + "/instrument-" + QString(theme).toLower() + ".png");
+            }
+            QVERIFY(Theme::instance()->apply(before));
+        }
+    }
+    // --- end p2-instr
+
     void instrumentWindow() {
         multitrackWithClip();
         const quint64 midi = pr()->addMidiTrack();
         InstrumentDialog dlg(pr(), midi, m_win);
-        auto *cut = dlg.findChild<QDoubleSpinBox *>("Synth_cut");
+        auto *cut = dlg.findChild<Fx::Dial *>("Synth_cut");
         QVERIFY(cut);
         cut->setValue(1200);
+        Q_EMIT cut->edited(1200, true); // as the dial does when let go
         QCOMPARE(std::stod(std::string(s()->editor().mt_synth_get(midi, "cut"))), 1200.0);
         QCOMPARE(s()->undoLabel(), QStringLiteral("Synth settings"));
+        // The second oscillator's wave as its stepped switch shows it.
+        auto o2wave = [&dlg] {
+            const QStringList waves{"", "Sine", "Triangle", "Saw", "Square", "Pulse"};
+            return waves.value(dlg.findChild<Fx::Segmented *>("Synth_o2wave")->current());
+        };
         dlg.setControl("o2wave", "Square");
-        QCOMPARE(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString(), QStringLiteral("Square"));
+        QCOMPARE(o2wave(), QStringLiteral("Square"));
         dlg.setControl("o1oct", "-1");
-        QCOMPARE(dlg.findChild<QSpinBox *>("Synth_o1oct")->value(), -1);
+        QCOMPARE(dlg.findChild<Fx::Dial *>("Synth_o1oct")->value(), -1);
         // One step back: the octave as it was.
         s()->undo();
         QCOMPARE(s()->editor().mt_synth_get(midi, "o1oct"), rust::String("0"));
         // The controls follow the undo (not only the drawings), and showing
         // it edits nothing back: no new undo step, the redo still there.
-        QCOMPARE(dlg.findChild<QSpinBox *>("Synth_o1oct")->value(), 0);
+        QCOMPARE(dlg.findChild<Fx::Dial *>("Synth_o1oct")->value(), 0);
         QCOMPARE(s()->redoLabel(), QStringLiteral("Synth settings"));
         const QStringList steps = s()->undoLabels();
         s()->undo(); // the second oscillator's wave
-        QCOMPARE(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString(),
+        QCOMPARE(o2wave(),
                  QString::fromStdString(std::string(s()->editor().mt_synth_get(midi, "o2wave"))));
-        QVERIFY(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString() != QStringLiteral("Square"));
+        QVERIFY(o2wave() != QStringLiteral("Square"));
         s()->undo(); // the cutoff
         QVERIFY(std::abs(cut->value() - 1200.0) > 1.0);
         QCOMPARE(cut->value(), std::stod(std::string(s()->editor().mt_synth_get(midi, "cut"))));
@@ -2417,7 +2556,7 @@ private Q_SLOTS:
         s()->redo();
         QCOMPARE(cut->value(), 1200.0);
         s()->redo();
-        QCOMPARE(dlg.findChild<QComboBox *>("Synth_o2wave")->currentData().toString(), QStringLiteral("Square"));
+        QCOMPARE(o2wave(), QStringLiteral("Square"));
         QCOMPARE(s()->redoLabels().size(), 1);
         // The drawings: the live waveform, the filter curve and the
         // envelopes, each following its controls.
@@ -4576,6 +4715,64 @@ private Q_SLOTS:
     }
     // --- end sessions
 
+    // --- p2-tmpl: File > Save as Session Template (upstream sessions.rs
+    // save_template), listed at once in New Session from Template and the
+    // New Session dialog, and a session made from it.
+    void tmplSaveAsSessionTemplate() {
+        multitrackWithClip();
+        pr()->addTrack(true);
+        const QList<MtTrack> tracks = pr()->tracks();
+        QAction *save = m_win->findChild<QAction *>("SaveSessionTemplate");
+        QVERIFY(save);
+        const QString dir = QString::fromUtf8(std::string(s()->editor().sess_templates_dir()).c_str());
+        const QString name = QStringLiteral("Tmpl Test %1").arg(QCoreApplication::applicationPid());
+        const QString file = QDir(dir).filePath(name + ".audfrm");
+        QFile::remove(file);
+        bool seen = false;
+        sessionsOnModal("SaveTemplateDialog", [&](QDialog *d) {
+            seen = true;
+            auto *f = static_cast<QFileDialog *>(d);
+            QCOMPARE(QFileInfo(f->directory().absolutePath()).canonicalFilePath(), QFileInfo(dir).canonicalFilePath());
+            QVERIFY(f->selectedFiles().value(0).endsWith(pr()->name() + ".audfrm"));
+            f->selectFile(file);
+            d->accept(); // QFileDialog::accept, through QDialog
+        });
+        save->trigger();
+        QVERIFY(seen);
+        QVERIFY(QFileInfo::exists(file));
+        // New Session from Template lists it right away.
+        auto *sub = m_win->findChild<QMenu *>("NewSessionFromTemplate");
+        QVERIFY(sub);
+        Q_EMIT sub->aboutToShow();
+        QAction *item = nullptr;
+        for (QAction *a : sub->actions())
+            if (a->data().toString() == file)
+                item = a;
+        QVERIFY(item);
+        QCOMPARE(item->text(), name);
+        // It opens the New Session dialog with the template chosen.
+        QSettings().setValue("newSession/folder", m_dir.filePath("from template"));
+        seen = false;
+        sessionsOnModal("NewSessionDialog", [&](QDialog *d) {
+            seen = true;
+            auto *t = d->findChild<QComboBox *>("NewSessionTemplate");
+            QVERIFY(t->findData(file) > 0);
+            QCOMPARE(t->currentData().toString(), file);
+            d->findChild<QLineEdit *>("NewSessionName")->setText("From Template");
+            d->accept();
+        });
+        item->trigger();
+        QVERIFY(seen);
+        // The same tracks and the clip (upstream keeps them).
+        QCOMPARE(pr()->name(), QStringLiteral("From Template"));
+        QCOMPARE(pr()->tracks().size(), tracks.size());
+        for (int i = 0; i < tracks.size(); ++i)
+            QCOMPARE(pr()->tracks()[i].name, tracks[i].name);
+        QCOMPARE(pr()->clips().size(), 1);
+        QFile::remove(file);
+    }
+    // --- end p2-tmpl
+
     // --- mixwin: the Inspector (inspector.rs), the Piano Roll on upstream's
     // piano_snap / drum_roll / piano_tune, Spatialize to Surround's words
     void mixwinInspector() {
@@ -4992,6 +5189,39 @@ private Q_SLOTS:
         QVERIFY2(s()->position() < 0.5, qPrintable(QString::number(s()->position())));
         s()->stop();
     }
+
+    // --- p2-lead: edits while playing keep playing (upstream's)
+    // Editing while playing carries on playing the new audio, and a file
+    // grown while playing plays to its new end.
+    void editWhilePlayingKeepsPlaying() {
+        const double len = s()->duration();
+        QVERIFY(len > 2.0);
+        if (!bugTransportPlayFrom(0.1))
+            QSKIP("no audio output here");
+        QSignalSpy stopped(s(), &Session::playingChanged);
+        s()->setSelection(len - 0.6, len - 0.3);
+        s()->silence();
+        QVERIFY(s()->undoLabel().contains("Silence", Qt::CaseInsensitive));
+        QTest::qWait(150);
+        QVERIFY(s()->isPlaying());
+        const double at = s()->position();
+        QTest::qWait(200);
+        QVERIFY2(s()->position() > at, qPrintable(QStringLiteral("%1 then %2").arg(at).arg(s()->position())));
+        s()->undo();
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        // A second of silence in: it plays on past the old end.
+        s()->clearSelection();
+        s()->insertSilence(1.0);
+        QCOMPARE(s()->duration() > len + 0.9, true);
+        QVERIFY(s()->isPlaying());
+        QVERIFY(stopped.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(s()->isPlaying() && s()->position() > len + 0.2, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!s()->isPlaying(), 5000);
+        s()->undo();
+        QCOMPARE(s()->duration(), len);
+    }
+    // --- end p2-lead
 
     // Closing the file, or switching to the Multitrack, stops playback and
     // the Play button says so.

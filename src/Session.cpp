@@ -239,7 +239,10 @@ void Session::afterEdit(bool changed, const QString &nothingDone) {
             Q_EMIT message(nothingDone);
         return;
     }
-    playingStopped(); // edits stop playback (the engine got new audio)
+    // Playing carries on through an edit, as upstream's (the engine takes
+    // the new audio where it is); a recording or a preview stopped.
+    if (!m_editor->is_playing())
+        playingStopped();
     Q_EMIT audioChanged();
     Q_EMIT cursorChanged(cursor());
     Q_EMIT selectionChanged();

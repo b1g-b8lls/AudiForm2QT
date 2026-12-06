@@ -8,26 +8,34 @@
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
+#include "Theme.h"
+
 #include <QAbstractButton>
-#include <QCheckBox>
-#include <QComboBox>
+#include <QActionGroup>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QScreen>
 #include <QScrollArea>
-#include <QSlider>
-#include <QSpinBox>
+#include <QScrollBar>
+#include <QToolButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <memory>
 
 namespace {
 QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
@@ -36,16 +44,6 @@ struct Utf8 {
     explicit Utf8(const QString &s) : b(s.toUtf8()) {}
     operator rust::Str() const { return rust::Str(b.constData(), static_cast<size_t>(b.size())); }
 };
-constexpr int kSteps = 1000;
-double toPos(double v, double lo, double hi, bool log) {
-    if (log && lo > 0)
-        return std::log(v / lo) / std::log(hi / lo) * kSteps;
-    return (v - lo) / (hi - lo) * kSteps;
-}
-double fromPos(int p, double lo, double hi, bool log) {
-    const double f = p / double(kSteps);
-    return log && lo > 0 ? lo * std::pow(hi / lo, f) : lo + f * (hi - lo);
-}
 
 // A picture drawn by a function (the waveform, the filter curve, the
 // envelopes), a fixed height and as wide as it is given.
@@ -70,9 +68,8 @@ private:
     Paint m_paint;
 };
 
-// The drawings' height (upstream's two dial rows and the gap between)
-// and the filter curve's width.
-constexpr int kDrawH = 150, kCurveW = 138;
+// The filter curve's width (synth_ui.rs CURVE_W).
+constexpr int kCurveW = 138;
 
 void setPx(QPainter &p, double px) {
     QFont f = p.font();
@@ -175,6 +172,138 @@ QLabel *heading(const QString &t, QWidget *parent) {
     l->setForegroundRole(QPalette::PlaceholderText);
     return l;
 }
+
+// Upstream's synth window grid (synth_ui.rs): the dials' size and the
+// column each gets, the gaps between and inside sections, the
+// oscillators' wave picker column, the row names' column, a stepped
+// switch's height, the gap before a drawing and a section's heading.
+constexpr int kKnob = 46, kCell = 72, kGap = 6, kMargin = 8, kPick = 262, kLabelW = 46, kSegH = 22;
+constexpr int kDrawGap = 10, kHeadH = 14;
+
+// The readouts upstream's dials give.
+QString secs(double v) {
+    return v < 1.0 ? QStringLiteral("%1 ms").arg(v * 1000.0, 0, 'f', 0) : QStringLiteral("%1 s").arg(v, 0, 'f', 2);
+}
+QString pct(double v) { return QStringLiteral("%1%").arg(v * 100.0, 0, 'f', 0); }
+QString plain(double v) { return QString::number(v, 'f', 2); }
+QString hz(double v) { return Fx::fmtUnit(v, QStringLiteral("Hz")); }
+QString cents(double v) { return QString::asprintf("%+.0f ct", v); }
+QString oct(double v) { return QString::asprintf("%+.1f oct", v); }
+// A whole number: signed ("+2"), a count ("#": "8") or with its unit.
+Fx::Format whole(const QString &unit) {
+    return [unit](double v) {
+        const long n = std::lround(v);
+        if (unit.isEmpty())
+            return QString::asprintf("%+ld", n);
+        if (unit == QLatin1String("#"))
+            return QString::number(n);
+        return QStringLiteral("%1 %2").arg(n).arg(unit);
+    };
+}
+
+// A synth dial: upstream's knob (Fx::Dial: drag, wheel, double-click for
+// the default, a value box to type in), and the keys: the arrows step
+// (Shift: finer), Page Up and Down take bigger steps, Home and End go to
+// the ends, Delete back to the default. A whole-number control steps by
+// one.
+class SynthDial : public Fx::Dial {
+public:
+    SynthDial(double lo, double hi, double def, bool log, bool whole, const QString &label, Fx::Format fmt,
+              QWidget *parent)
+        : Fx::Dial(lo, hi, def, log, kKnob, label, {}, std::move(fmt), parent), m_lo(lo), m_hi(hi), m_def(def),
+          m_log(log), m_whole(whole) {}
+
+protected:
+    void keyPressEvent(QKeyEvent *e) override {
+        const double v0 = value();
+        const bool fine = e->modifiers() & Qt::ShiftModifier;
+        auto step = [&](double n) {
+            if (m_whole)
+                return std::clamp(std::round(v0) + n, m_lo, m_hi);
+            return Fx::fromPos(Fx::toPos(v0, m_lo, m_hi, m_log) + n * (fine ? 0.002 : 0.01), m_lo, m_hi, m_log);
+        };
+        double v = v0;
+        switch (e->key()) {
+        case Qt::Key_Up:
+        case Qt::Key_Right: v = step(1); break;
+        case Qt::Key_Down:
+        case Qt::Key_Left: v = step(-1); break;
+        case Qt::Key_PageUp: v = step(m_whole ? 3 : 10); break;
+        case Qt::Key_PageDown: v = step(m_whole ? -3 : -10); break;
+        case Qt::Key_Home: v = m_lo; break;
+        case Qt::Key_End: v = m_hi; break;
+        case Qt::Key_Delete:
+        case Qt::Key_Backspace: v = m_def; break;
+        default: return Fx::Dial::keyPressEvent(e);
+        }
+        e->accept();
+        if (v != v0) {
+            setValue(v);
+            Q_EMIT edited(v, true);
+        }
+    }
+    void wheelEvent(QWheelEvent *e) override {
+        if (!m_whole)
+            return Fx::Dial::wheelEvent(e);
+        e->accept();
+        const int dy = e->angleDelta().y();
+        const double v = std::clamp(std::round(value()) + (dy > 0 ? 1 : -1), m_lo, m_hi);
+        if (dy != 0 && v != value()) {
+            setValue(v);
+            Q_EMIT edited(v, true);
+        }
+    }
+
+private:
+    double m_lo, m_hi, m_def;
+    bool m_log, m_whole;
+};
+
+// A numbered section's frame (synth_ui.rs `section`): raised a little
+// from the window, its step number in the accent before its title; lay
+// its contents out in body().
+class Section : public QFrame {
+public:
+    Section(const QString &step, const QString &title, QWidget *parent)
+        : QFrame(parent), m_step(step), m_title(title) {
+        m_body = new QVBoxLayout(this);
+        m_body->setContentsMargins(kMargin, kMargin + kHeadH + kGap, kMargin, kMargin);
+        m_body->setSpacing(kGap);
+    }
+    QVBoxLayout *body() const { return m_body; }
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const Fx::Colors c = Fx::Colors::of(palette());
+        // A bevelled theme's sections are square.
+        const QJsonValue bevel = Theme::instance()->look().value(QStringLiteral("bevel"));
+        const double round = bevel.isUndefined() || bevel.isNull() ? 5.0 : 0.0;
+        p.setBrush(Fx::mix(c.raised, Theme::instance()->colors().system ? c.panel : c.background, 0.35));
+        p.setPen(QPen(Fx::alpha(c.border, 220), 1));
+        p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), round, round);
+        QFont f = font();
+        f.setPixelSize(11);
+        f.setBold(true);
+        p.setFont(f);
+        double x = kMargin;
+        if (!m_step.isEmpty()) {
+            p.setPen(c.accent);
+            p.drawText(QRectF(x, kMargin, width(), kHeadH), Qt::AlignLeft | Qt::AlignVCenter, m_step);
+            x += QFontMetricsF(f).horizontalAdvance(m_step) + 6;
+        }
+        f.setLetterSpacing(QFont::AbsoluteSpacing, 2.0);
+        p.setFont(f);
+        p.setPen(c.dim);
+        p.drawText(QRectF(x, kMargin, width() - x - kMargin, kHeadH), Qt::AlignLeft | Qt::AlignVCenter,
+                   m_title.toUpper());
+    }
+
+private:
+    QString m_step, m_title;
+    QVBoxLayout *m_body;
+};
 } // namespace
 
 InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *parent)
@@ -377,156 +506,513 @@ InstrumentDialog::InstrumentDialog(Project *project, quint64 track, QWidget *par
         iv->addLayout(foot);
         iv->addWidget(new QLabel(tr("The synth's settings below are kept for when the track goes back to it."), inner));
     }
-    // The synth, section by section.
-    QHash<QString, QGridLayout *> sections;
-    for (const af2::SynthParam &p : af2::synth_params()) {
-        const QString sec = qs(p.section), key = qs(p.key), label = qs(p.label);
-        QGridLayout *g = sections.value(sec);
-        if (!g) {
-            auto *box = new QGroupBox(sec, inner);
-            g = new QGridLayout(box);
-            g->setColumnStretch(1, 1);
-            sections.insert(sec, g);
-            iv->addWidget(box);
-        }
-        const int row = g->rowCount();
-        const QString cur = qs(ed.mt_synth_get(track, Utf8(key)));
-        g->addWidget(new QLabel(label, g->parentWidget()), row, 0);
-        switch (p.kind) {
-        case 0: {
-            auto *slider = new QSlider(Qt::Horizontal, g->parentWidget());
-            slider->setRange(0, kSteps);
-            auto *spin = new QDoubleSpinBox(g->parentWidget());
-            spin->setObjectName(QStringLiteral("Synth_") + key);
-            spin->setRange(p.min, p.max);
-            spin->setDecimals(p.max - p.min >= 100 ? 0 : p.max - p.min >= 10 ? 1 : 3);
-            spin->setKeyboardTracking(false);
-            const double lo = p.min, hi = p.max;
-            const bool log = p.log;
-            auto show = [slider, spin, lo, hi, log](const QString &t) {
-                const QSignalBlocker b1(slider), b2(spin);
-                const double v = t.toDouble();
-                slider->setValue(static_cast<int>(std::lround(toPos(v, lo, hi, log))));
-                if (spin->value() != spin->valueFromText(spin->textFromValue(v)))
-                    spin->setValue(v);
-            };
-            show(cur);
-            m_show.insert(key, show);
-            connect(slider, &QSlider::valueChanged, this, [this, key, slider, spin, lo, hi, log](int pos) {
-                const double v = fromPos(pos, lo, hi, log);
-                {
-                    const QSignalBlocker b(spin);
-                    spin->setValue(v);
-                }
-                edit(key, QString::number(v, 'g', 8), !slider->isSliderDown());
-            });
-            connect(slider, &QSlider::sliderReleased, this, [this, key, spin] {
-                edit(key, QString::number(spin->value(), 'g', 8), true);
-            });
-            connect(spin, &QDoubleSpinBox::valueChanged, this, [this, key, slider, lo, hi, log](double v) {
-                {
-                    const QSignalBlocker b(slider);
-                    slider->setValue(static_cast<int>(std::lround(toPos(v, lo, hi, log))));
-                }
-                edit(key, QString::number(v, 'g', 8), true);
-            });
-            g->addWidget(slider, row, 1);
-            g->addWidget(spin, row, 2);
-            break;
-        }
-        case 1: {
-            auto *spin = new QSpinBox(g->parentWidget());
-            spin->setObjectName(QStringLiteral("Synth_") + key);
-            spin->setRange(static_cast<int>(p.min), static_cast<int>(p.max));
-            spin->setValue(cur.toInt());
-            m_show.insert(key, [spin](const QString &t) {
-                const QSignalBlocker b(spin);
-                if (spin->value() != t.toInt())
-                    spin->setValue(t.toInt());
-            });
-            connect(spin, &QSpinBox::valueChanged, this, [this, key](int v) { edit(key, QString::number(v), true); });
-            g->addWidget(spin, row, 2);
-            break;
-        }
-        case 2: {
-            auto *combo = new QComboBox(g->parentWidget());
-            combo->setObjectName(QStringLiteral("Synth_") + key);
-            for (const rust::String &c : p.choices) {
-                const QString v = qs(c);
-                combo->addItem(v.isEmpty() ? tr("Off") : v, v);
-            }
-            combo->setCurrentIndex(std::max(0, combo->findData(cur)));
-            m_show.insert(key, [combo](const QString &t) {
-                const QSignalBlocker b(combo);
-                combo->setCurrentIndex(std::max(0, combo->findData(t)));
-            });
-            connect(combo, &QComboBox::currentIndexChanged, this,
-                    [this, key, combo] { edit(key, combo->currentData().toString(), true); });
-            g->addWidget(combo, row, 1, 1, 2);
-            break;
-        }
-        default: {
-            auto *check = new QCheckBox(g->parentWidget());
-            check->setObjectName(QStringLiteral("Synth_") + key);
-            check->setChecked(cur == QLatin1String("true"));
-            m_show.insert(key, [check](const QString &t) {
-                const QSignalBlocker b(check);
-                check->setChecked(t == QLatin1String("true"));
-            });
-            connect(check, &QCheckBox::toggled, this, [this, key](bool on) { edit(key, on ? "true" : "false", true); });
-            g->addWidget(check, row, 1);
-        }
-        }
-    }
-    // The drawings, where upstream has them: the Waveform after the
-    // source's sections, the filter's curve beside its controls, the two
-    // envelopes on one drawing after theirs.
-    auto boxOf = [&sections](const char *sec) -> QWidget * {
-        QGridLayout *g = sections.value(QString::fromLatin1(sec));
-        return g ? g->parentWidget() : nullptr;
-    };
-    auto after = [iv](QWidget *w, QWidget *box) {
-        const int at = w ? iv->indexOf(w) : -1;
-        iv->insertWidget(at < 0 ? iv->count() : at + 1, box);
-    };
-    {
-        auto *box = new QGroupBox(tr("Waveform"), inner);
-        auto *l = new QVBoxLayout(box);
-        m_wave = new Drawing(QSize(440, kDrawH), [this](QPainter &p, const QRectF &r) { paintWave(p, r); }, box);
-        m_wave->setObjectName(QStringLiteral("SynthWaveform"));
-        m_wave->setToolTip(tr("The synth's sound for a held A3 at sustain, and the sound before the filter"));
-        l->addWidget(m_wave);
-        after(boxOf("Tone"), box);
-    }
-    if (QGridLayout *g = sections.value(QStringLiteral("Filter"))) {
-        m_filter = new Drawing(QSize(kCurveW, kDrawH), [this](QPainter &p, const QRectF &r) { paintFilter(p, r); },
-                               g->parentWidget());
-        m_filter->setObjectName(QStringLiteral("SynthFilterCurve"));
-        m_filter->setFixedWidth(kCurveW);
-        m_filter->setToolTip(tr("The filter's response, 20 Hz to 20 kHz"));
-        g->addWidget(m_filter, 0, 3, g->rowCount(), 1, Qt::AlignTop);
-    }
-    {
-        auto *box = new QGroupBox(tr("Envelopes"), inner);
-        auto *l = new QVBoxLayout(box);
-        m_env = new Drawing(QSize(440, 110), [this](QPainter &p, const QRectF &r) { paintEnv(p, r); }, box);
-        m_env->setObjectName(QStringLiteral("SynthEnvelopes"));
-        m_env->setToolTip(tr("The amp envelope, and the filter envelope (dashed) when it moves the filter or the sync sweep"));
-        l->addWidget(m_env);
-        after(boxOf("Filter Envelope"), box);
+    if (!drums && ed.mt_soundfont(track).on) {
+        // As upstream: a SoundFont plays this track, nothing here shapes it.
+        auto *note = new QLabel(
+            tr("This track plays a SoundFont. Pick the built-in synth as its instrument to shape it here."), inner);
+        note->setForegroundRole(QPalette::PlaceholderText);
+        note->setWordWrap(true);
+        iv->addWidget(note);
+    } else {
+        if (!drums)
+            setWindowTitle(tr("Synth: %1").arg(name));
+        buildSynth(inner, iv);
     }
     refreshDrawings();
     connect(project, &Project::changed, this, &InstrumentDialog::reloadControls);
     iv->addStretch();
     auto *scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidget(inner);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::accept);
     auto *v = new QVBoxLayout(this);
     v->addWidget(scroll, 1);
     v->addWidget(buttons);
-    resize(640, 720);
+    // The whole window where the screen has room for it, else scrolled.
+    const QSize want = inner->sizeHint() + QSize(2 * kMargin + scroll->verticalScrollBar()->sizeHint().width() + 24,
+                                                 buttons->sizeHint().height() + 2 * kMargin + 24);
+    const QRect avail = screen() ? screen()->availableGeometry() : QRect(0, 0, 1280, 900);
+    resize(std::min(want.width(), avail.width() - 40), std::min(want.height(), avail.height() - 60));
+}
+
+// The synth as upstream's synth_ui.rs lays it out: the model row, then
+// three bands of numbered sections, every band the same width and its
+// sections as tall as the tallest, the dials on one grid.
+void InstrumentDialog::buildSynth(QWidget *parent, QVBoxLayout *into) {
+    auto *synth = new QWidget(parent);
+    synth->setObjectName(QStringLiteral("Synth"));
+    auto *sv = new QVBoxLayout(synth);
+    sv->setContentsMargins(0, 0, 0, 0);
+    sv->setSpacing(kGap);
+    into->addWidget(synth);
+
+    // The model: its picker (grouped as upstream lists them), "edited"
+    // with Revert once a control has moved, and what it is.
+    {
+        QStringList names, blurbs, groups;
+        for (const rust::String &m : af2::synth_models())
+            names << qs(m);
+        for (const rust::String &b : af2::synth_model_blurbs())
+            blurbs << qs(b);
+        for (const rust::String &g : af2::synth_model_groups())
+            groups << qs(g);
+        auto *row = new QHBoxLayout;
+        row->setSpacing(8);
+        auto *caps = new QLabel(tr("MODEL"), synth);
+        QFont cf = caps->font();
+        cf.setPixelSize(12);
+        cf.setBold(true);
+        cf.setLetterSpacing(QFont::AbsoluteSpacing, 2.0);
+        caps->setFont(cf);
+        QPalette cp = caps->palette();
+        cp.setColor(QPalette::WindowText, cp.color(QPalette::Highlight));
+        caps->setPalette(cp);
+        row->addWidget(caps);
+        auto *pick = new QToolButton(synth);
+        pick->setObjectName(QStringLiteral("SynthModel"));
+        pick->setPopupMode(QToolButton::InstantPopup);
+        pick->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        pick->setMinimumWidth(170);
+        QFont pf = pick->font();
+        pf.setBold(true);
+        pick->setFont(pf);
+        auto *menu = new QMenu(pick);
+        menu->setToolTipsVisible(true);
+        auto *grp = new QActionGroup(menu);
+        QList<QAction *> actions;
+        QStringList order;
+        for (const QString &g : groups)
+            if (!order.contains(g))
+                order << g;
+        for (const QString &g : order) {
+            menu->addSection(tr(g.toUtf8().constData()));
+            for (int k = 0; k < names.size(); ++k) {
+                if (groups.value(k) != g)
+                    continue;
+                QAction *a = menu->addAction(names[k]);
+                a->setCheckable(true);
+                a->setToolTip(blurbs.value(k));
+                a->setData(k);
+                grp->addAction(a);
+                connect(a, &QAction::triggered, this, [this, k] {
+                    if (m_project->session()->editor().mt_set_synth(m_track, static_cast<uint32_t>(k)))
+                        m_project->notifyEdited();
+                });
+            }
+        }
+        pick->setMenu(menu);
+        row->addWidget(pick);
+        auto *edited = new QLabel(tr("edited"), synth);
+        edited->setObjectName(QStringLiteral("SynthModelEdited"));
+        QFont ef = edited->font();
+        ef.setItalic(true);
+        edited->setFont(ef);
+        edited->setForegroundRole(QPalette::PlaceholderText);
+        row->addWidget(edited);
+        auto *revert = new QPushButton(tr("Revert"), synth);
+        revert->setObjectName(QStringLiteral("SynthModelRevert"));
+        connect(revert, &QPushButton::clicked, this, [this] {
+            af2::Editor &e = m_project->session()->editor();
+            const rust::Vec<int32_t> in = e.mt_instrument(m_track);
+            if (!in.empty() && e.mt_set_synth(m_track, static_cast<uint32_t>(in[0])))
+                m_project->notifyEdited();
+        });
+        row->addWidget(revert);
+        auto *blurb = new QLabel(synth);
+        blurb->setObjectName(QStringLiteral("SynthModelBlurb"));
+        QFont bf = blurb->font();
+        bf.setPixelSize(11);
+        bf.setItalic(true);
+        blurb->setFont(bf);
+        blurb->setForegroundRole(QPalette::PlaceholderText);
+        row->addWidget(blurb);
+        row->addStretch();
+        sv->addLayout(row);
+        auto showModel = [this, pick, menu, edited, revert, blurb, names, blurbs] {
+            af2::Editor &e = m_project->session()->editor();
+            const rust::Vec<int32_t> in = e.mt_instrument(m_track);
+            const int k = in.empty() ? 0 : in[0];
+            pick->setText(names.value(k));
+            for (QAction *a : menu->actions())
+                if (a->isCheckable())
+                    a->setChecked(a->data().toInt() == k);
+            const bool changed = e.mt_synth_model_edited(m_track);
+            edited->setVisible(changed);
+            revert->setVisible(changed);
+            revert->setToolTip(tr("Back to %1 as it comes").arg(names.value(k)));
+            blurb->setText(blurbs.value(k));
+        };
+        showModel();
+        m_reload.append(showModel);
+    }
+
+    // Each control's range, default and full name, from the bridge's table.
+    QHash<QString, af2::SynthParam> params;
+    for (const af2::SynthParam &p : af2::synth_params())
+        params.insert(qs(p.key), p);
+    // A dial's height (dial, name and value box): the rows' height.
+    const int kh = SynthDial(0, 1, 0, false, false, QStringLiteral("x"), {}, nullptr).sizeHint().height();
+
+    // A dial for control `key` (upstream's knob / knob_i): its range from
+    // the table, the name and readout upstream gives it. Whole-number
+    // controls take `wholeDef` as their default.
+    auto dial = [&](QWidget *at, const char *key, const char *label, Fx::Format fmt, double wholeDef = 0) -> QWidget * {
+        const QString k = QString::fromLatin1(key);
+        const af2::SynthParam p = params.value(k);
+        const bool whole = p.kind == 1;
+        auto *d = new SynthDial(p.min, p.max, whole ? wholeDef : p.def, p.log, whole, tr(label), std::move(fmt), at);
+        d->setObjectName(QStringLiteral("Synth_") + k);
+        d->setToolTip(tr(qs(p.label).toUtf8().constData()));
+        auto last = std::make_shared<int>(0);
+        auto dragged = std::make_shared<bool>(false);
+        auto show = [d, last](const QString &t) {
+            d->setValue(t.toDouble());
+            *last = static_cast<int>(std::lround(t.toDouble()));
+        };
+        show(text(key));
+        m_show.insert(k, show);
+        if (!whole) {
+            connect(d, &Fx::Dial::edited, this, [this, k](double v, bool final) {
+                if (k == QLatin1String("cbits") && v > 0 && v < 1)
+                    v = 0; // below one bit means off
+                edit(k, QString::number(v, 'g', 8), final);
+            });
+            return d;
+        }
+        const int lo = static_cast<int>(p.min), hi = static_cast<int>(p.max);
+        connect(d, &Fx::Dial::edited, this, [this, k, d, last, dragged, lo, hi](double v, bool final) {
+            // Whole steps: a drag sends each step it crosses; a turn of the
+            // value box's wheel too small to reach the next still takes it.
+            int n = static_cast<int>(std::lround(v));
+            if (!final) {
+                *dragged = true;
+                if (n != *last) {
+                    *last = n;
+                    edit(k, QString::number(n), false);
+                }
+                return;
+            }
+            if (!*dragged && n == *last && std::abs(v - n) > 1e-9)
+                n = std::clamp(*last + (v > *last ? 1 : -1), lo, hi);
+            *dragged = false;
+            *last = n;
+            edit(k, QString::number(n), true);
+            d->setValue(n);
+        });
+        return d;
+    };
+    // A stepped switch over choice control `key`'s `values`.
+    auto steps = [&](QWidget *at, const char *key, const QStringList &values, const QStringList &shown,
+                     const QStringList &tips = {}) -> QWidget * {
+        const QString k = QString::fromLatin1(key);
+        auto *s = new Fx::Segmented(shown, tips, at);
+        s->setObjectName(QStringLiteral("Synth_") + k);
+        auto show = [s, values](const QString &t) { s->setCurrent(std::max<qsizetype>(0, values.indexOf(t))); };
+        show(text(key));
+        m_show.insert(k, show);
+        connect(s, &Fx::Segmented::picked, this, [this, k, values](int i) { edit(k, values.value(i), true); });
+        return s;
+    };
+    // One cell `w` wide and a dial high, `w` centred in it (upstream's
+    // cell, cell_mid).
+    auto cell = [&](QHBoxLayout *row, QWidget *w, int width = kCell, Qt::Alignment v = Qt::AlignTop) {
+        auto *box = new QWidget(w->parentWidget());
+        box->setFixedSize(width, kh);
+        auto *l = new QVBoxLayout(box);
+        l->setContentsMargins(0, 0, 0, 0);
+        w->setParent(box);
+        l->addWidget(w, 0, Qt::AlignHCenter | v);
+        row->addWidget(box);
+    };
+    auto newRow = [](QVBoxLayout *in) {
+        auto *r = new QHBoxLayout;
+        r->setSpacing(0);
+        r->setContentsMargins(0, 0, 0, 0);
+        in->addLayout(r);
+        return r;
+    };
+    // A dim caption a stepped switch high (keeps the dials level with
+    // those of sections with a switch above them).
+    auto caption = [&](Section *sec, const QString &t) {
+        auto *l = new QLabel(t, sec);
+        QFont f = l->font();
+        f.setPixelSize(11);
+        f.setItalic(true);
+        l->setFont(f);
+        l->setForegroundRole(QPalette::PlaceholderText);
+        l->setFixedHeight(kSegH);
+        sec->body()->addWidget(l);
+        return l;
+    };
+    // A row's name in the accent, `w` wide and a dial high.
+    auto accentLabel = [](const QString &t, QWidget *at) {
+        auto *l = new QLabel(t, at);
+        QFont f = l->font();
+        f.setPixelSize(11);
+        f.setBold(true);
+        l->setFont(f);
+        QPalette lp = l->palette();
+        lp.setColor(QPalette::WindowText, lp.color(QPalette::Highlight));
+        l->setPalette(lp);
+        return l;
+    };
+    auto newBand = [&](const char *key) {
+        auto *b = new QWidget(synth);
+        b->setObjectName(QStringLiteral("SynthBand_") + QLatin1String(key));
+        auto *h = new QHBoxLayout(b);
+        h->setContentsMargins(0, 0, 0, 0);
+        h->setSpacing(kGap);
+        sv->addWidget(b);
+        m_bands.append(b);
+        return h;
+    };
+    auto newSection = [&](QHBoxLayout *band, const QString &step, const char *title, int lead, int cols) {
+        auto *sec = new Section(step, tr(title), band->parentWidget());
+        sec->setObjectName(QStringLiteral("SynthSection_") + QString::fromLatin1(title).remove(' '));
+        if (cols >= 0) {
+            sec->setFixedWidth(2 * kMargin + lead + cols * kCell);
+            band->addWidget(sec);
+        } else {
+            sec->setMinimumWidth(2 * kMargin + lead);
+            band->addWidget(sec, 1);
+        }
+        return sec;
+    };
+    const QStringList waves{QStringLiteral("Sine"), QStringLiteral("Triangle"), QStringLiteral("Saw"),
+                            QStringLiteral("Square"), QStringLiteral("Pulse")};
+    const QStringList waveNames{tr("Sine"), tr("Tri"), tr("Saw"), tr("Square"), tr("Pulse")};
+    const int drawH = 2 * kh + kGap;
+
+    // The source and what it looks like…
+    {
+        QHBoxLayout *band = newBand("src");
+        Section *osc = newSection(band, QStringLiteral("1"), "Oscillators", kPick, 4);
+        auto wavePick = [&](QHBoxLayout *row, const QString &name, QWidget *picker) {
+            auto *col = new QWidget(osc);
+            col->setFixedSize(kPick, kh);
+            auto *l = new QVBoxLayout(col);
+            l->setContentsMargins(0, 0, 0, 0);
+            l->setSpacing(4);
+            l->addStretch();
+            l->addWidget(accentLabel(name, col));
+            picker->setParent(col);
+            l->addWidget(picker, 0, Qt::AlignLeft);
+            l->addStretch();
+            row->addWidget(col);
+        };
+        QHBoxLayout *r1 = newRow(osc->body());
+        wavePick(r1, tr("OSC 1"), steps(osc, "wave", waves, waveNames));
+        cell(r1, dial(osc, "o1oct", "Octave", whole(QString()), 0));
+        cell(r1, dial(osc, "o1semi", "Semi", whole(QString()), 0));
+        cell(r1, dial(osc, "o1fine", "Fine", cents));
+        cell(r1, dial(osc, "o1lvl", "Level", pct));
+        r1->addStretch();
+        QHBoxLayout *r2 = newRow(osc->body());
+        wavePick(r2, tr("OSC 2"),
+                 steps(osc, "o2wave", QStringList{QString()} + waves, QStringList{tr("Same")} + waveNames,
+                       {tr("The same wave as oscillator 1")}));
+        cell(r2, dial(osc, "o2oct", "Octave", whole(QString()), 0));
+        cell(r2, dial(osc, "o2semi", "Semi", whole(QString()), 0));
+        cell(r2, dial(osc, "o2fine", "Detune", cents));
+        cell(r2, dial(osc, "o2lvl", "Level", pct));
+        r2->addStretch();
+        osc->body()->addStretch();
+
+        // What colours the oscillators: pulse width, sub, noise, sync, FM.
+        Section *tone = newSection(band, QStringLiteral("2"), "Tone", 0, 5);
+        QHBoxLayout *t1 = newRow(tone->body());
+        cell(t1, dial(tone, "pw", "Pulse W", pct));
+        cell(t1, dial(tone, "sub", "Sub", pct));
+        cell(t1, dial(tone, "noise", "Noise", pct));
+        cell(t1, dial(tone, "air", "Air", pct));
+        {
+            auto *sync = new Fx::Lamp(tr("Sync"), tone);
+            sync->setObjectName(QStringLiteral("Synth_sync"));
+            sync->setToolTip(tr("Oscillator 2 restarts with every cycle of oscillator 1"));
+            auto show = [sync](const QString &t) { sync->setOn(t == QLatin1String("true")); };
+            show(text("sync"));
+            m_show.insert(QStringLiteral("sync"), show);
+            connect(sync, &Fx::Lamp::toggled, this,
+                    [this](bool on) { edit(QStringLiteral("sync"), on ? "true" : "false", true); });
+            cell(t1, sync, kCell, Qt::AlignVCenter);
+        }
+        t1->addStretch();
+        QHBoxLayout *t2 = newRow(tone->body());
+        cell(t2, dial(tone, "fm", "FM", plain));
+        cell(t2, dial(tone, "fmr", "FM Ratio", [](double v) { return QStringLiteral("%1x").arg(v, 0, 'f', 2); }));
+        cell(t2, dial(tone, "fm2", "FM 2", plain));
+        cell(t2, dial(tone, "fmd", "FM Decay", secs));
+        cell(t2, dial(tone, "sweep", "Sync Sweep", [](double v) { return QString::asprintf("%+.1f st", v); }));
+        t2->addStretch();
+        tone->body()->addStretch();
+
+        Section *scope = newSection(band, QString(), "Waveform", 120, -1);
+        m_wave = new Drawing(QSize(240, drawH), [this](QPainter &p, const QRectF &r) { paintWave(p, r); }, scope);
+        m_wave->setObjectName(QStringLiteral("SynthWaveform"));
+        m_wave->setMinimumWidth(100);
+        m_wave->setToolTip(tr("The synth's sound for a held A3 at sustain, and the sound before the filter"));
+        scope->body()->addWidget(m_wave);
+        scope->body()->addStretch();
+    }
+    // …then what shapes it, and the envelopes that move it…
+    {
+        QHBoxLayout *band = newBand("shape");
+        Section *filt = newSection(band, QStringLiteral("3"), "Filter", kDrawGap + kCurveW, 4);
+        auto *types = new QHBoxLayout;
+        types->setSpacing(8);
+        types->addWidget(steps(filt, "ftype", {QStringLiteral("LowPass"), QStringLiteral("HighPass"), QStringLiteral("BandPass")},
+                               {tr("Low-pass"), tr("High-pass"), tr("Band-pass")}));
+        types->addWidget(steps(filt, "fkind", {QStringLiteral("Classic"), QStringLiteral("Ladder")},
+                               {QStringLiteral("12 dB"), tr("24 dB Ladder")},
+                               {tr("The original 2-pole state-variable filter"), tr("A 4-pole ladder with drive")}));
+        types->addStretch();
+        filt->body()->addLayout(types);
+        auto *split = new QHBoxLayout;
+        split->setSpacing(0);
+        auto *dials = new QVBoxLayout;
+        dials->setSpacing(kGap);
+        QHBoxLayout *f1 = newRow(dials);
+        cell(f1, dial(filt, "cut", "Cutoff", hz));
+        cell(f1, dial(filt, "res", "Resonance", pct));
+        cell(f1, dial(filt, "drive", "Drive", pct));
+        cell(f1, dial(filt, "lowcut", "Low Cut", [](double v) { return v < 1.0 ? tr("Off") : hz(v); }));
+        QHBoxLayout *f2 = newRow(dials);
+        cell(f2, dial(filt, "fenv", "Env Amt", oct));
+        cell(f2, dial(filt, "ktrk", "Key Track", pct));
+        cell(f2, dial(filt, "fvel", "Velocity", oct));
+        f2->addStretch();
+        split->addLayout(dials);
+        split->addSpacing(kDrawGap);
+        m_filter = new Drawing(QSize(kCurveW, drawH), [this](QPainter &p, const QRectF &r) { paintFilter(p, r); }, filt);
+        m_filter->setObjectName(QStringLiteral("SynthFilterCurve"));
+        m_filter->setFixedWidth(kCurveW);
+        m_filter->setToolTip(tr("The filter's response, 20 Hz to 20 kHz"));
+        split->addWidget(m_filter, 0, Qt::AlignTop);
+        filt->body()->addLayout(split);
+        filt->body()->addStretch();
+
+        // The output stage: level, how velocity sets loudness, accents.
+        Section *amp = newSection(band, QStringLiteral("4"), "Amp", 0, 3);
+        caption(amp, tr("output"));
+        QHBoxLayout *a1 = newRow(amp->body());
+        cell(a1, dial(amp, "gain", "Level", [](double v) { return QStringLiteral("%1 dB").arg(v, 0, 'f', 1); }));
+        cell(a1, dial(amp, "vel", "Velocity", pct));
+        cell(a1, dial(amp, "curve", "Curve", [](double v) { return v <= 0.0 ? tr("Line") : pct(v); }));
+        a1->addStretch();
+        QHBoxLayout *a2 = newRow(amp->body());
+        cell(a2, dial(amp, "accent", "Accent", pct));
+        {
+            auto *l = new QLabel(tr("loud notes\n(vel 100+)"), amp);
+            QFont f = l->font();
+            f.setPixelSize(10);
+            l->setFont(f);
+            l->setAlignment(Qt::AlignCenter);
+            l->setForegroundRole(QPalette::PlaceholderText);
+            cell(a2, l, kCell, Qt::AlignVCenter);
+        }
+        a2->addStretch();
+        amp->body()->addStretch();
+
+        Section *env = newSection(band, QStringLiteral("5"), "Envelopes", kLabelW + 4 * kCell + kDrawGap + 60, -1);
+        caption(env, tr("amp ——   filter - - -"));
+        auto *esplit = new QHBoxLayout;
+        esplit->setSpacing(0);
+        auto *erows = new QVBoxLayout;
+        erows->setSpacing(kGap);
+        auto rowName = [&](QHBoxLayout *row, const QString &t) {
+            QLabel *l = accentLabel(t, env);
+            l->setFixedSize(kLabelW, kh);
+            l->setAlignment(Qt::AlignCenter);
+            row->addWidget(l);
+        };
+        QHBoxLayout *e1 = newRow(erows);
+        rowName(e1, tr("AMP"));
+        cell(e1, dial(env, "aa", "Attack", secs));
+        cell(e1, dial(env, "ad", "Decay", secs));
+        cell(e1, dial(env, "as", "Sustain", pct));
+        cell(e1, dial(env, "ar", "Release", secs));
+        QHBoxLayout *e2 = newRow(erows);
+        rowName(e2, tr("FILTER"));
+        cell(e2, dial(env, "fa", "Attack", secs));
+        cell(e2, dial(env, "fd", "Decay", secs));
+        cell(e2, dial(env, "fs", "Sustain", pct));
+        cell(e2, dial(env, "fr", "Release", secs));
+        esplit->addLayout(erows);
+        esplit->addSpacing(kDrawGap);
+        m_env = new Drawing(QSize(160, drawH), [this](QPainter &p, const QRectF &r) { paintEnv(p, r); }, env);
+        m_env->setObjectName(QStringLiteral("SynthEnvelopes"));
+        m_env->setMinimumWidth(60);
+        m_env->setToolTip(tr("The amp envelope, and the filter envelope (dashed) when it moves the filter or the sync sweep"));
+        esplit->addWidget(m_env, 1, Qt::AlignTop);
+        env->body()->addLayout(esplit);
+        env->body()->addStretch();
+    }
+    // …then the LFO, how notes take voices, and the effect after it all.
+    {
+        QHBoxLayout *band = newBand("play");
+        Section *lfo = newSection(band, QStringLiteral("6"), "LFO", 0, 7);
+        lfo->body()->addWidget(steps(lfo, "lshape",
+                                     {QStringLiteral("Sine"), QStringLiteral("Triangle"), QStringLiteral("Square"),
+                                      QStringLiteral("Saw"), QStringLiteral("SampleHold")},
+                                     {tr("Sine"), tr("Tri"), tr("Square"), tr("Saw"), tr("S&H")},
+                                     {QString(), QString(), QString(), QString(),
+                                      tr("Sample and hold: a new random level each cycle")}),
+                               0, Qt::AlignLeft);
+        QHBoxLayout *l1 = newRow(lfo->body());
+        const Fx::Format perSec = [](double v) { return QStringLiteral("%1 Hz").arg(v, 0, 'f', 2); };
+        cell(l1, dial(lfo, "lrate", "Rate", perSec));
+        cell(l1, dial(lfo, "ldepth", "Depth", pct));
+        cell(l1, dial(lfo, "lwheel", "Mod Wheel", pct));
+        cell(l1, dial(lfo, "lpitch", "Pitch", [](double v) { return QString::asprintf("%+.2f st", v); }));
+        cell(l1, dial(lfo, "lfilt", "Filter", oct));
+        cell(l1, dial(lfo, "lpwm", "PWM", pct));
+        cell(l1, dial(lfo, "lamp", "Amp", pct));
+        l1->addStretch();
+        lfo->body()->addStretch();
+
+        Section *voice = newSection(band, QStringLiteral("7"), "Voice", 0, 6);
+        voice->body()->addWidget(
+            steps(voice, "mode", {QStringLiteral("Poly"), QStringLiteral("Mono"), QStringLiteral("Legato")},
+                  {tr("Poly"), tr("Mono"), tr("Legato")},
+                  {tr("Every note its own voice"), tr("One voice; each note starts the envelopes again"),
+                   tr("One voice; notes played over a held one glide to it without starting again (slide)")}),
+            0, Qt::AlignLeft);
+        QHBoxLayout *v1 = newRow(voice->body());
+        const af2::SynthParam voices = params.value(QStringLiteral("voices"));
+        cell(v1, dial(voice, "voices", "Voices", whole(QStringLiteral("#")), voices.max));
+        cell(v1, dial(voice, "glide", "Glide", secs));
+        cell(v1, dial(voice, "unison", "Unison", whole(QStringLiteral("#")), 1));
+        cell(v1, dial(voice, "spread", "Spread", cents));
+        cell(v1, dial(voice, "width", "Width", pct));
+        cell(v1, dial(voice, "bend", "Bend", [](double v) { return QString::asprintf("\u00B1%.0f st", v); }));
+        v1->addStretch();
+        voice->body()->addStretch();
+
+        Section *fx = newSection(band, QStringLiteral("8"), "Effects", 3 * kCell, -1);
+        const Fx::Format offPct = [](double v) { return v <= 0.0 ? tr("Off") : pct(v); };
+        caption(fx, tr("chorus"));
+        QHBoxLayout *x1 = newRow(fx->body());
+        cell(x1, dial(fx, "chorus", "Mix", pct));
+        cell(x1, dial(fx, "crate", "Rate", perSec));
+        cell(x1, dial(fx, "cdepth", "Depth", pct));
+        x1->addStretch();
+        caption(fx, tr("echo"));
+        QHBoxLayout *x2 = newRow(fx->body());
+        cell(x2, dial(fx, "echo", "Mix", offPct));
+        cell(x2, dial(fx, "etime", "Time", secs));
+        cell(x2, dial(fx, "efb", "Feedback", pct));
+        x2->addStretch();
+        caption(fx, tr("analog · crush"));
+        QHBoxLayout *x3 = newRow(fx->body());
+        cell(x3, dial(fx, "analog", "Analog", offPct));
+        cell(x3, dial(fx, "cbits", "Bits", [](double v) { return v < 1.0 ? tr("Off") : QStringLiteral("%1 bit").arg(v, 0, 'f', 0); }));
+        cell(x3, dial(fx, "cdown", "Downsample",
+                      [](double v) { return v <= 1.01 ? tr("Off") : QStringLiteral("\u00F7%1").arg(v, 0, 'f', 1); }));
+        x3->addStretch();
+        fx->body()->addStretch();
+    }
 }
 
 void InstrumentDialog::edit(const QString &key, const QString &value, bool final) {

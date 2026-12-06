@@ -116,8 +116,14 @@ Roughly by how much they'd matter to a user.
   - MIDI keyboard input ✅: armed MIDI tracks listen to every input or one,
     the first armed track's instrument plays what is heard, and Record turns
     what each heard into a bar-aligned clip (untested here: no MIDI device)
-- ✅ **Instrument window**: every control of the built-in synth (upstream's
-  sections and ranges) and, for a drum kit, upstream's row per piece
+- ✅ **Instrument window**: every control of the built-in synth laid out
+  as upstream's synth window (<!-- p2-instr -->upstream's model picker,
+  grouped, with "edited" and Revert; three bands of numbered sections of
+  dials: Oscillators, Tone, Waveform / Filter, Amp, Envelopes / LFO,
+  Voice, Effects, with upstream's labels, ranges, defaults, readouts and
+  stepped switches, the Voices and Unison dials included; dials drag,
+  wheel, double-click or Delete to reset, arrow keys step, and the value
+  box takes typing<!-- end p2-instr -->) and, for a drum kit, upstream's row per piece
   group: a pad to hear it (its name beside a little light, lit while held;
   pressing plays the part's General MIDI key through the kit at velocity
   110 until let go), its level and tuning and a reset to its own; with
@@ -125,8 +131,7 @@ Roughly by how much they'd matter to a user.
   a held A3 at sustain, two cycles, the sound before the filter as a
   ghost), the filter's response beside its controls (cutoff marked, low
   cut included) and both envelopes on one time scale (the filter's dashed
-  when it moves something), redrawn as controls change. The sections stay
-  stacked rather than upstream's three bands of dials; the waveform is
+  when it moves something), redrawn as controls change. The waveform is
   rendered at once rather than on a worker thread (well under a
   millisecond), and the line's glow is drawn on any dark theme. Every
   control follows undo, redo and edits from elsewhere. The drum window's kit
@@ -357,8 +362,12 @@ Features upstream had that the port had not carried over, all in now:
   seconds"; beside the Phase Wheel
 - Snapping on a Settings page: nothing to port (upstream keeps it on the
   ruler and the Snapping button, as the port does)
-- Still differs: OTIO export is its own menu item; no Save as Session
-  Template (templates come from `<data>/templates`); no dragging a set-aside
+- ✅ **Save as Session Template** (`sessions.rs` save_template): File › Save
+  as Session Template... writes the session (tracks, levels, clips, markers)
+  as an .audfrm in `<data>/templates`, upstream's place and format; File ›
+  New Session from Template lists them ("No templates yet: ...", Open
+  Templates Folder), as does the New Session dialog <!-- p2-tmpl -->
+- Still differs: OTIO export is its own menu item; no dragging a set-aside
   session out of the Files panel as a clip; the Inspector has no File info
   section; native instruments have no window; Spatialize has no live
   analysis or Source / Upmix / Fold listening; plug-in panels shade meshes

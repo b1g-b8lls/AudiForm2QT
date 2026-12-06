@@ -743,9 +743,17 @@ impl Editor {
         af2_core::space::SpaceLayout::ALL.iter().map(|l| l.label().to_string()).collect()
     }
 
+    /// Where session templates go (upstream's templates_dir), made if
+    /// it isn't there yet.
+    pub(crate) fn sess_templates_dir(&self) -> String {
+        let dir = templates_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        dir.to_string_lossy().into_owned()
+    }
+
     /// Session templates (`<data>/templates/*.audfrm`), by name.
     pub(crate) fn sess_templates(&self) -> Vec<String> {
-        let dir = af2_upstream_app::state::data_dir().join("templates");
+        let dir = templates_dir();
         let mut v: Vec<String> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -756,6 +764,33 @@ impl Editor {
             .collect();
         v.sort_by_key(|p| p.to_lowercase());
         v
+    }
+
+    /// File > Save as Session Template (upstream's save_template): the
+    /// session as it is (tracks, levels, clips, markers) written as an
+    /// .audfrm at `path`, upstream's format, so templates go both ways.
+    /// The session itself is not changed (its file, base and saved state
+    /// stay). Returns the toast.
+    pub(crate) fn sess_save_template(&mut self, path: &str) -> Result<String, String> {
+        let path = Path::new(path);
+        let pr = self.multi.project.as_ref().ok_or("No session is open.")?;
+        let mut s = pr.session.clone();
+        let base = pr.base.clone();
+        // Media paths as they are now (a file saved under a new name since).
+        for m in &mut s.media {
+            if let Some(p) = self.media_path(m.id) {
+                m.path = Some(p);
+            }
+        }
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // (audfrm::save writes beside the file and renames it into place.)
+        af2_interop::audfrm::save(&mut s, base.as_ref(), path)?;
+        Ok(format!(
+            "Saved the template {}",
+            path.file_stem().unwrap_or_default().to_string_lossy()
+        ))
     }
 
     /// A name for a folder (upstream's clean_name).
@@ -814,6 +849,11 @@ impl Editor {
         })?;
         Ok(dir.join(format!("{name}.{ext}")).to_string_lossy().into_owned())
     }
+}
+
+/// Where session templates are (upstream's templates_dir).
+fn templates_dir() -> PathBuf {
+    af2_upstream_app::state::data_dir().join("templates")
 }
 
 /// The session as the .otio copy holds it (upstream's otio_session, its
@@ -1035,6 +1075,49 @@ mod tests {
         let poll = wait(|| Some(e.sess_linked_poll()).filter(|p| p.changed));
         assert!(poll.toasts.iter().any(|t| t.ends_with("updated")), "{:?}", poll.toasts);
         // (The same mix again changes nothing, so it adds no undo step.)
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_saved_template_makes_the_same_session_again() {
+        let d = dir("template");
+        let mut e = crate::new_editor_for_tests();
+        let path = saved_session(&mut e, &d, "Band");
+        e.mt_add_track(true); // a bus
+        let t0 = e.mt_tracks()[0].id;
+        assert!(e.mt_rename_track(t0, "Lead Vocal"));
+        assert!(e.mt_set_track_color(t0, 0x12_34_56));
+        assert!(e.mt_add_marker(0.25, 0));
+        let before = e.mt_tracks();
+        let dirty = e.mt_dirty();
+        // In upstream's place and format, under the name given.
+        let dir = PathBuf::from(e.sess_templates_dir());
+        assert!(dir.is_dir() && dir.ends_with("templates"));
+        let file = dir.join("Band Setup.audfrm");
+        let toast = e.sess_save_template(file.to_str().unwrap()).unwrap();
+        assert_eq!(toast, "Saved the template Band Setup");
+        assert!(e.sess_templates().contains(&file.to_string_lossy().into_owned()), "listed at once");
+        assert!(af2_interop::import(&file).is_ok(), "upstream's reader opens it");
+        // The session itself is left as it was.
+        assert_eq!(e.mt_session_path(), path.to_string_lossy());
+        assert_eq!(e.mt_dirty(), dirty);
+        // Saved again under the same name: replaced, nothing left beside it.
+        e.sess_save_template(file.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), e.sess_templates().len());
+        // New Session from it: the same tracks, clips and markers, the
+        // dialog's rate.
+        e.sess_new_session("From Template", d.to_str().unwrap(), file.to_str().unwrap(), 44_100, 24, "2.0", "audfrm")
+            .unwrap();
+        let after = e.mt_tracks();
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert_eq!((&a.name, a.kind, a.color), (&b.name, b.kind, b.color));
+        }
+        assert_eq!(e.mt_clips().len(), 1, "upstream keeps the clips");
+        assert_eq!(e.mt_markers().len(), 1);
+        assert_eq!(e.mt_rate(), 44_100);
+        assert_eq!(e.mt_session_path(), "");
+        let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir_all(&d);
     }
 
