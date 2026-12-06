@@ -155,6 +155,15 @@ fn session_meta(s: &Session, from: f64, to: f64, title: &str) -> Meta {
     }
 }
 
+/// Where `target` is written before it is renamed into place: a hidden
+/// file in the same folder (so the rename stays on one disk) that keeps
+/// the extension (the format is read from it).
+fn staging_path(target: &Path) -> PathBuf {
+    let name = target.file_name().map_or_else(|| "export".into(), |n| n.to_string_lossy().into_owned());
+    let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    target.with_file_name(format!(".{name}.saving-{}{ext}", std::process::id()))
+}
+
 /// Renders `program` from `from` to `to` into a file, written as it
 /// renders unless the options need the whole mix first; with a `tail` the
 /// render goes on until the effects ring out.
@@ -365,11 +374,10 @@ impl Editor {
                 } else {
                     Then::Files
                 };
-                let p2 = path.clone();
-                self.spawn_export(format!("Saving {}", path.display()), total, then, float, vec![path], move |done, _| {
-                    let rep = ex::export_buffer(&p2, &buf, &opts, &meta)?;
+                self.spawn_export(format!("Saving {}", path.display()), total, then, float, vec![path], move |tmp, done, _| {
+                    let rep = ex::export_buffer(&tmp[0], &buf, &opts, &meta)?;
                     done.store(total, Ordering::Relaxed);
-                    let reload = if changes { Some(af2_io::decode_file(&p2)?) } else { None };
+                    let reload = if changes { Some(af2_io::decode_file(&tmp[0])?) } else { None };
                     Ok(Done { reports: vec![rep], reload })
                 });
             }
@@ -386,15 +394,14 @@ impl Editor {
                 let path = paths[0].clone();
                 let meta = session_meta(&s, from, to, &stem_of(&path));
                 let total = ((to - from) * rate as f64) as u64;
-                let p2 = path.clone();
                 self.spawn_export(
                     format!("Exporting {}", path.display()),
                     total,
                     Then::Mixdown(path.clone()),
                     float,
                     vec![path],
-                    move |done, cancel| {
-                        let r = render_to_file(program, rate, from, to, tail, &p2, &opts, &meta, done, cancel)?;
+                    move |tmp, done, cancel| {
+                        let r = render_to_file(program, rate, from, to, tail, &tmp[0], &opts, &meta, done, cancel)?;
                         Ok(Done { reports: vec![r], reload: None })
                     },
                 );
@@ -408,11 +415,11 @@ impl Editor {
                 let to = s.duration();
                 let rate = s.rate;
                 let mut jobs = Vec::new();
-                for (ti, path) in tracks.iter().zip(&paths) {
+                for (ti, _) in tracks.iter().zip(&paths) {
                     let alone = only_track(&s, *ti);
                     let program = af2_engine::mix_program(&alone, &|m| self.render_media(m), rate);
                     let meta = session_meta(&alone, 0.0, to, &s.tracks[*ti].name);
-                    jobs.push((program, path.clone(), meta));
+                    jobs.push((program, meta));
                 }
                 let total = (to * rate as f64) as u64 * jobs.len() as u64;
                 let tail = Some(af2_engine::Tail::MIXDOWN);
@@ -422,10 +429,10 @@ impl Editor {
                     Then::Files,
                     float,
                     paths,
-                    move |done, cancel| {
+                    move |tmp, done, cancel| {
                         let mut reports = Vec::new();
-                        for (program, path, meta) in jobs {
-                            reports.push(render_to_file(program, rate, 0.0, to, tail, &path, &opts, &meta, done, cancel)?);
+                        for ((program, meta), path) in jobs.into_iter().zip(tmp) {
+                            reports.push(render_to_file(program, rate, 0.0, to, tail, path, &opts, &meta, done, cancel)?);
                         }
                         Ok(Done { reports, reload: None })
                     },
@@ -446,21 +453,38 @@ impl Editor {
         total: u64,
         then: Then,
         float: bool,
-        cleanup: Vec<PathBuf>,
-        work: impl FnOnce(&AtomicU64, &AtomicBool) -> Result<Done, String> + Send + 'static,
+        targets: Vec<PathBuf>,
+        work: impl FnOnce(&[PathBuf], &AtomicU64, &AtomicBool) -> Result<Done, String> + Send + 'static,
     ) {
         let (tx, rx) = channel();
         let done = Arc::new(AtomicU64::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (d2, c2) = (done.clone(), cancel.clone());
         std::thread::spawn(move || {
-            let r = work(&d2, &c2);
-            if r.is_err() {
-                // A cancelled or failed export leaves no partial file.
-                for p in &cleanup {
-                    let _ = std::fs::remove_file(p);
+            // Everything is written beside its target under a hidden name
+            // and renamed into place only once all of it is written and
+            // checked: a failed or cancelled save leaves the file that was
+            // there untouched (and no partial file).
+            let tmp: Vec<PathBuf> = targets.iter().map(|p| staging_path(p)).collect();
+            let r = work(&tmp, &d2, &c2).and_then(|mut d| {
+                for (t, p) in tmp.iter().zip(&targets) {
+                    std::fs::rename(t, p).map_err(|e| format!("Could not replace {}: {e}", p.display()))?;
                 }
-            }
+                for rep in &mut d.reports {
+                    if let Some(i) = tmp.iter().position(|t| *t == rep.path) {
+                        rep.path = targets[i].clone();
+                    }
+                }
+                Ok(d)
+            });
+            let r = r.map_err(|e| {
+                let mut e = e;
+                for (t, p) in tmp.iter().zip(&targets) {
+                    let _ = std::fs::remove_file(t);
+                    e = e.replace(&t.display().to_string(), &p.display().to_string());
+                }
+                e
+            });
             let _ = tx.send(r);
         });
         self.export_job = Some(ExportJob { label, rx, done, total: total.max(1), cancel, then, float });
@@ -631,6 +655,35 @@ mod tests {
         assert!(!e.is_dirty());
         assert!(e.path().ends_with("song.flac"));
         assert!(e.export_plan(SAVE_DOC, 0, dir.to_str().unwrap(), "song", &o).existing.len() == 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_file_that_was_there() {
+        let dir = std::env::temp_dir().join(format!("af2qt-export3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("song.wav");
+        std::fs::write(&target, b"the original").unwrap();
+        let folder = dir.to_str().unwrap();
+        let mut e = crate::new_editor_for_tests();
+        e.docs.push(tone_doc(8000, 1.0));
+        e.current = Some(0);
+        // Something in the way of the staging file makes the write fail.
+        let staging = staging_path(&target);
+        std::fs::create_dir_all(&staging).unwrap();
+        e.export_start(SAVE_DOC, 0, folder, "song", &opts(0, 16)).unwrap();
+        let (_, msg) = wait(&mut e);
+        assert!(!msg.starts_with("Saved"), "{msg}");
+        assert!(!msg.contains(".saving-"), "the error names the file, not the staging one: {msg}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"the original");
+        // Without it the save replaces the file and leaves nothing beside it.
+        std::fs::remove_dir(&staging).unwrap();
+        e.export_start(SAVE_DOC, 0, folder, "song", &opts(0, 16)).unwrap();
+        let (_, msg) = wait(&mut e);
+        assert!(msg.starts_with("Saved"), "{msg}");
+        assert_ne!(std::fs::read(&target).unwrap(), b"the original");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|d| d.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("song.wav")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
