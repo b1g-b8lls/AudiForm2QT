@@ -16,10 +16,28 @@
 #include "dialogs/GuideDialog.h"
 #include <QSettings>
 #include <cmath>
+#include <cstdlib> // --- step2-stems: _wputenv_s
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
 int main(int argc, char *argv[]) {
+    // --- step2-stems: temporary files on the data disk (work/tmp), before
+    // any thread starts: a separation's work files are many GB, too big for
+    // a temporary folder held in memory.
+    {
+        const rust::String tmp = af2::jobs_temp_dir();
+        if (!tmp.empty()) {
+#ifdef Q_OS_WIN
+            // Wide, so a folder name outside the ANSI code page survives.
+            const std::wstring dir = QString::fromUtf8(tmp.data(), static_cast<qsizetype>(tmp.size())).toStdWString();
+            _wputenv_s(L"TMP", dir.c_str());
+            _wputenv_s(L"TEMP", dir.c_str());
+#else
+            qputenv("TMPDIR", QByteArray(tmp.data(), static_cast<qsizetype>(tmp.size())));
+#endif
+        }
+    }
+    // --- end step2-stems
     // Started again as a plug-in host or scanner (see af2-vst3): that
     // runs here, without a window, and never returns.
     {
@@ -28,6 +46,9 @@ int main(int argc, char *argv[]) {
             args.push_back(rust::String(argv[i]));
         af2::plugin_main(std::move(args));
     }
+    // --- step2-stems: work files a run that ended badly left behind
+    af2::jobs_sweep();
+    // --- end step2-stems
     // --- shell: Interface Size (Settings > Appearance), before the app exists
     if (qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR")) {
         const double z = QSettings(QStringLiteral("AudiForm2QT"), QStringLiteral("AudiForm2QT"))
@@ -84,8 +105,15 @@ int main(int argc, char *argv[]) {
                 GuideDialog::startTour(&window);
             // --- end shell
         });
-    for (const QString &file : parser.positionalArguments())
-        window.openFile(file);
+    // --- step2-open: read in the background (the window shows at once),
+    // except for a screenshot, which wants them there when it is taken.
+    for (const QString &file : parser.positionalArguments()) {
+        if (parser.isSet(screenshot))
+            window.openFile(file);
+        else
+            window.openFileInBackground(file);
+    }
+    // --- end step2-open
     if (parser.isSet(screenshot)) {
         const QString out = parser.value(screenshot);
         QTimer::singleShot(800, &window, [&window, out] {
@@ -93,5 +121,9 @@ int main(int argc, char *argv[]) {
             QApplication::exit(ok ? 0 : 1);
         });
     }
+    // --- step2-jobs: however the app quits (a screenshot run, the session
+    // ending), tasks still running are cancelled and given a moment to stop.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [] { af2::jobs_shutdown(5000); });
+    // --- end step2-jobs
     return app.exec();
 }

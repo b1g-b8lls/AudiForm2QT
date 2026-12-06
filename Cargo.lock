@@ -189,6 +189,7 @@ dependencies = [
  "af2-vst3",
  "af2_appcore",
  "af2_upstream_app",
+ "audiform-separate-client",
  "cxx",
  "midir",
  "rtrb",

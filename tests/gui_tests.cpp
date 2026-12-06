@@ -8,6 +8,8 @@
 #include <QAction>
 #include <QMenu>
 #include <QMessageBox>
+#include <QProgressBar> // --- step2-jobs
+#include <QProgressDialog> // --- step2-jobs
 #include <QKeySequenceEdit>
 #include <QRadioButton>
 #include <QSpinBox>
@@ -35,6 +37,8 @@
 #include <cmath>
 
 #include <QDropEvent>
+#include <QElapsedTimer> // --- step2-open
+#include <QRegularExpression> // --- step2-open
 #include <QMimeData>
 #include <QSlider>
 #include <QStackedWidget>
@@ -70,6 +74,7 @@
 #include <QToolBar>
 #include "dialogs/PluginManagerDialog.h"
 #include "widgets/StemsPanel.h"
+#include "widgets/TasksButton.h" // --- step2-jobs
 #include "dialogs/PreferencesDialog.h"
 #include "dialogs/GuideDialog.h" // shell-guide
 #include "dialogs/GuideScenes.h" // shell-guide
@@ -5057,6 +5062,242 @@ private Q_SLOTS:
         QVERIFY2(s()->canUndo(), "the take landed");
     }
     // --- end bugs-transport
+
+    // --- step2-open: opening in the background
+    // A long 48 kHz stereo WAV, written in big blocks (quiet but not silent).
+    static bool writeLongWav(const QString &path, int secs) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly))
+            return false;
+        const quint32 rate = 48000, frames = rate * static_cast<quint32>(secs), dataBytes = frames * 4;
+        QByteArray head;
+        QDataStream out(&head, QIODevice::WriteOnly);
+        out.setByteOrder(QDataStream::LittleEndian);
+        out.writeRawData("RIFF", 4);
+        out << quint32(36 + dataBytes);
+        out.writeRawData("WAVEfmt ", 8);
+        out << quint32(16) << quint16(1) << quint16(2) << rate << rate * 4 << quint16(4) << quint16(16);
+        out.writeRawData("data", 4);
+        out << dataBytes;
+        f.write(head);
+        QByteArray block(rate * 4, '\0');
+        for (quint32 i = 0; i < rate; ++i)
+            reinterpret_cast<qint16 *>(block.data())[2 * i] = static_cast<qint16>((i % 96) * 40 - 1900);
+        for (int k = 0; k < secs; ++k)
+            if (f.write(block) != block.size())
+                return false;
+        return true;
+    }
+
+    // A long file dropped on the window is read in the background: the
+    // drop returns at once, the window goes on, the file lands in front.
+    void openLongFileInBackground() {
+        const QString big = m_dir.filePath("long.wav");
+        QVERIFY(writeLongWav(big, 300));
+        const int before = s()->documentCount();
+        QSignalSpy finished(s(), &Session::loadFinished);
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(big)});
+        auto enter = dragEvent<QDragEnterEvent>(QPointF(50, 50), &mime);
+        QApplication::sendEvent(m_win, &enter);
+        QVERIFY(enter.isAccepted());
+        auto drop = dragEvent<QDropEvent>(QPointF(50, 50), &mime);
+        QElapsedTimer t;
+        t.start();
+        QApplication::sendEvent(m_win, &drop);
+        QVERIFY2(t.elapsed() < 150, qPrintable(QString::number(t.elapsed())));
+        QCOMPARE(s()->documentCount(), before);
+        QCOMPARE(s()->loading(), QStringList{"long.wav"});
+        // Opening it again while it is read does nothing more.
+        const quint64 id = s()->loadAsync(big);
+        QVERIFY(id != 0);
+        QCOMPARE(s()->loadAsync(big), id);
+        QCOMPARE(s()->loading().size(), 1);
+        const rust::Vec<af2::JobInfo> jobs = af2::jobs_list(); // in the Tasks view
+        QVERIFY(std::any_of(jobs.begin(), jobs.end(), [id](const af2::JobInfo &j) { return j.id == id; }));
+        // The window keeps handling events while it is read.
+        int ticks = 0;
+        QTimer beat;
+        connect(&beat, &QTimer::timeout, [&ticks] { ++ticks; });
+        beat.start(5);
+        QTRY_VERIFY_WITH_TIMEOUT(s()->documentCount() == before + 1, 30000);
+        QVERIFY(ticks > 0);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(finished[0][1].toBool());
+        QCOMPARE(QFileInfo(s()->path()).fileName(), QString("long.wav"));
+        QVERIFY(std::abs(s()->duration() - 300.0) < kEps);
+        QVERIFY(s()->loading().isEmpty());
+        // Open now: it just comes forward.
+        s()->setCurrentIndex(0);
+        m_win->openFileInBackground(big);
+        QCOMPARE(QFileInfo(s()->path()).fileName(), QString("long.wav"));
+        QCOMPARE(s()->documentCount(), before + 1);
+    }
+
+    // A file that cannot be read says what the open in the foreground says;
+    // a cancelled one opens nothing.
+    void openInBackgroundFailsAndCancels() {
+        const QString junk = m_dir.filePath("junk.wav");
+        {
+            QFile f(junk);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("not audio at all, not even close");
+        }
+        QString syncError;
+        QVERIFY(!s()->load(junk, &syncError));
+        QSignalSpy finished(s(), &Session::loadFinished);
+        const int before = s()->documentCount();
+        m_win->openFileInBackground(junk);
+        QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty(), 10000);
+        QVERIFY(!finished[0][1].toBool() && !finished[0][2].toBool());
+        // (ffmpeg's words, when it tried too, carry an address that differs a run)
+        const QRegularExpression address(QStringLiteral("0x[0-9a-f]+"));
+        QCOMPARE(finished[0][3].toString().remove(address), QString(syncError).remove(address));
+        QCOMPARE(s()->documentCount(), before);
+        QMessageBox *box = nullptr;
+        QTRY_VERIFY((box = m_win->findChild<QMessageBox *>()) != nullptr);
+        QVERIFY(box->text().contains(QFileInfo(junk).fileName() + " could not be opened."));
+        box->close();
+
+        const QString big = m_dir.filePath("cancelled.wav");
+        QVERIFY(writeLongWav(big, 120));
+        finished.clear();
+        const quint64 id = s()->loadAsync(big);
+        QVERIFY(id != 0);
+        af2::job_cancel(id);
+        QTRY_VERIFY_WITH_TIMEOUT(!finished.isEmpty(), 10000);
+        QVERIFY(!finished[0][1].toBool() && finished[0][2].toBool());
+        QVERIFY(s()->loading().isEmpty());
+        QTest::qWait(500);
+        QCOMPARE(s()->documentCount(), before);
+    }
+    // --- end step2-open
+    // --- step2-stems: a step that fails or is cancelled leaves the panel usable
+    void stemsPanelRecoversFromAFailedOrCancelledStep() {
+        m_win->findChild<QAction *>("AiStems")->trigger();
+        auto *panel = m_win->findChild<StemsPanel *>();
+        QVERIFY(panel);
+        auto *separate = panel->findChild<QPushButton *>("StemsSeparate");
+        auto *cancel = panel->findChild<QPushButton *>("StemsCancel");
+        auto *status = panel->findChild<QLabel *>("StemsStatus");
+        QVERIFY(separate && cancel && status);
+        af2::Editor &ed = s()->editor();
+        const bool canSeparate = separate->isEnabled();
+        // A step that runs until cancelled: busy, with Cancel; Cancel ends it.
+        ed.sep_test_job(1);
+        QTRY_VERIFY(cancel->isVisible());
+        QVERIFY(!separate->isVisible());
+        QVERIFY(ed.sep_job_id() != 0);
+        QTRY_VERIFY(status->text().contains("Testing"));
+        cancel->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!ed.sep_status().busy, 5000);
+        QTRY_VERIFY(separate->isVisible());
+        QVERIFY(!cancel->isVisible());
+        QCOMPARE(ed.sep_job_id(), uint64_t(0));
+        // A step that panics: reported, and the panel comes back.
+        ed.sep_test_job(0);
+        QTRY_VERIFY_WITH_TIMEOUT(!ed.sep_status().busy, 5000);
+        QTRY_VERIFY(separate->isVisible());
+        QCOMPARE(separate->isEnabled(), canSeparate);
+        // Cancel with a step queued behind another drops both.
+        ed.sep_test_job(1);
+        ed.sep_test_job(1);
+        QTRY_VERIFY(cancel->isVisible());
+        cancel->click();
+        QTRY_VERIFY_WITH_TIMEOUT(separate->isVisible(), 5000);
+        QVERIFY(!ed.sep_status().busy);
+    }
+    // --- end step2-stems
+    // --- step2-jobs: the Tasks button, and quitting with tasks running
+    void tasksButtonShowsRunningTasksAndCancels() {
+        auto *btn = m_win->findChild<TasksButton *>("TasksButton");
+        QVERIFY(btn);
+        QTRY_VERIFY_WITH_TIMEOUT(af2::jobs_list().empty(), 15000);
+        btn->poll();
+        QVERIFY(!btn->isVisible());
+        const quint64 id = af2::jobs_test_spawn(30000);
+        btn->poll();
+        QVERIFY(btn->isVisible());
+        QVERIFY2(btn->text().contains("1 task"), qPrintable(btn->text()));
+        btn->click();
+        QFrame *popup = btn->popup();
+        QVERIFY(popup && popup->isVisible());
+        QWidget *row = nullptr;
+        for (QWidget *w : popup->findChildren<QWidget *>("TaskRow"))
+            if (w->property("jobId").toULongLong() == id)
+                row = w;
+        QVERIFY(row);
+        QCOMPARE(row->findChild<QLabel *>("TaskLabel")->text(), QStringLiteral("Test task"));
+        QTRY_VERIFY(row->findChild<QLabel *>("TaskStatus")->text().startsWith("Counting"));
+        auto *bar = row->findChild<QProgressBar *>("TaskProgress");
+        QVERIFY(bar && bar->maximum() == 1000);
+        auto *cancel = row->findChild<QPushButton *>("TaskCancel");
+        QVERIFY(cancel && cancel->isEnabled());
+        cancel->click();
+        QVERIFY(!cancel->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(af2::jobs_list().empty(), 5000);
+        btn->poll();
+        QVERIFY(!btn->isVisible());
+        QVERIFY(!popup->isVisible());
+    }
+
+    void quittingAsksAboutRunningTasks() {
+        QTRY_VERIFY_WITH_TIMEOUT(af2::jobs_list().empty(), 15000);
+        QApplication::setQuitOnLastWindowClosed(false);
+        const quint64 id = af2::jobs_test_spawn(60000);
+        auto running = [id] {
+            for (const af2::JobInfo &j : af2::jobs_list())
+                if (j.id == id)
+                    return true;
+            return false;
+        };
+        // Goes through `steps` as the windows show: a button name answers
+        // the quit question with it; "progress" cancels the wait window.
+        QStringList seen;
+        auto drive = [&](QStringList steps) {
+            auto *t = new QTimer(this);
+            t->setInterval(30);
+            connect(t, &QTimer::timeout, this, [this, t, steps, &seen]() mutable {
+                if (steps.isEmpty()) {
+                    t->deleteLater();
+                    return;
+                }
+                if (steps.first() == QLatin1String("progress")) {
+                    auto *dlg = m_win->findChild<QProgressDialog *>("QuitTasksProgress");
+                    if (dlg && dlg->isVisible()) {
+                        seen << steps.takeFirst();
+                        dlg->findChild<QPushButton *>()->click(); // its Cancel
+                    }
+                    return;
+                }
+                auto *box = m_win->findChild<QMessageBox *>("QuitTasksBox");
+                if (!box || !box->isVisible())
+                    return;
+                seen << box->text();
+                box->findChild<QPushButton *>(steps.takeFirst())->click();
+            });
+            t->start();
+        };
+        // Don't Quit: the window stays and the task goes on.
+        drive({"QuitTasksStay"});
+        QVERIFY(!m_win->close());
+        QVERIFY(m_win->isVisible());
+        QVERIFY(running());
+        QCOMPARE(seen.size(), 1);
+        QVERIFY2(seen[0].contains("Test task") && seen[0].contains("1 task"), qPrintable(seen[0]));
+        // Wait for Them, then the wait's Cancel: asked again; then Cancel
+        // Them and Quit closes, the task stopped.
+        seen.clear();
+        drive({"QuitTasksWait", "progress", "QuitTasksCancel"});
+        const bool closed = m_win->close();
+        QApplication::setQuitOnLastWindowClosed(true);
+        QCOMPARE(seen.size(), 3);
+        QCOMPARE(seen[1], QStringLiteral("progress"));
+        QVERIFY(closed);
+        QVERIFY(!m_win->isVisible());
+        QVERIFY(!running());
+    }
+    // --- end step2-jobs
 };
 
 QTEST_MAIN(GuiTests)

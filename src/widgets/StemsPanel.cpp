@@ -31,6 +31,8 @@
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <cmath>
+
 namespace {
 QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 struct Utf8 {
@@ -51,6 +53,17 @@ QLabel *dimLabel(const QString &text, QWidget *parent) {
     f.setPointSizeF(f.pointSizeF() * 0.9);
     l->setFont(f);
     return l;
+}
+// Time left, roughly ("" when not known).
+QString timeLeft(double secs) {
+    if (secs < 0 || !std::isfinite(secs))
+        return {};
+    const int s = static_cast<int>(secs + 0.5);
+    if (s < 60)
+        return QCoreApplication::translate("StemsPanel", "%n s left", nullptr, std::max(1, s));
+    if (s < 3600)
+        return QCoreApplication::translate("StemsPanel", "%n min left", nullptr, (s + 30) / 60);
+    return QCoreApplication::translate("StemsPanel", "%1 h %2 min left").arg(s / 3600).arg((s % 3600) / 60);
 }
 // For the tab names (upstream's catalogue categories) to be found by the
 // translations' check.
@@ -338,6 +351,7 @@ StemsPanel::StemsPanel(Session *session, QWidget *parent) : QWidget(parent), m_s
     fv->addWidget(m_title);
     auto *prog = new QHBoxLayout;
     m_cancel = new QPushButton(tr("Cancel"), m_footer);
+    m_cancel->setObjectName("StemsCancel");
     connect(m_cancel, &QPushButton::clicked, this, [this] { m_session->editor().sep_cancel(); });
     m_progress = new QProgressBar(m_footer);
     m_progress->setRange(0, 1000);
@@ -345,6 +359,7 @@ StemsPanel::StemsPanel(Session *session, QWidget *parent) : QWidget(parent), m_s
     prog->addWidget(m_progress, 1);
     fv->addLayout(prog);
     m_status = dimLabel(QString(), m_footer);
+    m_status->setObjectName("StemsStatus");
     fv->addWidget(m_status);
     m_source = new QLabel(m_footer);
     m_source->setWordWrap(true);
@@ -626,6 +641,18 @@ void StemsPanel::poll() {
         m_progress->setRange(0, st.indeterminate ? 0 : 1000);
         m_progress->setValue(static_cast<int>(st.fraction * 1000));
         QString text = qs(st.status);
+        // The task's own line (with its speed: downloads), and time left;
+        // once cancelled, "Cancelling" until it has stopped.
+        const uint64_t id = m_session->editor().sep_job_id();
+        for (const af2::JobInfo &j : af2::jobs_list()) {
+            if (j.id != id || j.cancelled)
+                continue;
+            if (!qs(j.status).isEmpty())
+                text = qs(j.status);
+            const QString left = timeLeft(j.eta);
+            if (!left.isEmpty())
+                text += QStringLiteral(" · ") + left;
+        }
         if (st.queued)
             text += tr(" (then %n more step(s))", nullptr, static_cast<int>(st.queued));
         if (!qs(st.notes).isEmpty())

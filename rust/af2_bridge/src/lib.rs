@@ -58,6 +58,60 @@ use guide::{guide_sections, guide_tour};
 // --- wave: channel speakers (src/views; upstream speakers.rs, waveform.rs)
 mod wave;
 use wave::{dropouts_poll, speaker_names};
+// --- jobs: background tasks, supervised
+pub(crate) mod jobs;
+
+fn jobs_list() -> Vec<ffi::JobInfo> {
+    jobs::list()
+        .into_iter()
+        .map(|i| ffi::JobInfo {
+            id: i.id,
+            label: i.label,
+            fraction: i.fraction,
+            status: i.status,
+            eta: i.eta,
+            cancelled: i.cancelled,
+            must_finish: i.must_finish,
+        })
+        .collect()
+}
+
+fn job_cancel(id: u64) -> bool {
+    jobs::cancel(id)
+}
+
+fn jobs_shutdown(wait_ms: u32) -> bool {
+    jobs::shutdown(std::time::Duration::from_millis(wait_ms as u64))
+}
+
+fn jobs_sweep() -> u32 {
+    jobs::sweep_work(&std::env::temp_dir()) as u32
+}
+// --- end jobs
+// --- step2-jobs: a task for tests
+/// For tests only: a listed task that counts to `ms` milliseconds (or
+/// until cancelled), with progress. Gives its id.
+fn jobs_test_spawn(ms: u32) -> u64 {
+    jobs::spawn("Test task", jobs::Class::Io, move |ctx| {
+        ctx.set_status("Counting");
+        let steps = (ms / 10).max(1);
+        for i in 0..steps {
+            ctx.check()?;
+            ctx.set_fraction(i as f32 / steps as f32);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
+    })
+    .id()
+}
+// --- end step2-jobs
+// --- step2-stems: our downloader (models, the engines)
+mod download;
+use stems::jobs_temp_dir;
+// --- end step2-stems
+// --- step2-open: files opened in the background (upstream's Job::Load)
+mod load;
+// --- end step2-open
 // --- end wave
 // --- shell: keyboard shortcuts (src/dialogs/ShortcutsDialog; upstream keymap.rs)
 mod keymap;
@@ -1620,6 +1674,17 @@ mod ffi {
         fn sep_cancel(&mut self);
         /// Answers the offer of tracks for separated clips.
         fn sep_add_tracks(&mut self, yes: bool) -> bool;
+        // --- step2-stems: the running step's task, tests, the temporary folder
+        /// The running step's task id (its speed and time left are in
+        /// `jobs_list`), 0 when none runs.
+        fn sep_job_id(&self) -> u64;
+        /// For the interface's tests: queues a step that panics (0) or
+        /// runs until cancelled (1).
+        fn sep_test_job(&mut self, kind: u8);
+        /// The folder for temporary files (made): `work/tmp` in the app's
+        /// data folder. main() points TMPDIR (TMP, TEMP) at it first thing.
+        fn jobs_temp_dir() -> String;
+        // --- end step2-stems
 
         // --- Plug-ins (VST3 and VST 2, each in a host process) ---
         /// Starts as a plug-in host or scan process when the command line
@@ -1924,6 +1989,80 @@ mod ffi {
         /// The scale's marks for a band `px` tall, at least `gap` apart.
         fn spectral_ticks(nyquist: f64, log_step: u8, px: f32, gap: f32) -> Vec<SpecTick>;
     }
+
+    // --- jobs: background tasks, supervised (src/widgets/TasksButton, quitting)
+
+    /// A running background task, for the Tasks view.
+    struct JobInfo {
+        id: u64,
+        label: String,
+        /// 0..1, negative when not known (a busy bar).
+        fraction: f32,
+        /// The status line, with speed when known.
+        status: String,
+        /// Seconds left, negative when not known.
+        eta: f64,
+        /// Asked to stop, not yet stopped.
+        cancelled: bool,
+        /// Quitting waits for it rather than cancelling it.
+        must_finish: bool,
+    }
+
+    extern "Rust" {
+        /// The running tasks, oldest first.
+        fn jobs_list() -> Vec<JobInfo>;
+        /// Asks task `id` to stop (false when it is not running).
+        fn job_cancel(id: u64) -> bool;
+        /// Quitting: cancels what may be cancelled, waits up to `wait_ms`
+        /// for everything to stop, stops the separation engine. True when
+        /// nothing is left running.
+        fn jobs_shutdown(wait_ms: u32) -> bool;
+        /// At start: removes work files a run that ended badly left behind.
+        fn jobs_sweep() -> u32;
+        // --- step2-jobs
+        /// For tests only: a task that runs `ms` milliseconds unless
+        /// cancelled; gives its id.
+        fn jobs_test_spawn(ms: u32) -> u64;
+        // --- end step2-jobs
+    }
+    // --- end jobs
+
+    // --- step2-open: files opened in the background (upstream's Job::Load)
+
+    /// A file that finished reading (`load_poll`).
+    struct LoadDone {
+        /// The task that read it.
+        id: u64,
+        path: String,
+        /// Opened (or open already): it is in front, as `load` leaves it.
+        ok: bool,
+        /// The task was cancelled: nothing opened.
+        cancelled: bool,
+        /// Decoding notes, as `FileSummary::notice`.
+        notice: String,
+        /// Why it could not be opened (the words `load` gives).
+        error: String,
+    }
+
+    struct LoadPoll {
+        done: Vec<LoadDone>,
+        /// Stems of clips are ready now that they opened: offer tracks
+        /// (`sep_add_tracks`).
+        separated: bool,
+    }
+
+    extern "Rust" {
+        /// Starts reading `path` in the background (a task in the Tasks
+        /// view); `load_poll` opens it when ready. Returns the task, or 0
+        /// when the file was open already (it came to the front). A file
+        /// being read already gives that task again.
+        fn load_async(self: &mut Editor, path: &str) -> u64;
+        /// Opens what finished reading, as `load` would. Call every tick.
+        fn load_poll(self: &mut Editor) -> LoadPoll;
+        /// The names of the files being read, oldest first.
+        fn loading_names(self: &Editor) -> Vec<String>;
+    }
+    // --- end step2-open
 
     // --- Input monitoring and pre-render (the track headers) ---
 
@@ -2368,6 +2507,9 @@ pub struct Editor {
     /// Notes copied in the Piano Roll.
     note_clipboard: Vec<af2_core::midi::MidiNote>,
     midi_in: midi_in::MidiIn,
+    // --- step2-open: files being opened in the background
+    loads: load::Loads,
+    // --- end step2-open
 }
 
 fn new_editor() -> Box<Editor> {
@@ -2400,6 +2542,7 @@ fn new_editor() -> Box<Editor> {
         media_prefs: media::MediaPrefs::default(),
         note_clipboard: Vec::new(),
         midi_in: midi_in::MidiIn::default(),
+        loads: load::Loads::default(), // --- step2-open
     })
 }
 
@@ -2557,15 +2700,10 @@ impl Editor {
             let d = &self.docs[i];
             return Ok(summary(d, String::new(), true));
         }
+        // --- step2-open: the document made as a background load makes it
         let opened = af2_io::open_file(&p)?;
-        let notice = opened.notice().unwrap_or_default();
-        let rate = opened.buf.rate;
-        let mut doc = Doc::new(Some(p.clone()), opened.buf);
-        doc.set_file_markers(extras::file_markers(&p, rate, doc.duration()));
-        let s = summary(&doc, notice, false);
-        self.docs.push(doc);
-        self.switch_to(self.docs.len() - 1);
-        Ok(s)
+        Ok(self.open_decoded(p, opened))
+        // --- end step2-open
     }
 
     fn new_document(&mut self, rate: u32, channels: u32) {
@@ -2958,6 +3096,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         media_prefs: media::MediaPrefs::default(),
         note_clipboard: Vec::new(),
         midi_in: midi_in::MidiIn::default(),
+        loads: load::Loads::default(), // --- step2-open
     }
 }
 

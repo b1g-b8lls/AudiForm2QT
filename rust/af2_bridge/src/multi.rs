@@ -346,11 +346,23 @@ impl Editor {
         let mut notices = imported.notices.clone();
         let mut media_docs = HashMap::new();
         let mut missing = 0u32;
+        // --- step2-open: the media files decode side by side first (a few
+        // at once), not one after another; what failed is not read again.
+        let paths: Vec<PathBuf> = imported.session.media.iter().filter_map(|m| m.path.clone()).collect();
+        let failed = self.open_many(&paths);
+        // --- end step2-open
         for m in &imported.session.media {
             let Some(mp) = m.path.clone() else {
                 missing += 1;
                 continue;
             };
+            // --- step2-open
+            if let Some(e) = failed.get(&mp) {
+                missing += 1;
+                notices.push(format!("{}: {e}", mp.display()));
+                continue;
+            }
+            // --- end step2-open
             match self.doc_for_path(&mp) {
                 Ok(id) => {
                     media_docs.insert(m.id, id);

@@ -22,7 +22,7 @@ type ScopeKey = (u64, i64);
 /// replacing the others' (which made a new mix every frame).
 const SCOPE_MAX: usize = 16384;
 /// A background mix for the stopped Multitrack, and what it was asked for.
-type ScopeJob = (ScopeKey, std::sync::mpsc::Receiver<Vec<[f32; 2]>>);
+type ScopeJob = (ScopeKey, crate::jobs::Handle<Vec<[f32; 2]>>);
 
 #[derive(Default)]
 pub struct Analysis {
@@ -76,14 +76,20 @@ impl Editor {
         let t = p.cursor();
         let key: ScopeKey = (p.version() + self.docs.iter().map(|d| d.version()).sum::<u64>(), (t * 1000.0) as i64);
         let a = &self.analysis;
-        let finished = match a.scope_job.borrow().as_ref() {
-            Some((k, rx)) => match rx.try_recv() {
-                Ok(frames) => {
+        let finished = match a.scope_job.borrow_mut().as_mut() {
+            Some((k, job)) => match job.try_take() {
+                Some(Ok(frames)) => {
                     *a.scope_cache.borrow_mut() = Some((*k, frames));
                     true
                 }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
-                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+                // A mix that failed (a panic in it) shows silence for that
+                // key rather than being tried again every frame.
+                Some(Err(e)) => {
+                    eprintln!("scope mix: {e}");
+                    *a.scope_cache.borrow_mut() = Some((*k, Vec::new()));
+                    true
+                }
+                None => false,
             },
             None => false,
         };
@@ -117,10 +123,9 @@ impl Editor {
             let media: std::collections::HashMap<af2_core::MediaId, std::sync::Arc<af2_core::AudioBuffer>> =
                 session.media.iter().filter_map(|m| self.media_buffer(m.id).map(|b| (m.id, b))).collect();
             let rate = session.rate.max(1);
-            let (tx, rx) = std::sync::mpsc::channel();
-            *a.scope_job.borrow_mut() = Some((key, rx));
             let n = SCOPE_MAX;
-            std::thread::spawn(move || {
+            // A light task: not listed, but a panic in it is caught.
+            let job = crate::jobs::spawn("Scope mix", crate::jobs::Class::Light, move |_| {
                 let span = n as f64 / rate as f64;
                 let from = (t - span).max(0.0);
                 let program = af2_engine::mix_program(&session, &|m| media.get(&m).cloned(), rate);
@@ -132,8 +137,9 @@ impl Editor {
                         [l, r]
                     })
                     .collect();
-                let _ = tx.send(frames);
+                Ok(frames)
             });
+            *a.scope_job.borrow_mut() = Some((key, job));
         }
         cache.as_ref().map_or_else(|| vec![[0.0; 2]; n], |(_, f)| tail(f))
     }

@@ -13,7 +13,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use af2_appcore::project_ops::{only_track, stem_tracks};
@@ -23,6 +22,7 @@ use af2_io::export::{
 };
 
 use crate::ffi::{ExportOptions, ExportPlan};
+use crate::jobs::{self, Class, Ctx, Handle};
 use crate::Editor;
 
 /// What a finished job does.
@@ -42,10 +42,7 @@ struct Done {
 
 pub struct ExportJob {
     label: String,
-    rx: Receiver<Result<Done, String>>,
-    done: Arc<AtomicU64>,
-    total: u64,
-    cancel: Arc<AtomicBool>,
+    job: Handle<Done>,
     then: Then,
     float: bool,
 }
@@ -155,13 +152,24 @@ fn session_meta(s: &Session, from: f64, to: f64, title: &str) -> Meta {
     }
 }
 
-/// Where `target` is written before it is renamed into place: a hidden
-/// file in the same folder (so the rename stays on one disk) that keeps
-/// the extension (the format is read from it).
-fn staging_path(target: &Path) -> PathBuf {
-    let name = target.file_name().map_or_else(|| "export".into(), |n| n.to_string_lossy().into_owned());
-    let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    target.with_file_name(format!(".{name}.saving-{}{ext}", std::process::id()))
+/// What writes the files, given their staging paths.
+type Writer<'a, T> = Box<dyn FnOnce(&[PathBuf]) -> Result<T, String> + 'a>;
+
+/// Writes every target through a staging file beside it (see
+/// [`jobs::write_atomically`]): `write` gets the staging paths, and the
+/// files are renamed into place only once all of them are written. On an
+/// error, a cancel or a panic, the files that were there stay as they were.
+fn write_all_atomically<T>(targets: &[PathBuf], write: Writer<'_, T>) -> Result<T, String> {
+    fn go<T>(rest: &[PathBuf], mut staged: Vec<PathBuf>, write: Writer<'_, T>) -> Result<T, String> {
+        match rest.split_first() {
+            None => write(&staged),
+            Some((first, rest)) => jobs::write_atomically(first, |tmp| {
+                staged.push(tmp.to_path_buf());
+                go(rest, staged, write)
+            }),
+        }
+    }
+    go(targets, Vec::new(), write)
 }
 
 /// Renders `program` from `from` to `to` into a file, written as it
@@ -177,7 +185,7 @@ fn render_to_file(
     path: &Path,
     opts: &Options,
     meta: &Meta,
-    done: &AtomicU64,
+    done: &dyn Fn(u64),
     cancel: &AtomicBool,
 ) -> Result<Report, String> {
     let ch = af2_engine::render_channels(&program, false);
@@ -186,7 +194,7 @@ fn render_to_file(
         let mut inter = Vec::new();
         af2_engine::render_each_tail(program, rate, from, to, false, tail, |b| {
             inter.extend_from_slice(b);
-            done.fetch_add((b.len() / ch) as u64 / 2, Ordering::Relaxed);
+            done((b.len() / ch) as u64 / 2);
             !cancel.load(Ordering::Relaxed)
         });
         if cancel.load(Ordering::Relaxed) {
@@ -195,7 +203,7 @@ fn render_to_file(
         let buf = AudioBuffer::from_interleaved(rate, ch, &inter);
         drop(inter);
         let r = ex::export_buffer(path, &buf, opts, meta);
-        done.fetch_add(buf.frames() as u64 / 2, Ordering::Relaxed);
+        done(buf.frames() as u64 / 2);
         return r;
     }
     let mut w = ex::Exporter::create(path, opts.container, opts.effective_format(), rate, ch, opts, meta)?;
@@ -205,7 +213,7 @@ fn render_to_file(
             err = Some(e);
             return false;
         }
-        done.fetch_add((b.len() / ch) as u64, Ordering::Relaxed);
+        done((b.len() / ch) as u64);
         !cancel.load(Ordering::Relaxed)
     });
     if let Some(e) = err {
@@ -376,7 +384,7 @@ impl Editor {
                 };
                 self.spawn_export(format!("Saving {}", path.display()), total, then, float, vec![path], move |tmp, done, _| {
                     let rep = ex::export_buffer(&tmp[0], &buf, &opts, &meta)?;
-                    done.store(total, Ordering::Relaxed);
+                    done(total);
                     let reload = if changes { Some(af2_io::decode_file(&tmp[0])?) } else { None };
                     Ok(Done { reports: vec![rep], reload })
                 });
@@ -454,47 +462,34 @@ impl Editor {
         then: Then,
         float: bool,
         targets: Vec<PathBuf>,
-        work: impl FnOnce(&[PathBuf], &AtomicU64, &AtomicBool) -> Result<Done, String> + Send + 'static,
+        work: impl FnOnce(&[PathBuf], &dyn Fn(u64), &AtomicBool) -> Result<Done, String> + Send + 'static,
     ) {
-        let (tx, rx) = channel();
-        let done = Arc::new(AtomicU64::new(0));
-        let cancel = Arc::new(AtomicBool::new(false));
-        let (d2, c2) = (done.clone(), cancel.clone());
-        std::thread::spawn(move || {
+        let total = total.max(1);
+        let job = jobs::spawn(label.clone(), Class::Heavy, move |ctx: &Ctx| {
+            ctx.set_fraction(0.0);
+            let done = AtomicU64::new(0);
+            let step = |n: u64| {
+                let d = done.fetch_add(n, Ordering::Relaxed) + n;
+                ctx.set_fraction((d as f64 / total as f64).min(1.0) as f32);
+            };
             // Everything is written beside its target under a hidden name
             // and renamed into place only once all of it is written and
             // checked: a failed or cancelled save leaves the file that was
             // there untouched (and no partial file).
-            let tmp: Vec<PathBuf> = targets.iter().map(|p| staging_path(p)).collect();
-            let r = work(&tmp, &d2, &c2).and_then(|mut d| {
-                for (t, p) in tmp.iter().zip(&targets) {
-                    std::fs::rename(t, p).map_err(|e| format!("Could not replace {}: {e}", p.display()))?;
+            let mut d = write_all_atomically(&targets, Box::new(|tmp: &[PathBuf]| work(tmp, &step, ctx.cancel_flag())))?;
+            for rep in &mut d.reports {
+                if let Some(t) = targets.iter().find(|t| jobs::staging_path(t) == rep.path) {
+                    rep.path = t.clone();
                 }
-                for rep in &mut d.reports {
-                    if let Some(i) = tmp.iter().position(|t| *t == rep.path) {
-                        rep.path = targets[i].clone();
-                    }
-                }
-                Ok(d)
-            });
-            let r = r.map_err(|e| {
-                let mut e = e;
-                for (t, p) in tmp.iter().zip(&targets) {
-                    let _ = std::fs::remove_file(t);
-                    e = e.replace(&t.display().to_string(), &p.display().to_string());
-                }
-                e
-            });
-            let _ = tx.send(r);
+            }
+            Ok(d)
         });
-        self.export_job = Some(ExportJob { label, rx, done, total: total.max(1), cancel, then, float });
+        self.export_job = Some(ExportJob { label, job, then, float });
     }
 
     /// How far the running export is, 0..1; negative for none.
     pub(crate) fn export_progress(&self) -> f32 {
-        self.export_job
-            .as_ref()
-            .map_or(-1.0, |j| (j.done.load(Ordering::Relaxed) as f64 / j.total as f64).min(1.0) as f32)
+        self.export_job.as_ref().map_or(-1.0, |j| j.job.fraction().clamp(0.0, 1.0))
     }
 
     pub(crate) fn export_label(&self) -> String {
@@ -503,23 +498,18 @@ impl Editor {
 
     pub(crate) fn export_cancel(&mut self) {
         if let Some(j) = &self.export_job {
-            j.cancel.store(true, Ordering::Relaxed);
+            j.job.cancel();
         }
     }
 
     /// Picks up a finished export: returns (something changed in the
     /// editor, what to tell the user).
     pub(crate) fn poll_export(&mut self) -> Option<(bool, String)> {
-        let job = self.export_job.as_ref()?;
-        let r = match job.rx.try_recv() {
-            Ok(r) => r,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err("The export stopped unexpectedly.".into()),
-        };
+        let r = self.export_job.as_mut()?.job.try_take()?;
         let job = self.export_job.take().unwrap();
         let done = match r {
             Ok(d) => d,
-            Err(e) if e == "Cancelled." => return Some((false, "Export cancelled".into())),
+            Err(e) if e == jobs::CANCELLED => return Some((false, "Export cancelled".into())),
             Err(e) => return Some((false, e)),
         };
         let mut notes = Vec::new();
@@ -669,7 +659,7 @@ mod tests {
         e.docs.push(tone_doc(8000, 1.0));
         e.current = Some(0);
         // Something in the way of the staging file makes the write fail.
-        let staging = staging_path(&target);
+        let staging = jobs::staging_path(&target);
         std::fs::create_dir_all(&staging).unwrap();
         e.export_start(SAVE_DOC, 0, folder, "song", &opts(0, 16)).unwrap();
         let (_, msg) = wait(&mut e);
@@ -684,6 +674,30 @@ mod tests {
         assert_ne!(std::fs::read(&target).unwrap(), b"the original");
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|d| d.unwrap().file_name()).collect();
         assert_eq!(left, vec![std::ffi::OsString::from("song.wav")]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_mixdown_leaves_the_file_that_was_there() {
+        let dir = std::env::temp_dir().join(format!("af2qt-export4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("long.wav");
+        std::fs::write(&target, b"the original").unwrap();
+        let mut e = crate::new_editor_for_tests();
+        e.docs.push(tone_doc(8000, 600.0));
+        e.current = Some(0);
+        e.set_multitrack(true);
+        e.mt_add_doc_clip(0, 0, 0.0);
+        e.export_start(MIXDOWN, 0, dir.to_str().unwrap(), "long", &opts(0, 24)).unwrap();
+        let id = e.export_job.as_ref().unwrap().job.id();
+        assert!(jobs::list().iter().any(|j| j.id == id), "listed for the Tasks view");
+        // Cancelled from the Tasks view, as from the dialog.
+        assert!(jobs::cancel(id));
+        let (_, msg) = wait(&mut e);
+        assert_eq!(msg, "Export cancelled");
+        assert_eq!(std::fs::read(&target).unwrap(), b"the original");
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|d| d.unwrap().file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("long.wav")], "no staging file left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

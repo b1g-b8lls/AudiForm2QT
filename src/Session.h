@@ -43,6 +43,16 @@ public:
     // Decodes `path` and brings it to the front (a file open already just
     // comes forward). On failure nothing changes and `error` says why.
     bool load(const QString &path, QString *error);
+    // --- step2-open: opening without holding up the window (upstream's
+    // Job::Load). Starts reading `path` on a background task (listed in
+    // the Tasks view); when it lands the same signals as load() follow,
+    // then loadFinished(). Returns the task, or 0 when the file was open
+    // already (it came to the front now, its signals sent). A file being
+    // read already is not read again (its task is returned).
+    quint64 loadAsync(const QString &path);
+    // The names of the files being read, oldest first.
+    QStringList loading() const;
+    // --- end step2-open
     void newDocument(int rate, int channels);
     int documentCount() const;
     int currentIndex() const; // -1: nothing open
@@ -251,6 +261,11 @@ Q_SIGNALS:
     // A track header's Monitor Input or Pre-render state shows differently
     // (a render's progress, a render ready).
     void trackLiveChanged();
+    // --- step2-open: a background open landed (ok, or `error` in load()'s
+    // words; neither when it was cancelled), and what is being read changed.
+    void loadFinished(const QString &path, bool ok, bool cancelled, const QString &error);
+    void loadingChanged();
+    // --- end step2-open
 
 private:
     void mtEdited(bool changed);

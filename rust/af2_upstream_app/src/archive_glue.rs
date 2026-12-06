@@ -53,3 +53,22 @@ pub fn save_options(o: &Options, a: &AudioOptions) {
     let u = ArchiveUi { opts: Some(o.clone()), audio: Some(a.clone()), ..Default::default() };
     u.save();
 }
+
+/// Points every file an export of the session's audio writes at a staging
+/// name beside it (`stage` gives one), so they can be renamed into place
+/// once all of them are written and nothing partial is left on a failure.
+/// Gives (staged, target, stem) for each: a stem's extension follows its
+/// audio (WAV or FLAC, see `new_dialogs::lossless_ext`), so for a stem the
+/// file written is `staged` with that extension, to go to `target` with it.
+pub fn stage_audio(p: &mut AudioPlan, stage: &dyn Fn(&Path) -> PathBuf) -> Vec<(PathBuf, PathBuf, bool)> {
+    let mut out = Vec::new();
+    for (_, to) in &mut p.files {
+        let staged = stage(to);
+        out.push((staged.clone(), std::mem::replace(to, staged), false));
+    }
+    for s in &mut p.stems {
+        let staged = stage(&s.file);
+        out.push((staged.clone(), std::mem::replace(&mut s.file, staged), true));
+    }
+    out
+}

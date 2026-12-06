@@ -63,6 +63,7 @@
 #include <QVBoxLayout>
 #include <tuple>
 #include <functional>
+#include <vector> // --- step2-jobs
 
 #include "Project.h"
 #include "Session.h"
@@ -93,6 +94,7 @@
 #include "dialogs/GenerateDialog.h"
 #include "views/SpectralTools.h"
 #include "widgets/DropoutsLabel.h" // wave
+#include "widgets/TasksButton.h" // --- step2-jobs
 #include "views/TimeView.h"
 #include "views/WaveformEditor.h"
 #include "widgets/FileInfoPanel.h"
@@ -248,6 +250,38 @@ MainWindow::MainWindow(QWidget *parent)
         updateActions();
     });
     connect(m_session, &Session::loaded, this, &MainWindow::updateTitle);
+    // --- step2-open: a background open landing says so as openFile() does;
+    // the pointer shows something is being read without holding anything up.
+    connect(m_session, &Session::loadFinished, this,
+            [this](const QString &path, bool ok, bool cancelled, const QString &error) {
+                const QString name = QFileInfo(path).fileName();
+                if (ok) {
+                    if (m_session->notice().isEmpty())
+                        statusBar()->showMessage(tr("Opened %1").arg(name), 4000);
+                    QSettings().setValue("files/lastDir", QFileInfo(path).absolutePath());
+                } else if (!cancelled) {
+                    statusBar()->clearMessage();
+                    // Not waited for: the window goes on while it shows.
+                    auto *box = new QMessageBox(QMessageBox::Warning, tr("Could not open file"),
+                                                tr("%1 could not be opened.\n\n%2").arg(name, error),
+                                                QMessageBox::Ok, this);
+                    box->setAttribute(Qt::WA_DeleteOnClose);
+                    box->open();
+                } else {
+                    statusBar()->clearMessage();
+                }
+            });
+    connect(m_session, &Session::loadingChanged, this, [this] {
+        const bool busy = !m_session->loading().isEmpty();
+        if (busy != m_loadingCursor) {
+            m_loadingCursor = busy;
+            if (busy)
+                QApplication::setOverrideCursor(Pointers::cursor(Qt::BusyCursor));
+            else
+                QApplication::restoreOverrideCursor();
+        }
+    });
+    // --- end step2-open
     connect(m_session, &Session::documentsChanged, this, &MainWindow::updateTitle);
     connect(m_session, &Session::audioChanged, this, &MainWindow::updateTime);
     connect(m_session, &Session::historyChanged, this, [this] {
@@ -1495,6 +1529,9 @@ void MainWindow::buildStatusBar() {
     // --- wave: dropped sound, just left of the file or session info (upstream dropouts.rs)
     statusBar()->addPermanentWidget(new DropoutsLabel(this));
     // --- end wave
+    // --- step2-jobs: the background tasks, while any runs
+    statusBar()->addPermanentWidget(new TasksButton(this));
+    // --- end step2-jobs
     statusBar()->addPermanentWidget(m_infoLabel);
     statusBar()->addPermanentWidget(m_deviceLabel);
     for (auto sig : {&Session::loaded, &Session::currentChanged, &Session::audioChanged, &Session::documentsChanged})
@@ -1697,8 +1734,27 @@ void MainWindow::chooseFile() {
     const QString dir = QSettings().value("files/lastDir").toString();
     const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Open Audio Files"), dir, tr(kOpenFilter));
     for (const QString &p : paths)
-        openFile(p);
+        openFileInBackground(p); // --- step2-open
 }
+
+// --- step2-open
+void MainWindow::openFileInBackground(const QString &path) {
+    static const QStringList sessionExts = {"audfrm", "audpack", "altaudio", "altemplate", "sesx", "aup3", "otio",
+                                            "audarc"};
+    if (sessionExts.contains(QFileInfo(path).suffix().toLower())) {
+        openSession(path);
+        return;
+    }
+    const QString name = QFileInfo(path).fileName();
+    if (m_session->loadAsync(path) == 0) {
+        // Open already: it came to the front.
+        statusBar()->showMessage(tr("Opened %1").arg(name), 4000);
+        QSettings().setValue("files/lastDir", QFileInfo(path).absolutePath());
+        return;
+    }
+    statusBar()->showMessage(tr("Opening %1…").arg(name));
+}
+// --- end step2-open
 
 void MainWindow::newFile() {
     // Upstream's New Audio File: a rate and a channel count.
@@ -2033,7 +2089,7 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *e) {
 void MainWindow::dropEvent(QDropEvent *e) {
     for (const QUrl &url : e->mimeData()->urls())
         if (url.isLocalFile())
-            openFile(url.toLocalFile());
+            openFileInBackground(url.toLocalFile()); // --- step2-open
 }
 
 void MainWindow::closeEvent(QCloseEvent *e) {
@@ -2057,13 +2113,139 @@ void MainWindow::closeEvent(QCloseEvent *e) {
             return;
         }
     }
+    // --- step2-jobs: tasks still running are waited for or cancelled
+    if (!settleTasks()) {
+        e->ignore();
+        return;
+    }
+    // --- end step2-jobs
     m_session->stop();
     m_session->editor().autosave_clean_exit(); // quitting cleanly: no recovery copies
     QSettings settings;
     settings.setValue("window/geometry", saveGeometry());
     settings.setValue("window/state", saveState(kLayoutVersion));
+    // --- step2-jobs: what is left is cancelled; a few seconds for it to stop
+    af2::jobs_shutdown(5000);
+    // --- end step2-jobs
     QMainWindow::closeEvent(e);
 }
+
+// --- step2-jobs: quitting with tasks still running
+bool MainWindow::settleTasks() {
+    for (;;) {
+        const rust::Vec<af2::JobInfo> jobs = af2::jobs_list();
+        if (jobs.empty())
+            return true;
+        QStringList labels;
+        int must = 0;
+        for (const af2::JobInfo &j : jobs) {
+            labels << QString::fromUtf8(j.label.data(), static_cast<qsizetype>(j.label.size()));
+            must += j.must_finish ? 1 : 0;
+        }
+        const int n = static_cast<int>(jobs.size());
+        const QString list = labels.join(QStringLiteral(", "));
+        QMessageBox box(QMessageBox::Question, tr("Quit"),
+                        n == 1 ? tr("1 task is still running: %1").arg(list)
+                               : tr("%1 tasks are still running: %2").arg(n).arg(list),
+                        QMessageBox::NoButton, this);
+        box.setObjectName("QuitTasksBox");
+        if (must > 0)
+            box.setInformativeText(
+                n == 1      ? tr("It must finish (stopping it would lose work), so quitting waits for it either way.")
+                : must == 1 ? tr("One of them must finish (stopping it would lose work), so quitting waits for it "
+                                 "either way.")
+                            : tr("%1 of them must finish (stopping them would lose work), so quitting waits for "
+                                 "them either way.")
+                                  .arg(must));
+        QPushButton *wait = box.addButton(tr("Wait for Them"), QMessageBox::AcceptRole);
+        wait->setObjectName("QuitTasksWait");
+        QPushButton *cancel = box.addButton(tr("Cancel Them and Quit"), QMessageBox::DestructiveRole);
+        cancel->setObjectName("QuitTasksCancel");
+        QPushButton *stay = box.addButton(tr("Don't Quit"), QMessageBox::RejectRole);
+        stay->setObjectName("QuitTasksStay");
+        box.setDefaultButton(wait);
+        box.setEscapeButton(stay);
+        box.exec();
+        if (box.clickedButton() == cancel) {
+            for (const af2::JobInfo &j : af2::jobs_list())
+                if (!j.must_finish)
+                    af2::job_cancel(j.id);
+            // Those that must finish are waited for; the rest stop as the
+            // window closes (jobs_shutdown).
+            if (waitForTasks(true))
+                return true;
+            continue;
+        }
+        if (box.clickedButton() != wait)
+            return false;
+        if (waitForTasks(false))
+            return true;
+        // The wait was cancelled: ask again.
+    }
+}
+
+bool MainWindow::waitForTasks(bool mustOnly) {
+    auto left = [mustOnly] {
+        const rust::Vec<af2::JobInfo> jobs = af2::jobs_list();
+        std::vector<af2::JobInfo> out;
+        for (const af2::JobInfo &j : jobs)
+            if (!mustOnly || j.must_finish)
+                out.push_back(j);
+        return out;
+    };
+    if (left().empty())
+        return true;
+    QProgressDialog dlg(tr("Waiting for the tasks to finish…"), tr("Cancel"), 0, 1000, this);
+    dlg.setObjectName("QuitTasksProgress");
+    dlg.setWindowTitle(tr("Quit"));
+    dlg.setWindowModality(Qt::WindowModal);
+    dlg.setAutoClose(false);
+    dlg.setAutoReset(false);
+    dlg.setMinimumDuration(0);
+    dlg.setValue(0);
+    QEventLoop loop;
+    QTimer tick;
+    tick.setInterval(250);
+    bool done = false;
+    auto look = [&] {
+        if (dlg.wasCanceled()) {
+            loop.quit();
+            return;
+        }
+        const std::vector<af2::JobInfo> jobs = left();
+        if (jobs.empty()) {
+            done = true;
+            loop.quit();
+            return;
+        }
+        QStringList labels;
+        double sum = 0;
+        int known = 0;
+        for (const af2::JobInfo &j : jobs) {
+            labels << QString::fromUtf8(j.label.data(), static_cast<qsizetype>(j.label.size()));
+            if (j.fraction >= 0) {
+                sum += std::min(1.0, double(j.fraction));
+                ++known;
+            }
+        }
+        dlg.setLabelText(tr("Waiting for the tasks to finish…") + QLatin1Char('\n') + labels.join(QLatin1Char('\n')));
+        if (known) {
+            dlg.setRange(0, 1000);
+            dlg.setValue(static_cast<int>(sum / known * 1000));
+        } else {
+            dlg.setRange(0, 0); // busy
+        }
+    };
+    connect(&tick, &QTimer::timeout, &loop, look);
+    connect(&dlg, &QProgressDialog::canceled, &loop, &QEventLoop::quit);
+    look();
+    if (!done) {
+        tick.start();
+        loop.exec();
+    }
+    return done;
+}
+// --- end step2-jobs
 
 void MainWindow::editTempo() {
     // The tempo map: the start's tempo and meter, then changes at later

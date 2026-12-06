@@ -726,10 +726,15 @@ void MultitrackView::drawPrerender(QPainter &p) {
         if (row.bottom() < 0 || row.top() > height())
             continue;
         // (upstream's status_rgb and status_label)
-        const QColor col = l.status == 1 ? QColor(90, 210, 120) : l.status == 2 ? QColor(240, 175, 55)
-                                                                                : QColor(170, 170, 170);
-        const QString text = l.status == 1 ? tr("Rendered") : l.status == 2 ? tr("Rendering\u2026")
-                                                                             : tr("Pre-render waiting");
+        // (4, a failed render, in red: step2-jobs)
+        const QColor col = l.status == 1   ? QColor(90, 210, 120)
+                           : l.status == 2 ? QColor(240, 175, 55)
+                           : l.status == 4 ? QColor(230, 80, 70)
+                                           : QColor(170, 170, 170);
+        const QString text = l.status == 1   ? tr("Rendered")
+                             : l.status == 2 ? tr("Rendering\u2026")
+                             : l.status == 4 ? tr("Pre-render failed")
+                                             : tr("Pre-render waiting");
         auto alpha = [](QColor c, int a) {
             c.setAlpha(a);
             return c;

@@ -82,6 +82,23 @@ bool Session::load(const QString &path, QString *error) {
     return true;
 }
 
+// --- step2-open: opening in the background
+quint64 Session::loadAsync(const QString &path) {
+    const QByteArray utf8 = path.toUtf8();
+    const quint64 id = m_editor->load_async(rust::Str(utf8.constData(), static_cast<size_t>(utf8.size())));
+    if (id == 0) {
+        // Open already: it came to the front, as load() does.
+        m_notice.clear();
+        emitAll();
+    } else {
+        Q_EMIT loadingChanged();
+    }
+    return id;
+}
+
+QStringList Session::loading() const { return toQStringList(m_editor->loading_names()); }
+// --- end step2-open
+
 void Session::newDocument(int rate, int channels) {
     m_editor->new_document(static_cast<uint32_t>(rate), static_cast<uint32_t>(channels));
     m_notice.clear();
@@ -803,6 +820,26 @@ void Session::tick() {
         }
     }
 
+    // --- step2-open: files read in the background open as load() opens
+    // them, with its signals.
+    {
+        const af2::LoadPoll lp = m_editor->load_poll();
+        for (const af2::LoadDone &d : lp.done) {
+            if (d.ok) {
+                m_notice = toQString(d.notice);
+                emitAll();
+                Q_EMIT loaded();
+                if (!m_notice.isEmpty())
+                    Q_EMIT message(m_notice);
+            }
+            Q_EMIT loadFinished(toQString(d.path), d.ok, d.cancelled, toQString(d.error));
+        }
+        if (!lp.done.empty())
+            Q_EMIT loadingChanged();
+        if (lp.separated)
+            Q_EMIT separationReady(); // the stems of clips opened: offer tracks
+    }
+    // --- end step2-open
     const af2::JobEvent ev = m_editor->poll_jobs();
     if (ev.applied) {
         afterEdit(true);

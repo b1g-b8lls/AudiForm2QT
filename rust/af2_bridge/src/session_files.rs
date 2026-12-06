@@ -12,14 +12,14 @@
 //! src/sessions/.
 //!
 //! The background jobs (an export of the session's audio, an archive,
-//! session clips rendering) live here on the UI thread, so the Editor
-//! needs no fields of its own for them.
+//! session clips rendering) are kept here on the UI thread, so the Editor
+//! needs no fields of its own for them; they run as heavy tasks (see
+//! jobs.rs), taking turns with the rest.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use af2_appcore::{backups, Project};
@@ -28,6 +28,7 @@ use af2_core::{AudioBuffer, ClipId, MediaId, Session, TrackId, TrackKind};
 use af2_upstream_app::{archive, linked};
 
 use crate::ffi::{ArchiveChoices, ArchiveCounts, BackupInfo, JobState, LinkedPoll, OtioCounts, SessionSummary};
+use crate::jobs::{self, Class, Ctx, Handle};
 use crate::Editor;
 
 /// A job's kind, as the Qt side names it.
@@ -35,10 +36,7 @@ const AUDIO: usize = 0;
 const ARCHIVE: usize = 1;
 
 struct Job {
-    rx: Receiver<Result<String, String>>,
-    done: Arc<AtomicU64>,
-    total: u64,
-    cancel: Arc<AtomicBool>,
+    job: Handle<String>,
     label: String,
 }
 
@@ -50,8 +48,38 @@ enum Then {
 struct LinkedJob {
     session: PathBuf,
     then: Then,
-    rx: Receiver<Result<linked::Mix, String>>,
+    job: Handle<linked::Mix>,
 }
+
+/// Runs `work` (counting its progress up to `total` in the counter it is
+/// given) with that progress passed on to the task's bar.
+fn counted<T: Send>(ctx: &Ctx, total: u64, work: impl FnOnce(&AtomicU64) -> T + Send) -> T {
+    let done = AtomicU64::new(0);
+    let total = total.max(1) as f64;
+    jobs::watch_while(
+        || work(&done),
+        || ctx.set_fraction((done.load(Ordering::Relaxed) as f64 / total).min(1.0) as f32),
+    )
+}
+
+/// Files written under staging names, removed when dropped unless kept
+/// (a failed, cancelled or panicking job leaves nothing partial).
+struct Staged(Vec<PathBuf>);
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(p);
+            } else {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+/// The extensions a stem may be written with (upstream's lossless_ext).
+const STEM_EXTS: [&str; 2] = ["flac", "wav"];
 
 #[derive(Default)]
 struct Files {
@@ -300,30 +328,64 @@ impl Editor {
         let (_, a) = options_of(c);
         let folder = PathBuf::from(folder);
         let media = self.session_media();
-        let plan = archive::plan_audio(&session, &|m| media.get(&m).cloned(), &a, &folder)?;
+        let mut plan = archive::plan_audio(&session, &|m| media.get(&m).cloned(), &a, &folder)?;
         let total = archive::audio_work(&plan);
-        let (done, cancel) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-        let (tx, rx) = channel();
-        let (d, k, f) = (done.clone(), cancel.clone(), folder.clone());
-        std::thread::spawn(move || {
+        // Each file is written under a staging name beside it, and all are
+        // renamed into place once all are written.
+        let staged = archive::stage_audio(&mut plan, &jobs::staging_path);
+        let f = folder.clone();
+        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let job = jobs::spawn(format!("Exporting the session's audio to {name}"), Class::Heavy, move |ctx| {
             af2_engine::denormal::flush_to_zero();
-            let r = archive::build_audio(plan, &d, &k).map(|s| {
-                let mut parts = Vec::new();
-                if s.files > 0 {
-                    parts.push(count(s.files, "file", "files"));
+            let mut guard = Staged(
+                staged
+                    .iter()
+                    .flat_map(|(st, _, stem)| {
+                        if *stem {
+                            STEM_EXTS.iter().map(|e| st.with_extension(e)).collect()
+                        } else {
+                            vec![st.clone()]
+                        }
+                    })
+                    .collect(),
+            );
+            // Errors name the files, not their staging names.
+            let named = |mut e: String| {
+                for (st, to, stem) in &staged {
+                    for (x, y) in STEM_EXTS.iter().filter(|_| *stem).map(|x| (st.with_extension(x), to.with_extension(x))) {
+                        e = e.replace(&x.display().to_string(), &y.display().to_string());
+                    }
+                    e = e.replace(&st.display().to_string(), &to.display().to_string());
                 }
-                if s.dry > 0 {
-                    parts.push(count(s.dry, "stem without effects", "stems without effects"));
+                e
+            };
+            let s = counted(ctx, total, |d| archive::build_audio(plan, d, ctx.cancel_flag())).map_err(named)?;
+            ctx.check()?;
+            for (st, to, stem) in &staged {
+                let pairs: Vec<(PathBuf, PathBuf)> = if *stem {
+                    STEM_EXTS.iter().map(|e| (st.with_extension(e), to.with_extension(e))).collect()
+                } else {
+                    vec![(st.clone(), to.clone())]
+                };
+                for (from, to) in pairs.into_iter().filter(|(from, _)| from.is_file()) {
+                    std::fs::rename(&from, &to).map_err(|e| format!("Could not replace {}: {e}", to.display()))?;
                 }
-                if s.wet > 0 {
-                    parts.push(count(s.wet, "stem with effects", "stems with effects"));
-                }
-                let what = if parts.is_empty() { "nothing".to_string() } else { parts.join(", ") };
-                format!("Exported {what} to {}", f.display())
-            });
-            let _ = tx.send(r);
+            }
+            guard.0.clear();
+            let mut parts = Vec::new();
+            if s.files > 0 {
+                parts.push(count(s.files, "file", "files"));
+            }
+            if s.dry > 0 {
+                parts.push(count(s.dry, "stem without effects", "stems without effects"));
+            }
+            if s.wet > 0 {
+                parts.push(count(s.wet, "stem with effects", "stems with effects"));
+            }
+            let what = if parts.is_empty() { "nothing".to_string() } else { parts.join(", ") };
+            Ok(format!("Exported {what} to {}", f.display()))
         });
-        let job = Job { rx, done, total, cancel, label: folder.to_string_lossy().into_owned() };
+        let job = Job { job, label: folder.to_string_lossy().into_owned() };
         FILES.with(|f| f.borrow_mut().jobs[AUDIO] = Some(job));
         Ok(())
     }
@@ -341,15 +403,20 @@ impl Editor {
         let media = self.session_media();
         let plan = archive::plan_archive(session, base, &|m| media.get(&m).cloned(), o, out.clone())?;
         let total = plan.total();
-        let (done, cancel) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-        let (tx, rx) = channel();
-        let (d, k, o2) = (done.clone(), cancel.clone(), out.clone());
-        std::thread::spawn(move || {
-            af2_engine::denormal::flush_to_zero();
-            let _ = tx.send(archive::build_archive(plan, &d, &k).map(|s| archived_note(&o2, &s)));
-        });
+        let o2 = out.clone();
         let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let job = Job { rx, done, total, cancel, label: format!("Archiving {name}") };
+        let label = format!("Archiving {name}");
+        let job = jobs::spawn(label.clone(), Class::Heavy, move |ctx| {
+            af2_engine::denormal::flush_to_zero();
+            // The archive is written as `.audarc-part` (from parts in
+            // `.audarc-parts`) and renamed into place when whole; this
+            // takes those away if the job stops on the way (a panic too).
+            let guard = Staged(vec![o2.with_extension("audarc-part"), o2.with_extension("audarc-parts")]);
+            let r = counted(ctx, total, |d| archive::build_archive(plan, d, ctx.cancel_flag())).map(|s| archived_note(&o2, &s));
+            drop(guard);
+            r
+        });
+        let job = Job { job, label };
         FILES.with(|f| f.borrow_mut().jobs[ARCHIVE] = Some(job));
         Ok(())
     }
@@ -360,22 +427,18 @@ impl Editor {
         let k = (kind as usize).min(1);
         FILES.with(|f| {
             let mut f = f.borrow_mut();
-            let Some(job) = f.jobs[k].as_ref() else {
+            let Some(job) = f.jobs[k].as_mut() else {
                 return JobState::default();
             };
-            let fraction = (job.done.load(Ordering::Relaxed) as f64 / job.total.max(1) as f64).clamp(0.0, 1.0) as f32;
+            let fraction = job.job.fraction().clamp(0.0, 1.0);
             let label = job.label.clone();
-            let r = match job.rx.try_recv() {
-                Ok(r) => r,
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    return JobState { running: true, fraction, label, ..Default::default() };
-                }
-                Err(_) => Err("The export stopped unexpectedly.".into()),
+            let Some(r) = job.job.try_take() else {
+                return JobState { running: true, fraction, label, ..Default::default() };
             };
             f.jobs[k] = None;
             let (ok, cancelled, message) = match r {
                 Ok(m) => (true, false, m),
-                Err(e) => (false, e == "Cancelled.", e),
+                Err(e) => (false, e == jobs::CANCELLED, e),
             };
             JobState { running: false, fraction: 1.0, finished: true, ok, cancelled, message, label }
         })
@@ -384,13 +447,14 @@ impl Editor {
     pub(crate) fn sess_job_cancel(&mut self, kind: u8) {
         FILES.with(|f| {
             if let Some(j) = &f.borrow().jobs[(kind as usize).min(1)] {
-                j.cancel.store(true, Ordering::Relaxed);
+                j.job.cancel();
             }
         });
     }
 
     /// Unpacks an archive beside it (or in the data folder) and gives the
-    /// session file to open.
+    /// session file to open. (On the interface thread still: the open path
+    /// that calls it wants the session file back at once.)
     pub(crate) fn sess_archive_unpack(&self, path: &str) -> Result<String, String> {
         archive::unpack(Path::new(path)).map(|p| p.to_string_lossy().into_owned())
     }
@@ -446,13 +510,22 @@ impl Editor {
             return String::new();
         }
         let file = linked::mix_file(&self.linked_folder(), &session);
-        let (tx, rx) = channel();
         let path = session.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(linked::render_mix(&path, open, file));
+        let name = linked::session_name(&session);
+        // A heavy task: several session clips rendering take turns. The mix
+        // file is written beside its place and renamed in when whole.
+        let job = jobs::spawn(format!("Rendering {name}"), Class::Heavy, move |ctx| {
+            af2_engine::denormal::flush_to_zero();
+            let mut mix = jobs::write_atomically(&file, |tmp| {
+                let m = linked::render_mix(&path, open, tmp.to_path_buf())?;
+                ctx.check()?;
+                Ok(m)
+            })?;
+            mix.file = file;
+            Ok(mix)
         });
-        let text = format!("Rendering {}...", linked::session_name(&session));
-        FILES.with(|f| f.borrow_mut().linked.push(LinkedJob { session, then, rx }));
+        let text = format!("Rendering {name}...");
+        FILES.with(|f| f.borrow_mut().linked.push(LinkedJob { session, then, job }));
         text
     }
 
@@ -565,13 +638,9 @@ impl Editor {
             let mut out = Vec::new();
             let mut i = 0;
             while i < f.linked.len() {
-                let r = match f.linked[i].rx.try_recv() {
-                    Ok(r) => r,
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        i += 1;
-                        continue;
-                    }
-                    Err(_) => Err("The render stopped unexpectedly.".into()),
+                let Some(r) = f.linked[i].job.try_take() else {
+                    i += 1;
+                    continue;
                 };
                 out.push((f.linked.remove(i), r));
             }
@@ -580,6 +649,7 @@ impl Editor {
         for (job, r) in finished {
             match r {
                 Ok(mix) => self.linked_finish(job, mix, &mut poll),
+                Err(e) if e == jobs::CANCELLED => {}
                 Err(e) => poll.errors.push(format!("Could not render {}: {e}", job.session.display())),
             }
         }

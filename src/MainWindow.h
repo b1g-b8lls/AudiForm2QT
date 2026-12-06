@@ -55,6 +55,12 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
 
     bool openFile(const QString &path);
+    // --- step2-open: what the user opens (File > Open, the Files panel's
+    // Open, a drop on the window, files named at start) is read in the
+    // background: the window keeps working, the file comes to the front
+    // when it lands. Session files still open as openFile() opens them.
+    void openFileInBackground(const QString &path);
+    // --- end step2-open
     // Closes file `index` (asking about unsaved changes); false if the
     // user cancelled.
     bool closeDocument(int index);
@@ -136,6 +142,7 @@ private:
     MultitrackEditor *m_multi;
     RackPanel *m_rack = nullptr;
     NoiseDialog *m_noise = nullptr;
+    bool m_loadingCursor = false; // --- step2-open: the busy pointer shows while files are read
     TonesDialog *m_tones = nullptr;
 
     // Where Save writes without asking, and how, per file: set by Save As.
@@ -150,6 +157,14 @@ private:
     // ended without an error.
     bool waitForExport();
     class QProgressDialog *m_exportProgress = nullptr;
+    // --- step2-jobs: quitting with tasks still running
+    // Asks what to do with the tasks still running (wait, cancel them, or
+    // stay); false to stay. Tasks that must finish are always waited for.
+    bool settleTasks();
+    // Waits with a small progress window until no task is left (only those
+    // that must finish, with `mustOnly`); false when its Cancel was pressed.
+    bool waitForTasks(bool mustOnly);
+    // --- end step2-jobs
 
     QMenu *m_viewMenu = nullptr;
     QToolBar *m_toolBar = nullptr;

@@ -129,6 +129,9 @@ qt_add_library(af2qt_ui STATIC
     # --- wave: dropped sound on the status bar (dropouts.rs); words on pictures (theme.rs readable)
     src/widgets/DropoutsLabel.cpp src/widgets/DropoutsLabel.h src/views/Readable.h
     # --- end wave
+    # --- step2-jobs: the background tasks on the status bar
+    src/widgets/TasksButton.cpp src/widgets/TasksButton.h
+    # --- end step2-jobs
     src/widgets/FilesPanel.cpp src/widgets/FilesPanel.h
     src/widgets/MarkersPanel.cpp src/widgets/MarkersPanel.h
     src/widgets/RackPanel.cpp src/widgets/RackPanel.h

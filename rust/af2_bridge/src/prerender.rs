@@ -25,12 +25,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use af2_core::{AudioBuffer, Clip, ClipId, MediaId, MediaItem, Session, TrackId, TrackKind};
 
+use crate::jobs::{self, Class, Ctx, Handle};
 use crate::Editor;
 
 /// Seconds of effect tail the progress counts on past the track's last
@@ -70,41 +69,51 @@ fn open_render(path: &Path) -> Result<Ready, String> {
 /// Where one pre-rendered track stands.
 #[derive(Default)]
 struct Entry {
-    /// The fingerprint being rendered now, if any.
-    rendering: Option<u64>,
-    /// How far that render is, in thousandths.
-    progress: Arc<AtomicU32>,
+    /// The fingerprint being rendered now, and its task.
+    rendering: Option<(u64, Handle<Ready>)>,
     /// A finished render and its fingerprint.
     ready: Option<(u64, Ready)>,
+    /// A fingerprint whose render failed (not tried again until pre-render
+    /// is switched off and on).
+    failed: Option<u64>,
     /// The fingerprint of the track as it is now (None: it cannot be
     /// rendered alone, or its audio is missing).
     now: Option<u64>,
 }
 
-type Done = (TrackId, u64, Result<Ready, String>);
+impl Entry {
+    fn rendering_key(&self) -> Option<u64> {
+        self.rendering.as_ref().map(|r| r.0)
+    }
+
+    /// Stops the render running, if any (its result is no longer wanted).
+    fn stop_rendering(&mut self) {
+        if let Some((_, h)) = self.rendering.take() {
+            h.cancel();
+        }
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.stop_rendering();
+    }
+}
 
 /// A render to start: the track, its fingerprint, the cache file, the
 /// track alone and the audio it plays.
 type Job = (TrackId, u64, PathBuf, Session, HashMap<MediaId, Arc<AudioBuffer>>);
 
 /// Every pre-rendered track's state (kept in the Multitrack's state).
+#[derive(Default)]
 pub struct Prerender {
     entries: HashMap<TrackId, Entry>,
-    tx: Sender<Done>,
-    rx: Receiver<Done>,
     /// What the fingerprints were worked out from (session, version, files).
     checked: Option<(u64, u64, u64)>,
     /// Bumped whenever what plays changes (a render came or went).
     pub version: u64,
     /// The cache folder (set by the app; else the data folder's).
     pub dir: Option<PathBuf>,
-}
-
-impl Default for Prerender {
-    fn default() -> Self {
-        let (tx, rx) = channel();
-        Prerender { entries: HashMap::new(), tx, rx, checked: None, version: 0, dir: None }
-    }
 }
 
 impl Prerender {
@@ -123,15 +132,19 @@ pub enum Status {
     /// On, but nothing to play yet (it cannot be rendered alone, or its
     /// audio is missing).
     Waiting,
+    /// Its render failed; the live track plays.
+    Failed,
 }
 
 impl Status {
-    /// The bridge's code: 1 ready, 2 rendering, 3 waiting (0 is off).
+    /// The bridge's code: 1 ready, 2 rendering, 3 waiting, 4 failed (0
+    /// is off).
     pub fn code(self) -> u8 {
         match self {
             Status::Ready => 1,
             Status::Rendering => 2,
             Status::Waiting => 3,
+            Status::Failed => 4,
         }
     }
 }
@@ -266,6 +279,7 @@ impl Editor {
         Some(match self.multi.prerender.entries.get(&id) {
             Some(e) if e.now.is_some() && e.ready.as_ref().map(|r| r.0) == e.now => Status::Ready,
             Some(e) if e.rendering.is_some() => Status::Rendering,
+            Some(e) if e.now.is_some() && e.failed == e.now => Status::Failed,
             _ => Status::Waiting,
         })
     }
@@ -274,8 +288,8 @@ impl Editor {
     pub(crate) fn prerender_progress(&self, id: TrackId) -> Option<f32> {
         self.prerender_track(id).filter(|t| t.prerender)?;
         let e = self.multi.prerender.entries.get(&id)?;
-        e.rendering?;
-        Some(e.progress.load(Ordering::Relaxed) as f32 / 1000.0)
+        let (_, h) = e.rendering.as_ref()?;
+        Some(h.fraction().clamp(0.0, 0.999))
     }
 
     /// The session as playback hears it (see [`heard`]).
@@ -340,17 +354,24 @@ impl Editor {
         self.prerender_hint();
         let mut moved = false;
         let pr = &mut self.multi.prerender;
-        while let Ok((id, key, done)) = pr.rx.try_recv() {
-            let Some(e) = pr.entries.get_mut(&id) else { continue };
-            if e.rendering == Some(key) {
-                e.rendering = None;
-            }
+        for e in pr.entries.values_mut() {
+            let Some((key, h)) = e.rendering.as_mut() else { continue };
+            let Some(done) = h.try_take() else { continue };
+            let key = *key;
+            e.rendering = None;
             match done {
                 Ok(r) => {
                     e.ready = Some((key, r));
+                    e.failed = None;
                     moved = true;
                 }
-                Err(err) => eprintln!("pre-render failed: {err}"),
+                Err(err) if err == jobs::CANCELLED => {}
+                // A failed render (a panic included) shows as failed
+                // rather than rendering for ever.
+                Err(err) => {
+                    eprintln!("pre-render failed: {err}");
+                    e.failed = Some(key);
+                }
             }
         }
         let Some(p) = self.multi.project.as_ref() else {
@@ -410,7 +431,10 @@ impl Editor {
         for &(id, key) in &keys {
             let Some(key) = key else { continue };
             if let Some(e) = self.multi.prerender.entries.get(&id) {
-                if e.ready.as_ref().is_some_and(|r| r.0 == key) || e.rendering == Some(key) {
+                if e.ready.as_ref().is_some_and(|r| r.0 == key)
+                    || e.rendering_key() == Some(key)
+                    || e.failed == Some(key)
+                {
                     continue;
                 }
             }
@@ -430,7 +454,12 @@ impl Editor {
         let pr = &mut self.multi.prerender;
         pr.entries.retain(|id, _| keys.iter().any(|k| k.0 == *id));
         for (id, key) in &keys {
-            pr.entries.entry(*id).or_default().now = *key;
+            let e = pr.entries.entry(*id).or_default();
+            e.now = *key;
+            // A render of what the track no longer sounds like is stopped.
+            if e.rendering.is_some() && e.rendering_key() != *key {
+                e.stop_rendering();
+            }
         }
         for (id, key, r) in found {
             if let Some(e) = pr.entries.get_mut(&id) {
@@ -440,21 +469,19 @@ impl Editor {
         }
         for (id, key, path, job, media) in jobs {
             let Some(e) = pr.entries.get_mut(&id) else { continue };
-            e.rendering = Some(key);
-            e.progress = Arc::new(AtomicU32::new(0));
-            let progress = e.progress.clone();
-            let tx = pr.tx.clone();
+            let name = job.tracks.first().map(|t| t.name.clone()).unwrap_or_default();
             let dir = dir.clone();
-            std::thread::spawn(move || {
-                // A few at a time: a session opening with every track
-                // pre-rendered would otherwise render them all at once.
+            // A heavy task: a few at a time, so a session opening with
+            // every track pre-rendered doesn't render them all at once.
+            let h = jobs::spawn(format!("Pre-rendering {name}"), Class::Heavy, move |ctx| {
                 af2_engine::pool::background_priority();
-                let _turn = render_turn();
                 af2_engine::denormal::flush_to_zero();
-                let done = render(&job, &media, &path, &progress);
+                let done = render(&job, &media, &path, ctx);
                 prune(&dir);
-                let _ = tx.send((id, key, done));
+                done
             });
+            e.stop_rendering();
+            e.rendering = Some((key, h));
         }
         let after = snapshot(pr);
         if moved || before != after {
@@ -496,12 +523,7 @@ impl Editor {
 
 /// Renders one track alone (stereo at the session rate from the start),
 /// saves it to the cache folder and opens it to stream from there.
-fn render(
-    job: &Session,
-    media: &HashMap<MediaId, Arc<AudioBuffer>>,
-    path: &Path,
-    progress: &AtomicU32,
-) -> Result<Ready, String> {
+fn render(job: &Session, media: &HashMap<MediaId, Arc<AudioBuffer>>, path: &Path, ctx: &Ctx) -> Result<Ready, String> {
     let rate = job.rate;
     let program = af2_engine::mix_program(job, &|m| media.get(&m).cloned(), rate);
     let end = job.duration();
@@ -510,16 +532,22 @@ fn render(
     // Effect tails ring on until they fall under about -90 dBFS (at most
     // 30 s), as in a mixdown: a long reverb is never cut short.
     let tail = Some(af2_engine::Tail::MIXDOWN);
+    ctx.set_fraction(0.0);
     af2_engine::render_each_tail(program, rate, 0.0, end, false, tail, |b| {
         inter.extend_from_slice(b);
-        let done = (inter.len() / 2) as u64 * 1000 / total as u64;
-        progress.store(done.min(999) as u32, Ordering::Relaxed);
-        true
+        ctx.set_fraction(((inter.len() / 2) as f64 / total as f64).min(0.999) as f32);
+        #[cfg(test)]
+        tests::hook(job);
+        // A render no longer wanted (the track changed) stops here.
+        !ctx.cancelled()
     });
+    ctx.check()?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    af2_io::chunked::write_interleaved(path, rate, 2, &inter, CHUNK)?;
+    // Written beside it and renamed: a render cut short never leaves a
+    // broken file that a later start would take for a finished one.
+    jobs::write_atomically(path, |tmp| af2_io::chunked::write_interleaved(tmp, rate, 2, &inter, CHUNK))?;
     drop(inter);
     open_render(path)
 }
@@ -529,29 +557,6 @@ fn touch(path: &Path) {
     if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
-}
-
-/// A turn to render: at most half the processor's cores (one to four)
-/// render at once; the rest wait.
-fn render_turn() -> impl Drop {
-    use std::sync::{Condvar, Mutex, OnceLock};
-    static GATE: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
-    let gate = GATE.get_or_init(|| (Mutex::new(0), Condvar::new()));
-    let most = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 4);
-    let mut busy = gate.0.lock().unwrap_or_else(|e| e.into_inner());
-    while *busy >= most {
-        busy = gate.1.wait(busy).unwrap_or_else(|e| e.into_inner());
-    }
-    *busy += 1;
-    struct Turn(&'static (Mutex<usize>, Condvar));
-    impl Drop for Turn {
-        fn drop(&mut self) {
-            let mut busy = self.0 .0.lock().unwrap_or_else(|e| e.into_inner());
-            *busy = busy.saturating_sub(1);
-            self.0 .1.notify_one();
-        }
-    }
-    Turn(gate)
 }
 
 /// Removes old renders: the newest [`KEEP`] stay, and more while they fit
@@ -597,6 +602,16 @@ mod tests {
     fn amplify() -> af2_core::session::EffectSlot {
         af2_appcore::fx::register();
         af2_appcore::fx::new_slot("amplify")
+    }
+
+    /// Test renders of a track by a magic name misbehave: "panics" panics
+    /// as it renders, "slow" takes its time over each block.
+    pub(super) fn hook(job: &Session) {
+        match job.tracks.first().map(|t| t.name.as_str()) {
+            Some("panics") => panic!("a test render panics"),
+            Some("slow") => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {}
+        }
     }
 
     /// A scratch cache folder of the test's own.
@@ -676,6 +691,72 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("never rendered");
+    }
+
+    fn name_track(ed: &mut Editor, id: TrackId, name: &str) {
+        ed.multi.project.as_mut().unwrap().session.track_mut(id).unwrap().name = name.into();
+    }
+
+    #[test]
+    fn a_render_that_panics_shows_as_failed_not_rendering() {
+        let (mut ed, id, dir) = editor_with_tone("panic");
+        name_track(&mut ed, id, "panics");
+        assert!(ed.mt_set_prerender(id, true));
+        let mut status = None;
+        for _ in 0..2000 {
+            ed.prerender_poll();
+            status = ed.prerender_status(id);
+            if status != Some(Status::Rendering) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(status, Some(Status::Failed));
+        assert_eq!(Status::Failed.code(), 4);
+        assert_eq!(ed.prerender_progress(id), None);
+        assert!(matches!(ed.heard_session(), Cow::Borrowed(_)), "the live track plays");
+        // Not tried again over and over...
+        ed.multi.prerender.checked = None;
+        ed.prerender_poll();
+        assert_eq!(ed.prerender_status(id), Some(Status::Failed));
+        // ...but switching pre-render off and on tries again.
+        assert!(ed.mt_set_prerender(id, false));
+        ed.prerender_poll();
+        name_track(&mut ed, id, "fine");
+        assert!(ed.mt_set_prerender(id, true));
+        wait_ready(&mut ed, id);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_render_of_what_the_track_no_longer_sounds_like_is_cancelled() {
+        let (mut ed, id, dir) = editor_with_tone("superseded");
+        name_track(&mut ed, id, "slow");
+        assert!(ed.mt_set_prerender(id, true));
+        ed.prerender_poll();
+        let first = ed.multi.prerender.entries[&id].rendering.as_ref().map(|r| r.1.id()).expect("rendering");
+        assert!(jobs::list().iter().any(|j| j.id == first), "listed as a task");
+        let slot = amplify();
+        ed.multi.project.as_mut().unwrap().edit_track(id, "Add effect", |t| t.chain.push(slot));
+        ed.prerender_poll();
+        let second = ed.multi.prerender.entries[&id].rendering.as_ref().map(|r| r.1.id()).expect("rendering again");
+        assert_ne!(first, second);
+        assert!(jobs::list().iter().find(|j| j.id == first).is_none_or(|j| j.cancelled), "the first is cancelled");
+        let mut gone = false;
+        for _ in 0..400 {
+            if jobs::list().iter().all(|j| j.id != first) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(gone, "and stops soon");
+        assert_eq!(ed.prerender_status(id), Some(Status::Rendering));
+        // Switching off stops the second too.
+        assert!(ed.mt_set_prerender(id, false));
+        ed.prerender_poll();
+        assert!(jobs::list().iter().find(|j| j.id == second).is_none_or(|j| j.cancelled));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

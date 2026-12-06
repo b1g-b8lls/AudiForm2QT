@@ -108,7 +108,7 @@ public:
         }
     }
     // Monitor: `on` and `armed`. Pre-render: `status` 0 off, 1 rendered,
-    // 2 rendering (`progress` 0..1), 3 waiting.
+    // 2 rendering (`progress` 0..1), 3 waiting, 4 failed.
     void setLive(bool on, bool armed, int status, float progress) {
         m_on = on;
         m_armed = armed;
@@ -188,6 +188,14 @@ protected:
             p.drawRoundedRect(r, 2, 2);
             ink = waiting;
             break;
+        case 4: { // --- step2-jobs: the render failed (outlined in red)
+            static const QColor failed(230, 80, 70);
+            p.setPen(failed);
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r, 2, 2);
+            ink = failed;
+            break;
+        }
         default:
             break;
         }
@@ -782,6 +790,8 @@ QString TrackHeader::prerenderTip(int status, float progress) {
         return tr("Rendering the track's clips and effects. The live track plays until it is ready.") + ' ' + stop;
     case 3:
         return tr("Pre-render is on and waiting to render.") + ' ' + stop;
+    case 4: // --- step2-jobs
+        return tr("Pre-render failed: the live track plays. Switch it off and on to try again.") + ' ' + stop;
     default:
         return tr("Pre-render: render this track's clips and effects ahead, so heavy plug-ins rest during playback. "
                   "Renders again after any change.");

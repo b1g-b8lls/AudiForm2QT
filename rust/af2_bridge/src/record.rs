@@ -21,7 +21,6 @@
 //! the session's is converted in the background with its file.
 
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 use af2_appcore::record::{fit_take, inputs_map, mono_if_one_sided};
 use af2_core::{AudioBuffer, TrackId, TrackKind};
@@ -41,7 +40,7 @@ pub enum Target {
 
 /// A take file being written: (document, path, result: the take at the
 /// session's rate when it had to be converted).
-type TakeSave = (u64, PathBuf, Receiver<Result<Option<AudioBuffer>, String>>);
+type TakeSave = (u64, PathBuf, crate::jobs::Handle<Option<AudioBuffer>>);
 
 /// A track's stretch of a running take, from arming it (R) while
 /// recording to disarming it: seconds into take `take`.
@@ -512,10 +511,13 @@ impl Editor {
             .unwrap_or(0);
         let ext = if buf.num_channels() > 8 { "wav" } else { "flac" };
         let path = dir.join(format!("Recording {stamp}-{}.{ext}", self.recording.count));
-        let (tx, rx) = channel();
         let p = path.clone();
-        std::thread::spawn(move || {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // Quitting waits for it: a take cut short is a recording lost.
+        use crate::jobs::{self, Class, OnQuit};
+        let job = jobs::spawn_with(format!("Saving {name}"), Class::Io, OnQuit::Finish, None, move |ctx| {
             use af2_io::export::{self, Container, Options, SampleFormat};
+            ctx.set_status("Saving the recording");
             let opts = Options {
                 container: Container::from_path(&p).unwrap_or(Container::Wav),
                 format: SampleFormat::I24,
@@ -524,11 +526,12 @@ impl Editor {
             };
             let conv = convert.map(|r| fit_take((*buf).clone(), r, buf.num_channels()));
             let whole: &AudioBuffer = &buf;
-            let r = export::export_buffer(&p, conv.as_ref().unwrap_or(whole), &opts, &export::Meta::default())
-                .map(|_| conv);
-            let _ = tx.send(r);
+            jobs::write_atomically(&p, |tmp| {
+                export::export_buffer(tmp, conv.as_ref().unwrap_or(whole), &opts, &export::Meta::default())
+            })
+            .map(|_| conv)
         });
-        self.recording.saves.push((doc, path, rx));
+        self.recording.saves.push((doc, path, job));
     }
 
     /// Take files that finished writing: the file takes its path (so a
@@ -537,9 +540,9 @@ impl Editor {
         let mut left = Vec::new();
         let mut changed = false;
         let mut msg = String::new();
-        for (doc, path, rx) in std::mem::take(&mut self.recording.saves) {
-            match rx.try_recv() {
-                Ok(Ok(conv)) => {
+        for (doc, path, mut job) in std::mem::take(&mut self.recording.saves) {
+            match job.try_take() {
+                Some(Ok(conv)) => {
                     if let Some(b) = conv {
                         self.take_converted(doc, b);
                         changed = true;
@@ -552,9 +555,8 @@ impl Editor {
                         }
                     }
                 }
-                Ok(Err(e)) => msg = format!("The recording could not be saved: {e}"),
-                Err(TryRecvError::Empty) => left.push((doc, path, rx)),
-                Err(TryRecvError::Disconnected) => msg = "The recording could not be saved.".into(),
+                Some(Err(e)) => msg = format!("The recording could not be saved: {e}"),
+                None => left.push((doc, path, job)),
             }
         }
         self.recording.saves = left;

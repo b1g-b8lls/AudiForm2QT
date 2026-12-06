@@ -8,8 +8,6 @@
 //! undo step), and the audition: playing with a spectral selection plays
 //! only its sounds, rendered in the background.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use af2_appcore::spec_sel::{self, Drawing, Edges, Move, Resize, SPoint, Tool};
@@ -18,6 +16,7 @@ use af2_core::AudioBuffer;
 use af2_dsp::spectral_edit::Action;
 
 use crate::ffi::{JobEvent, SpecBounds, SpecPicture};
+use crate::jobs::{self, Class, Handle};
 use crate::{Editor, ProgramKey};
 
 /// A spectral edit running in the background.
@@ -27,14 +26,13 @@ struct SpecJob {
     version: u64,
     label: String,
     clear_after: bool,
-    progress: Arc<AtomicU32>,
-    rx: Receiver<Option<AudioBuffer>>,
+    job: Handle<Option<AudioBuffer>>,
 }
 
 /// The audition render: the selected sounds alone, for one program key.
 struct Audition {
     key: ProgramKey,
-    rx: Option<Receiver<AudioBuffer>>,
+    rx: Option<Handle<AudioBuffer>>,
     buf: Option<Arc<AudioBuffer>>,
 }
 
@@ -306,22 +304,19 @@ impl Editor {
         let buf = d.buf().clone();
         // Only the channels switched on (soloed) are edited.
         let on = d.chans.on();
-        let progress = Arc::new(AtomicU32::new(0));
-        let p2 = progress.clone();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let r = spec_sel::process_on(&buf, &regions, fft, act, &on, &mut |f| {
-                p2.store(f.to_bits(), Ordering::Relaxed)
-            });
-            let _ = tx.send(r);
+        let job = jobs::spawn(format!("Spectral edit: {label}"), Class::Heavy, move |ctx| {
+            ctx.set_fraction(0.0);
+            let r = spec_sel::process_on(&buf, &regions, fft, act, &on, &mut |f| ctx.set_fraction(f));
+            // The edit can't stop part way; cancelled, it isn't applied.
+            ctx.check()?;
+            Ok(r)
         });
         self.spec.job = Some(SpecJob {
             doc: d.id,
             version: d.version(),
             label: label.to_owned(),
             clear_after,
-            progress,
-            rx,
+            job,
         });
         String::new()
     }
@@ -330,7 +325,7 @@ impl Editor {
         self.spec
             .job
             .as_ref()
-            .map_or(-1.0, |j| f32::from_bits(j.progress.load(Ordering::Relaxed)))
+            .map_or(-1.0, |j| j.job.fraction().max(0.0))
     }
 
     /// Starts rendering the audition for `key` unless one is running (a
@@ -341,10 +336,7 @@ impl Editor {
         }
         let Some(d) = self.doc() else { return };
         let (buf, regions, on, fft) = (d.buf().clone(), d.spec_sel.regions.clone(), d.chans.on(), self.spec.fft);
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(spec_sel::isolate(&buf, &regions, fft, &on));
-        });
+        let rx = jobs::spawn("Spectral audition", Class::Light, move |_| Ok(spec_sel::isolate(&buf, &regions, fft, &on)));
         self.spec.audition = Some(Audition {
             key,
             rx: Some(rx),
@@ -392,17 +384,20 @@ impl Editor {
     }
 
     fn poll_edit(&mut self, ev: &mut JobEvent) {
-        let Some(job) = &self.spec.job else { return };
-        let result = match job.rx.try_recv() {
+        let Some(job) = &mut self.spec.job else { return };
+        let Some(result) = job.job.try_take() else { return };
+        let job = self.spec.job.take().unwrap();
+        let result = match result {
             Ok(r) => r,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                self.spec.job = None;
-                ev.message = "The spectral edit stopped unexpectedly.".into();
+            Err(e) if e == jobs::CANCELLED => {
+                ev.message = "Spectral edit cancelled.".into();
+                return;
+            }
+            Err(e) => {
+                ev.message = format!("The spectral edit stopped unexpectedly: {e}");
                 return;
             }
         };
-        let job = self.spec.job.take().unwrap();
         let Some(buf) = result else {
             ev.message = "Nothing in the spectral selection to change.".into();
             return;
@@ -427,14 +422,17 @@ impl Editor {
 
     fn poll_audition(&mut self, ev: &mut JobEvent) {
         if let Some(a) = &mut self.spec.audition {
-            if let Some(rx) = &a.rx {
-                match rx.try_recv() {
-                    Ok(b) => {
+            if let Some(rx) = &mut a.rx {
+                match rx.try_take() {
+                    Some(Ok(b)) => {
                         a.buf = Some(Arc::new(b));
                         a.rx = None;
                     }
-                    Err(TryRecvError::Empty) => return,
-                    Err(TryRecvError::Disconnected) => a.rx = None,
+                    None => return,
+                    Some(Err(e)) => {
+                        eprintln!("spectral audition: {e}");
+                        a.rx = None;
+                    }
                 }
             }
         }

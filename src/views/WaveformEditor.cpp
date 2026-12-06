@@ -39,6 +39,15 @@ public:
         setAutoFillBackground(true);
         setBackgroundRole(QPalette::Base);
     }
+    // --- step2-open: the files being read, said in place of the invitation
+    void setOpening(const QStringList &names) {
+        const QString text = names.isEmpty() ? QString() : tr("Opening %1…").arg(names.join(QStringLiteral(", ")));
+        if (text != m_opening) {
+            m_opening = text;
+            update();
+        }
+    }
+    // --- end step2-open
 
 protected:
     void paintEvent(QPaintEvent *e) override {
@@ -51,7 +60,8 @@ protected:
                                 .arg(dpr)
                                 .arg(Theme::instance()->colors().wave.rgba())
                                 .arg(palette().cacheKey())
-                                .arg(font().key());
+                                .arg(font().key()) +
+                            m_opening; // --- step2-open
         if (key != m_key) {
             m_picture = QPixmap(size() * dpr);
             m_picture.setDevicePixelRatio(dpr);
@@ -67,6 +77,7 @@ protected:
 private:
     QPixmap m_picture;
     QString m_key;
+    QString m_opening; // --- step2-open
 
     void draw(QPainter &p) {
         p.setRenderHint(QPainter::Antialiasing);
@@ -90,6 +101,12 @@ private:
         p.setFont(title);
         p.setPen(pal.color(QPalette::Text));
         const double ty = mid - amp - 70;
+        // --- step2-open
+        if (!m_opening.isEmpty()) {
+            p.drawText(QRectF(0, ty, w, 34), Qt::AlignCenter, m_opening);
+            return;
+        }
+        // --- end step2-open
         p.drawText(QRectF(0, ty, w, 34), Qt::AlignCenter, tr("Open or drop an audio file to start"));
         QFont small = font();
         small.setPointSizeF(small.pointSizeF() * 0.9);
@@ -142,7 +159,11 @@ WaveformEditor::WaveformEditor(Session *session, QWidget *parent)
     // --- end chrome
     m_pages = new QStackedLayout(this);
     m_pages->addWidget(page);
-    m_pages->addWidget(new EmptyEditor(this));
+    auto *empty = new EmptyEditor(this);
+    m_pages->addWidget(empty);
+    // --- step2-open
+    connect(session, &Session::loadingChanged, empty, [this, empty] { empty->setOpening(m_session->loading()); });
+    // --- end step2-open
     auto showPage = [this, page] {
         m_pages->setCurrentWidget(m_session->isLoaded() ? page : m_pages->widget(1));
     };

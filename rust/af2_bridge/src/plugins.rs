@@ -131,11 +131,37 @@ pub fn plugin_scan_start(all: bool) -> bool {
     };
     let progress = Arc::new(ScanProgress::default());
     *SCAN.lock().unwrap() = Some(progress.clone());
-    std::thread::spawn(move || {
+    crate::jobs::spawn("Scanning plug-ins", crate::jobs::Class::Io, move |ctx| {
+        // However the scan ends (a panic too), it is over: the window
+        // never waits on it for ever.
+        struct Over(Arc<ScanProgress>);
+        impl Drop for Over {
+            fn drop(&mut self) {
+                self.0.finished.store(true, Ordering::SeqCst);
+            }
+        }
+        let over = Over(progress.clone());
         let m = manager();
         let exe = m.host_exe();
-        af2_vst3::registry::scan_into(m.registry_mutex(), &exe, bundles, &progress);
-        let _ = m.save_registry();
+        let p = progress.clone();
+        // The scan polls a stop flag of its own: Cancel in the Tasks view
+        // is passed on to it.
+        crate::jobs::watch_while(
+            move || af2_vst3::registry::scan_into(m.registry_mutex(), &exe, bundles, &p),
+            || {
+                if ctx.cancelled() {
+                    progress.stop.store(true, Ordering::SeqCst);
+                }
+                let (done, total) = (progress.done.load(Ordering::SeqCst), progress.total.load(Ordering::SeqCst));
+                ctx.set_fraction(if total > 0 { done as f32 / total as f32 } else { -1.0 });
+                if let Ok(c) = progress.current.lock() {
+                    ctx.set_status(c.clone());
+                }
+            },
+        );
+        let _ = manager().save_registry();
+        drop(over);
+        Ok(())
     });
     true
 }

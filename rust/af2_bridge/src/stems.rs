@@ -17,15 +17,20 @@
 //! offers new tracks under its track playing them.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use af2_core::{AudioBuffer, ClipId, MediaId};
 use af2_separation::{self as sep, Dirs, Model, Shared};
 use af2_upstream_app::i18n::{fill, tr};
+use audiform_separate_client as client;
 
+use crate::download;
 use crate::ffi::{JobEvent, SepModel, SepStatus};
+use crate::jobs::{self, Class, Ctx};
 use crate::Editor;
 
 /// The frame size spectral selections are isolated with (upstream's
@@ -63,12 +68,31 @@ enum Step {
     DownloadModel(Model),
     CheckModel(Model),
     Separate(Request),
+    /// For the interface's tests: 0 panics, 1 runs until cancelled.
+    Test(u8),
 }
 
+/// What a finished step gives.
+enum Outcome {
+    Done,
+    /// A check's answer (an update is published, the file is stale).
+    Flag(bool),
+    Separated {
+        outputs: Vec<(String, PathBuf)>,
+        notes: Vec<String>,
+    },
+    /// The graphics card could not be used: ask about the processor.
+    GpuFailed,
+}
+
+/// The step running, as a supervised task (see `jobs`): a panic in it
+/// becomes an error, and cancelling reaches it.
 struct Running {
     step: Step,
-    shared: Shared,
     title: String,
+    handle: jobs::Handle<Outcome>,
+    /// The running separation's notes (the pass under way).
+    notes: Arc<Mutex<Vec<String>>>,
 }
 
 /// Separated clips, the media they played, and the stems (name, file).
@@ -88,7 +112,6 @@ pub struct Separation {
     dirs: Option<Dirs>,
     job: Option<Running>,
     queue: Vec<Step>,
-    cancel: Arc<AtomicBool>,
     /// Stems of clips, waiting for an answer: tracks for them?
     offer: Option<Offer>,
     /// A separation the graphics card failed: on the processor instead?
@@ -124,19 +147,6 @@ pub fn sep_tabs() -> Vec<String> {
 
 fn base_name(name: &str) -> String {
     name.rsplit_once('.').map_or(name, |(a, _)| a).to_string()
-}
-
-fn background(shared: &Shared, f: impl FnOnce() -> Result<(), String> + Send + 'static) {
-    let p = shared.clone();
-    std::thread::spawn(move || {
-        let r = f();
-        if let Ok(mut g) = p.lock() {
-            g.done = true;
-            if let Err(e) = r {
-                g.error = Some(e);
-            }
-        }
-    });
 }
 
 /// Where `buf`'s sound stops: measured, or the top its sample rate allows
@@ -329,15 +339,10 @@ impl Editor {
         };
         let (busy, title, status, fraction, indeterminate, notes) = match &s.job {
             Some(r) => {
-                let g = r.shared.lock().ok();
-                (
-                    true,
-                    r.title.clone(),
-                    g.as_ref().map(|g| g.status.clone()).unwrap_or_default(),
-                    g.as_ref().map_or(0.0, |g| g.fraction),
-                    g.as_ref().is_some_and(|g| g.indeterminate),
-                    g.as_ref().map(|g| g.notes.join("\n")).unwrap_or_default(),
-                )
+                let f = r.handle.fraction();
+                let status = if r.handle.ctx().cancelled() { tr("Cancelling").to_string() } else { r.handle.status() };
+                let notes = r.notes.lock().map(|n| n.join("\n")).unwrap_or_default();
+                (true, r.title.clone(), status, f.max(0.0), f < 0.0, notes)
             }
             None => (false, String::new(), String::new(), 0.0, false, String::new()),
         };
@@ -507,9 +512,27 @@ impl Editor {
         Ok(tr("Removed the separation engine.").into())
     }
 
+    /// Cancels the running step and those queued after it, and drops a
+    /// waiting "Use the processor?".
     pub(crate) fn sep_cancel(&mut self) {
         self.separation.queue.clear();
-        self.separation.cancel.store(true, Ordering::SeqCst);
+        self.separation.ask_cpu = None;
+        if let Some(r) = &self.separation.job {
+            r.handle.cancel();
+        }
+    }
+
+    /// The running step's task id (for its speed and time left in
+    /// `jobs_list`), 0 when none runs.
+    pub(crate) fn sep_job_id(&self) -> u64 {
+        self.separation.job.as_ref().map_or(0, |r| r.handle.id())
+    }
+
+    /// For the interface's tests: queues a step that panics (0) or runs
+    /// until cancelled (1).
+    pub(crate) fn sep_test_job(&mut self, kind: u8) {
+        self.separation.queue.push(Step::Test(kind));
+        self.sep_next();
     }
 
     /// Answers "Use the processor?" after the graphics card failed.
@@ -528,36 +551,34 @@ impl Editor {
         }
         let step = self.separation.queue.remove(0);
         let dirs = self.separation.dirs().clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.separation.cancel = cancel.clone();
-        let shared: Shared = Arc::new(Mutex::new(sep::Progress {
-            indeterminate: true,
-            status: tr("Starting").into(),
-            ..Default::default()
-        }));
-        let (title, shared) = match &step {
+        let notes: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (title, handle) = match &step {
             Step::InstallEngine => {
-                let p = shared.clone();
-                background(&shared, move || sep::install_engine(&dirs, &cancel, &p));
-                (tr("Downloading the separation engine").to_string(), shared)
+                let title = tr("Downloading the separation engine").to_string();
+                (title.clone(), jobs::spawn(title, Class::Io, move |ctx| install_engine(ctx, &dirs).map(|_| Outcome::Done)))
             }
             Step::CheckEngine => {
-                let p = shared.clone();
-                background(&shared, move || sep::check_engine_update(&dirs, &cancel, &p).map(|_| ()));
-                (tr("Checking for an engine update").to_string(), shared)
+                let title = tr("Checking for an engine update").to_string();
+                (title.clone(), jobs::spawn(title, Class::Io, move |ctx| check_engine_update(ctx, &dirs).map(Outcome::Flag)))
             }
             Step::DownloadModel(m) => {
-                let (p, m2) = (shared.clone(), m.clone());
-                background(&shared, move || {
-                    let dest = dirs.own_model_path(&m2);
-                    sep::download(&m2.url, &dest, &m2.sha256, &cancel, &p, m2.bytes)
+                let title = fill(tr("Downloading {0}"), &[&m.name]);
+                let m = m.clone();
+                let h = jobs::spawn(title.clone(), Class::Io, move |ctx| {
+                    ctx.set_status(tr("Starting"));
+                    download::fetch(ctx, &m.url, &dirs.own_model_path(&m), &m.sha256, m.bytes).map(|_| Outcome::Done)
                 });
-                (fill(tr("Downloading {0}"), &[&m.name]), shared)
+                (title, h)
             }
             Step::CheckModel(m) => {
-                let (p, m2) = (shared.clone(), m.clone());
-                background(&shared, move || sep::check_model(&dirs, &m2, &p).map(|_| ()));
-                (fill(tr("Checking {0}"), &[&m.name]), shared)
+                let title = fill(tr("Checking {0}"), &[&m.name]);
+                let m = m.clone();
+                let h = jobs::spawn(title.clone(), Class::Io, move |ctx| {
+                    ctx.set_status("Checking the file");
+                    // Upstream's check, its progress not needed.
+                    sep::check_model(&dirs, &m, &Shared::default()).map(Outcome::Flag)
+                });
+                (title, h)
             }
             Step::Separate(r) => {
                 let title = if r.gpu {
@@ -573,56 +594,76 @@ impl Editor {
                     r.model.clone()
                 };
                 let model = model.with_steps(r.steps);
-                let shared = sep::spawn_channels(
-                    dirs,
-                    model,
-                    r.source.buf.clone(),
-                    r.source.name.clone(),
-                    r.source.out_dir.clone(),
-                    r.gpu,
-                    r.overlap,
-                    cancel,
-                    r.source.channels.clone(),
-                );
-                (title, shared)
+                let (r, n) = (r.clone(), notes.clone());
+                let h = jobs::spawn(title.clone(), Class::Heavy, move |ctx| separate(ctx, dirs, model, r, &n));
+                (title, h)
+            }
+            Step::Test(kind) => {
+                let kind = *kind;
+                let h = jobs::spawn("Test step", Class::Io, move |ctx| {
+                    if kind == 0 {
+                        panic!("a test step");
+                    }
+                    ctx.set_status("Testing");
+                    loop {
+                        ctx.check()?;
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                });
+                ("Test step".to_string(), h)
             }
         };
-        self.separation.job = Some(Running { step, shared, title });
+        self.separation.job = Some(Running { step, title, handle, notes });
     }
+
+    /// Opens finished stems in the editor: the one place they are loaded.
+    /// Gives the stems opened and the problems met.
+    // --- step2-open: they open in the background (big ones held up the
+    // window): the stems and the loads started are given; one that cannot
+    // be read says so when it lands (load_poll), so no problems are known
+    // yet. The tracks offer waits for the loads (sep_poll).
+    fn sep_open_results(&mut self, outputs: &[(String, PathBuf)]) -> (Vec<String>, Vec<u64>) {
+        let mut opened = Vec::new();
+        let mut loads = Vec::new();
+        for (stem, p) in outputs {
+            loads.push(self.load_async(&p.to_string_lossy()));
+            opened.push(stem.clone());
+        }
+        (opened, loads)
+    }
+    // --- end step2-open
 
     /// A finished job: results open; for clips, tracks are offered.
     pub(crate) fn sep_poll(&mut self, ev: &mut JobEvent) {
-        let Some(run) = &self.separation.job else { return };
-        let (error, gpu_error, flag, outputs, notes) = {
-            let Ok(g) = run.shared.lock() else { return };
-            if !g.done {
-                return;
-            }
-            (g.error.clone(), g.gpu_error, g.flag, g.outputs.clone(), g.notes.clone())
-        };
+        let Some(run) = self.separation.job.as_mut() else { return };
+        let Some(result) = run.handle.try_take() else { return };
         let run = self.separation.job.take().unwrap();
         let say = |ev: &mut JobEvent, m: String| {
             ev.message = if ev.message.is_empty() { m } else { format!("{}\n{m}", ev.message) };
         };
         let s = &mut self.separation;
-        match (run.step, error) {
-            (Step::Separate(r), Some(_)) if gpu_error && r.gpu => {
+        match (run.step, result) {
+            (Step::Separate(r), Ok(Outcome::GpuFailed)) if r.gpu => {
                 // The graphics card could not be used: the panel asks
                 // whether to go on with the processor.
                 s.queue.clear();
                 s.ask_cpu = Some(r);
             }
-            (_, Some(e)) => {
+            (_, Ok(Outcome::GpuFailed)) => {
+                s.queue.clear();
+                say(ev, "The graphics card could not be used.".into());
+            }
+            (_, Err(e)) => {
                 s.queue.clear();
                 say(ev, e);
             }
-            (Step::InstallEngine, None) => {
+            (Step::InstallEngine, Ok(_)) => {
                 s.engine_update = EngineUpdate::Current;
                 s.engine_version = None;
                 say(ev, tr("The separation engine is installed.").into());
             }
-            (Step::CheckEngine, None) => {
-                if flag {
+            (Step::CheckEngine, Ok(o)) => {
+                if matches!(o, Outcome::Flag(true)) {
                     s.engine_update = EngineUpdate::Available;
                     say(ev, tr("A newer separation engine is published.").into());
                 } else {
@@ -630,12 +671,12 @@ impl Editor {
                     say(ev, tr("The separation engine is up to date.").into());
                 }
             }
-            (Step::DownloadModel(m), None) => {
+            (Step::DownloadModel(m), Ok(_)) => {
                 s.stale.remove(&m.id);
                 say(ev, fill(tr("{0} is downloaded."), &[&m.name]));
             }
-            (Step::CheckModel(m), None) => {
-                if flag {
+            (Step::CheckModel(m), Ok(o)) => {
+                if matches!(o, Outcome::Flag(true)) {
                     s.stale.insert(m.id.clone());
                     say(
                         ev,
@@ -646,30 +687,33 @@ impl Editor {
                     say(ev, fill(tr("{0} matches its published file."), &[&m.name]));
                 }
             }
-            (Step::Separate(r), None) => {
-                let mut opened = Vec::new();
-                let mut problems = Vec::new();
-                for (stem, p) in &outputs {
-                    match self.load(&p.to_string_lossy()) {
-                        Ok(_) => opened.push(stem.clone()),
-                        Err(e) => problems.push(e),
-                    }
-                }
+            (Step::Separate(r), Ok(Outcome::Separated { outputs, notes })) => {
+                let (opened, loads) = self.sep_open_results(&outputs); // --- step2-open
                 ev.exported = true;
                 let mut msg = fill(
                     tr("Separated {0} into {1}; the results are in the Files panel."),
                     &[&r.source.label, &opened.join(", ")],
                 );
-                for n in notes.iter().chain(&problems) {
+                for n in &notes {
                     msg.push(' ');
                     msg.push_str(n);
                 }
                 say(ev, msg);
+                // --- step2-open: tracks are offered once the stems are open
+                // (the new tracks play the open files); load_poll says when.
                 if let (false, Some(media)) = (r.source.clips.is_empty(), r.source.media) {
-                    self.separation.offer = Some((r.source.clips, media, outputs));
-                    ev.separated = true;
+                    let clips = r.source.clips;
+                    self.after_loads(
+                        loads,
+                        Box::new(move |e: &mut Editor| {
+                            e.separation.offer = Some((clips, media, outputs));
+                            true
+                        }),
+                    );
                 }
+                // --- end step2-open
             }
+            (_, Ok(_)) => {}
         }
         self.sep_next();
     }
@@ -715,6 +759,310 @@ impl Editor {
     }
 }
 
+// --- The steps' work, each run as a supervised task ------------------------
+
+/// The engine release's manifest (upstream's `fetch_manifest`, through our
+/// downloader): this computer's build, its size and SHA-256.
+fn fetch_manifest(ctx: &Ctx, dirs: &Dirs) -> Result<client::Manifest, String> {
+    let tmp = dirs.own.join("engine2-manifest.json");
+    ctx.set_status("Reading the engine's manifest");
+    download::fetch(ctx, &sep::manifest_url(), &tmp, "", 0)?;
+    let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&tmp);
+    client::Manifest::parse(&bytes).map_err(|e| e.to_string())
+}
+
+/// Downloads and installs the separation engine into
+/// `separation/engine2` (upstream's `install_engine`, with our
+/// downloader): the zip is checked against the manifest's SHA-256,
+/// unpacked by the client (which swaps each file in whole), and its
+/// record written.
+fn install_engine(ctx: &Ctx, dirs: &Dirs) -> Result<(), String> {
+    let manifest = fetch_manifest(ctx, dirs)?;
+    let asset = manifest.asset().map_err(|e| e.to_string())?.clone();
+    let zip = dirs.own.join(&asset.file);
+    let url = sep::engine_url(&asset.file);
+    download::fetch(ctx, &url, &zip, &asset.sha256, asset.bytes)?;
+    ctx.set_fraction(-1.0);
+    ctx.set_status("Checking the engine");
+    if let Err(e) = client::install::verify(&zip, &asset.sha256) {
+        let _ = std::fs::remove_file(&zip);
+        return Err(e.to_string());
+    }
+    ctx.check()?;
+    ctx.set_status("Unpacking the engine");
+    // A running engine holds its program open: stop it first.
+    stop_engine_now();
+    let dir = client::engine::engine_dir(&dirs.own);
+    let r = client::install::unpack(&zip, &dir).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&zip);
+    r?;
+    let _ = std::fs::write(Dirs::engine_record(&dirs.own_engine_path()), &asset.sha256);
+    Ok(())
+}
+
+/// Whether a newer engine is published (upstream's `check_engine_update`).
+fn check_engine_update(ctx: &Ctx, dirs: &Dirs) -> Result<bool, String> {
+    let engine = dirs.engine().ok_or("The separation engine is not installed.")?;
+    let manifest = fetch_manifest(ctx, dirs)?;
+    let installed = sep::engine_version(&engine)?;
+    Ok(manifest.is_newer_than(&installed))
+}
+
+/// The Enhance models' engine, downloaded with our downloader when there
+/// is none (as upstream's `enhance_engine::ensure` would, which then finds
+/// it).
+fn ensure_enhance_engine(ctx: &Ctx, dirs: &Dirs) -> Result<(), String> {
+    use sep::enhance_engine as ee;
+    if ee::find(dirs).is_some() {
+        return Ok(());
+    }
+    // Not made for this system: upstream says so.
+    let Some(asset) = ee::asset() else { return Ok(()) };
+    let dest = ee::own_path(dirs);
+    let tmp = dest.with_file_name("engine.sha256");
+    ctx.set_status("Downloading the AI enhancement engine");
+    download::fetch(ctx, &ee::asset_url(&format!("{asset}.sha256")), &tmp, "", 0)?;
+    let sha = std::fs::read_to_string(&tmp)
+        .ok()
+        .and_then(|t| sep::parse_sha256(&t))
+        .ok_or("The AI enhancement engine's checksum could not be read.")?;
+    let _ = std::fs::remove_file(&tmp);
+    download::fetch(ctx, &ee::asset_url(asset), &dest, &sha, 0)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(())
+}
+
+/// Space a separation needs: (work files in the temporary folder, the
+/// results). The engine's input and raw results, and the resampled copies
+/// beside them, as 32-bit floats: two copies of the input and two of each
+/// stem; then one of each stem written.
+fn space_needed(frames: usize, channels: usize, stems: usize, model_rate: u32, source_rate: u32) -> (u64, u64) {
+    let one = frames as u64 * channels as u64 * 4;
+    // A model working at a higher rate (super-resolution) makes more.
+    let scale = (model_rate as f64 / source_rate.max(1) as f64).max(1.0);
+    let one = (one as f64 * scale) as u64;
+    (one * (2 + 2 * stems as u64), one * stems as u64)
+}
+
+/// The file names in `dir` now.
+fn listing(dir: &Path) -> HashSet<OsString> {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.file_name()).collect()).unwrap_or_default()
+}
+
+/// After a failed or cancelled separation: removes the results it wrote
+/// (`<name> (<stem>)….wav` not there before), and the `Separated` folder
+/// when it made it and left it empty.
+fn remove_partial(out_dir: &Path, name: &str, before: &HashSet<OsString>, existed: bool) -> usize {
+    // Named as upstream's `unique` names them.
+    let clean: String = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    let prefix = format!("{clean} (");
+    let mut n = 0;
+    for f in listing(out_dir) {
+        let s = f.to_string_lossy();
+        if !before.contains(&f) && s.starts_with(&prefix) && s.ends_with(".wav") && std::fs::remove_file(out_dir.join(&f)).is_ok() {
+            n += 1;
+        }
+    }
+    if !existed {
+        let _ = std::fs::remove_dir(out_dir);
+    }
+    n
+}
+
+/// How a watched separation ended.
+#[derive(Debug)]
+enum Watched {
+    Finished {
+        error: Option<String>,
+        gpu_error: bool,
+        outputs: Vec<(String, PathBuf)>,
+        notes: Vec<String>,
+    },
+    /// No progress for the stall time: cancelled and the engine stopped.
+    Hung,
+    /// Cancelled, and upstream's thread did not stop in time.
+    GaveUp,
+}
+
+/// No progress (fraction or status) for this long: the engine is taken
+/// to have stopped responding.
+const STALL: Duration = Duration::from_secs(10 * 60);
+/// Cancelled and still running after this long: the engine is stopped.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// Follows upstream's separation thread through `shared`, mirroring its
+/// progress into `ctx` and its notes into `notes`, until it finishes. A
+/// cancel it does not answer within `grace`, or progress standing still
+/// for `stall`, calls `stop` (kills the engine); after a further `grace`
+/// it is given up on.
+fn watch(ctx: &Ctx, shared: &Shared, notes: &Mutex<Vec<String>>, stall: Duration, grace: Duration, stop: &dyn Fn()) -> Watched {
+    let mut last: Option<(u32, String)> = None;
+    let mut changed = Instant::now();
+    let mut cancel_at: Option<Instant> = None;
+    let mut stopped_at: Option<Instant> = None;
+    let mut hung = false;
+    loop {
+        {
+            let g = shared.lock().unwrap_or_else(|e| e.into_inner());
+            if g.done {
+                return Watched::Finished {
+                    error: g.error.clone(),
+                    gpu_error: g.gpu_error,
+                    outputs: g.outputs.clone(),
+                    notes: g.notes.clone(),
+                };
+            }
+            ctx.set_fraction(if g.indeterminate { -1.0 } else { g.fraction });
+            ctx.set_status(g.status.clone());
+            if let Ok(mut n) = notes.lock() {
+                n.clone_from(&g.notes);
+            }
+            let key = (g.fraction.to_bits(), g.status.clone());
+            if last.as_ref() != Some(&key) {
+                last = Some(key);
+                changed = Instant::now();
+            }
+        }
+        if !ctx.cancelled() && changed.elapsed() >= stall {
+            // Stopped responding: cancel, and stop the engine at once (it
+            // would not hear a cancel either).
+            hung = true;
+            ctx.cancel_flag().store(true, Ordering::SeqCst);
+            stop();
+            stopped_at = Some(Instant::now());
+        }
+        if ctx.cancelled() {
+            let at = *cancel_at.get_or_insert_with(Instant::now);
+            if stopped_at.is_none() && at.elapsed() >= grace {
+                stop();
+                stopped_at = Some(Instant::now());
+            }
+            if stopped_at.is_some_and(|t| t.elapsed() >= grace) {
+                return if hung { Watched::Hung } else { Watched::GaveUp };
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Stops the separation engine now, even while a run holds it: kills the
+/// engine processes this app started (so a hung run ends), then drops the
+/// session's engine (upstream's `stop_engine`, which waits for the run to
+/// let go of it, so on a thread of its own) and the next run starts a
+/// fresh one.
+pub(crate) fn stop_engine_now() {
+    kill_engines();
+    std::thread::spawn(sep::stop_engine);
+}
+
+/// Kills the separation and enhancement engines started by this app.
+#[cfg(target_os = "linux")]
+fn kill_engines() {
+    let me = std::process::id();
+    let names = [client::install::EXE, sep::enhance_engine::EXE];
+    let Ok(rd) = std::fs::read_dir("/proc") else { return };
+    for e in rd.flatten() {
+        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        // `pid (name) state ppid …`; the name may hold spaces or brackets.
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { continue };
+        let Some(ppid) = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse::<u32>().ok()) else {
+            continue;
+        };
+        if ppid != me {
+            continue;
+        }
+        let exe = std::fs::read_link(e.path().join("exe")).ok();
+        let ours = exe
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy())
+            .is_some_and(|n| names.iter().any(|x| n.starts_with(x)));
+        if ours {
+            let _ = std::process::Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn kill_engines() {
+    // Without a cheap way to find our engine processes, upstream's
+    // `stop_engine` does it, once the run lets go of the engine.
+}
+
+/// A whole separation (or enhancement), run as a heavy task: the
+/// enhancement engine fetched if needed, space checked, then upstream's
+/// separation thread followed (see [`watch`]). On a failure or a cancel
+/// the results it wrote are removed.
+fn separate(ctx: &Ctx, dirs: Dirs, model: Model, r: Request, notes: &Mutex<Vec<String>>) -> Result<Outcome, String> {
+    ctx.set_status(tr("Starting"));
+    if model.native() {
+        ensure_enhance_engine(ctx, &dirs)?;
+        ctx.set_fraction(-1.0);
+    }
+    ctx.check()?;
+    let src = &r.source;
+    let (temp, out) = space_needed(
+        src.buf.frames(),
+        src.buf.num_channels(),
+        model.output_names().len(),
+        model.sample_rate(),
+        src.buf.rate,
+    );
+    jobs::ensure_space(&std::env::temp_dir(), temp, "the separation's work files")?;
+    jobs::ensure_space(&src.out_dir, out, "the separated files")?;
+    let existed = src.out_dir.exists();
+    let before = listing(&src.out_dir);
+    let shared = sep::spawn_channels(
+        dirs,
+        model,
+        src.buf.clone(),
+        src.name.clone(),
+        src.out_dir.clone(),
+        r.gpu,
+        r.overlap,
+        ctx.cancel_flag().clone(),
+        src.channels.clone(),
+    );
+    let end = watch(ctx, &shared, notes, STALL, GRACE, &stop_engine_now);
+    let cleanup = || remove_partial(&src.out_dir, &src.name, &before, existed);
+    match end {
+        Watched::Finished { error: None, outputs, notes, .. } if !ctx.cancelled() => Ok(Outcome::Separated { outputs, notes }),
+        Watched::Finished { error: Some(_), gpu_error: true, .. } if !ctx.cancelled() => {
+            cleanup();
+            Ok(Outcome::GpuFailed)
+        }
+        Watched::Finished { error: Some(e), .. } if !ctx.cancelled() => {
+            cleanup();
+            Err(e)
+        }
+        Watched::Hung => {
+            cleanup();
+            Err("The separation engine stopped responding.".into())
+        }
+        _ => {
+            cleanup();
+            Err(tr("Separation cancelled.").into())
+        }
+    }
+}
+
+/// The folder for temporary files, made at start-up (`work/tmp` in the
+/// app's data folder) so a separation's large work files go on the data
+/// disk rather than a small temporary folder held in memory. "" when it
+/// cannot be made.
+pub fn jobs_temp_dir() -> String {
+    let d = jobs::work_root().join("tmp");
+    match std::fs::create_dir_all(&d) {
+        Ok(()) => d.to_string_lossy().into_owned(),
+        Err(_) => String::new(),
+    }
+}
+
 /// Upstream's wording wherever something is downloaded (English; the
 /// caller translates).
 pub fn sep_consent() -> &'static str {
@@ -751,6 +1099,144 @@ mod tests {
         }
         assert!(!e.sep_add_tracks(true), "nothing offered");
         assert!(e.sep_offer_text().is_empty());
+    }
+
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn wait_job(e: &mut crate::Editor) -> crate::ffi::JobEvent {
+        for _ in 0..500 {
+            let mut ev = crate::ffi::JobEvent {
+                applied: false,
+                started: false,
+                message: String::new(),
+                session_changed: false,
+                exported: false,
+                separated: false,
+            };
+            e.sep_poll(&mut ev);
+            if e.separation.job.is_none() {
+                return ev;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the step never ended");
+    }
+
+    #[test]
+    fn a_panicking_step_reports_and_frees_the_queue() {
+        let mut e = crate::new_editor_for_tests();
+        e.sep_test_job(0);
+        e.sep_test_job(1);
+        assert!(e.sep_status().busy && e.sep_job_id() != 0);
+        let ev = wait_job(&mut e);
+        assert!(ev.message.contains("stopped unexpectedly"), "{}", ev.message);
+        // The error cleared what was queued after it: nothing is busy.
+        assert!(!e.sep_status().busy);
+        assert_eq!(e.sep_job_id(), 0);
+    }
+
+    #[test]
+    fn cancel_ends_a_running_step_and_clears_the_question() {
+        let mut e = crate::new_editor_for_tests();
+        e.sep_test_job(1);
+        e.sep_test_job(1);
+        let id = e.sep_job_id();
+        assert!(jobs::list().iter().any(|i| i.id == id));
+        e.sep_cancel();
+        assert_eq!(e.sep_status().status, "Cancelling");
+        let ev = wait_job(&mut e);
+        assert_eq!(ev.message, jobs::CANCELLED);
+        assert!(!e.sep_status().busy, "the queued step went with it");
+        assert!(!e.sep_status().ask_cpu);
+    }
+
+    fn progress(f: impl FnOnce(&mut sep::Progress)) -> Shared {
+        let s = Shared::default();
+        f(&mut s.lock().unwrap());
+        s
+    }
+
+    #[test]
+    fn the_watch_mirrors_progress_and_ends_with_the_thread() {
+        let s = progress(|g| {
+            g.fraction = 0.4;
+            g.status = "Separating".into();
+            g.notes = vec!["Pass 1 of 2".into()];
+        });
+        let ctx = Ctx::detached("w");
+        let notes = Mutex::new(Vec::new());
+        let s2 = s.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            let mut g = s2.lock().unwrap();
+            g.outputs = vec![("Vocals".into(), PathBuf::from("/x (Vocals).wav"))];
+            g.done = true;
+        });
+        let stops = AtomicUsize::new(0);
+        let w = watch(&ctx, &s, &notes, Duration::from_secs(60), Duration::from_secs(5), &|| {
+            stops.fetch_add(1, Ordering::SeqCst);
+        });
+        t.join().unwrap();
+        assert!(matches!(w, Watched::Finished { error: None, ref outputs, .. } if outputs.len() == 1), "{w:?}");
+        assert_eq!(notes.lock().unwrap().as_slice(), ["Pass 1 of 2"]);
+        assert_eq!(stops.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_stalled_engine_is_stopped_and_named() {
+        let s = progress(|g| g.status = "Separating".into());
+        let ctx = Ctx::detached("w");
+        let stops = AtomicUsize::new(0);
+        let w = watch(&ctx, &s, &Mutex::default(), Duration::from_millis(200), Duration::from_millis(200), &|| {
+            stops.fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(matches!(w, Watched::Hung), "{w:?}");
+        assert!(ctx.cancelled());
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_cancel_not_answered_stops_the_engine() {
+        let s = progress(|g| g.status = "Separating".into());
+        let ctx = Ctx::detached("w");
+        ctx.cancel_flag().store(true, Ordering::SeqCst);
+        let stops = AtomicUsize::new(0);
+        let t0 = Instant::now();
+        let w = watch(&ctx, &s, &Mutex::default(), Duration::from_secs(60), Duration::from_millis(150), &|| {
+            stops.fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(matches!(w, Watched::GaveUp), "{w:?}");
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        assert!(t0.elapsed() >= Duration::from_millis(300));
+    }
+
+    #[test]
+    fn partial_results_are_removed_and_space_is_estimated() {
+        let dir = std::env::temp_dir().join(format!("af2qt-sep-{}", std::process::id())).join("Separated");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("song (Vocals).wav"), b"old").unwrap();
+        let before = listing(&dir);
+        std::fs::write(dir.join("song (Vocals) 2.wav"), b"new").unwrap();
+        std::fs::write(dir.join("other (Vocals).wav"), b"keep").unwrap();
+        assert_eq!(remove_partial(&dir, "song", &before, true), 1);
+        assert!(dir.join("song (Vocals).wav").exists() && dir.join("other (Vocals).wav").exists());
+        // A folder it made is removed when left empty.
+        let made = dir.join("made");
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join("a:b (Bass).wav"), b"x").unwrap();
+        assert_eq!(remove_partial(&made, "a:b", &HashSet::new(), false), 0, "named as upstream cleans it");
+        std::fs::remove_file(made.join("a:b (Bass).wav")).unwrap();
+        std::fs::write(made.join("a_b (Bass).wav"), b"x").unwrap();
+        assert_eq!(remove_partial(&made, "a:b", &HashSet::new(), false), 1);
+        assert!(!made.exists());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        // An hour of stereo at 44.1 kHz in 4 stems.
+        let (temp, out) = space_needed(44_100 * 3600, 2, 4, 44_100, 44_100);
+        assert_eq!(out, 44_100 * 3600 * 2 * 4 * 4);
+        assert_eq!(temp, 44_100 * 3600 * 2 * 4 * 10);
+        assert!(!jobs_temp_dir().is_empty());
     }
 
     #[test]
