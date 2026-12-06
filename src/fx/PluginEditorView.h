@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QImage>
 #include <QPointF>
+#include <QPointer>
 #include <QTimer>
 #include <QWidget>
 
@@ -65,7 +66,9 @@ private:
     af2::PeInput input();
     QPointF toDesign(const QPointF &p) const;
 
-    Session *m_session;
+    // Null once the Session is gone (the main window going: it is deleted
+    // before the windows made after it).
+    QPointer<Session> m_session;
     Project *m_project;
     int m_kind, m_slot;
     quint64 m_target;

@@ -1886,6 +1886,9 @@ mod ffi {
         fn play_range(&mut self, from: f64, to: f64, looping: bool);
         fn stop(&mut self);
         fn is_playing(&self) -> bool;
+        /// --- wave: what plays is a preview (an effect's, a generator's),
+        /// not the file or the session.
+        fn is_previewing(&self) -> bool;
         /// Seconds into the file.
         fn position(&self) -> f64;
         fn take_peaks(&self) -> Peaks;
@@ -2333,6 +2336,11 @@ enum ProgramKey {
 
 pub struct Editor {
     engine: Option<Engine>,
+    /// Stop was sent and nothing has played since. The engine's own
+    /// "playing" flag clears only when the audio thread takes the Stop, so
+    /// until then it still says playing: code that stops and then moves the
+    /// cursor ("restart from there while playing") would start it again.
+    stop_sent: bool,
     engine_error: String,
     docs: Vec<Doc>,
     current: Option<usize>,
@@ -2364,13 +2372,14 @@ pub struct Editor {
 
 fn new_editor() -> Box<Editor> {
     af2_appcore::fx::register();
-    let (engine, engine_error) = match Engine::new() {
+    let (engine, engine_error) = match prefs::open_engine_with_fallback(&af2_engine::DeviceChoice::default()) {
         Ok(e) => (Some(e), String::new()),
         Err(e) => (None, e),
     };
     Box::new(Editor {
         engine,
         engine_error,
+        stop_sent: false,
         docs: Vec::new(),
         current: None,
         clipboard: None,
@@ -2529,6 +2538,7 @@ impl Editor {
     /// Something other than the file plays (a generator preview): the
     /// next play sends the file again.
     pub(crate) fn play_buffer(&mut self, buf: AudioBuffer) {
+        self.stop_sent = false;
         let len = buf.duration_secs();
         if let Some(e) = &mut self.engine {
             e.set_program(af2_engine::buffer_program(Arc::new(buf)));
@@ -2861,6 +2871,7 @@ impl Editor {
         if self.engine.is_none() || (!self.multitrack && self.doc().is_none()) {
             return;
         }
+        self.stop_sent = false;
         let from = from.clamp(0.0, len);
         let to = (to > from).then_some(to.min(len));
         if !self.refresh_program() {
@@ -2884,11 +2895,18 @@ impl Editor {
         self.auto_stop();
         if let Some(e) = &mut self.engine {
             e.stop();
+            self.stop_sent = true;
         }
     }
 
     fn is_playing(&self) -> bool {
-        self.spec.pending_play.is_some() || self.engine.as_ref().is_some_and(|e| e.is_playing())
+        self.spec.pending_play.is_some()
+            || (!self.stop_sent && self.engine.as_ref().is_some_and(|e| e.is_playing()))
+    }
+
+    // --- wave: play_buffer leaves no program of the file's behind.
+    fn is_previewing(&self) -> bool {
+        !self.multitrack && self.program.is_none() && self.is_playing()
     }
 
     fn position(&self) -> f64 {
@@ -2919,6 +2937,7 @@ pub(crate) fn new_editor_for_tests() -> Editor {
     Editor {
         engine: None,
         engine_error: String::new(),
+        stop_sent: false,
         docs: Vec::new(),
         current: None,
         clipboard: None,

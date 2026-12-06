@@ -46,6 +46,11 @@ pub struct Multi {
     /// When the playing mix was last rebuilt for an edit (notes being
     /// dragged rebuild it at most every [`DRAG_REBUILD`]).
     pub sent_at: Option<std::time::Instant>,
+    /// The session's end as playback last knew it (set when play starts).
+    pub play_end: Option<f64>,
+    /// The session the Multitrack made for itself on opening (by key),
+    /// dropped rather than set aside while nothing is done to it.
+    pub blank: Option<u64>,
 }
 
 /// How often the playing mix is rebuilt while notes are dragged
@@ -62,6 +67,8 @@ impl Default for Multi {
             untitled: 0,
             writing: Default::default(),
             sent_at: None,
+            play_end: None,
+            blank: None,
             parked: Vec::new(),
             auto_crossfade: true,
             link_crossfades: true,
@@ -255,6 +262,7 @@ impl Editor {
                 self.multi.sent_at = Some(now);
                 self.refresh_program();
                 self.live_strips();
+                self.follow_end();
             } else {
                 // Built when playback starts: a drag changes the session
                 // on every move.
@@ -262,6 +270,20 @@ impl Editor {
             }
         }
         changed
+    }
+
+    /// While playing: the session's end moved, so the stop at its end (or
+    /// a loop of the whole session) moves with it (upstream's state.rs
+    /// follow_end). A plan change only.
+    pub(crate) fn follow_end(&mut self) {
+        if self.is_recording() {
+            return;
+        }
+        let len = self.mt_duration();
+        let Some(old) = self.multi.play_end.replace(len) else { return };
+        if let Some(e) = &mut self.engine {
+            e.follow_end(old, len, true);
+        }
     }
 
     // --- Mode and the session -------------------------------------------------------
@@ -274,6 +296,7 @@ impl Editor {
         self.multitrack = on;
         if on && self.multi.project.is_none() {
             self.mt_new_session(48_000);
+            self.multi.blank = self.multi.project.as_ref().map(|p| p.key);
         }
         self.refresh_program();
     }
@@ -303,6 +326,19 @@ impl Editor {
     /// `.aup3`, `.otio`); its media files open alongside.
     pub(crate) fn mt_open_session(&mut self, path: &str) -> Result<SessionSummary, String> {
         let p = PathBuf::from(path);
+        // Already open: brought to the front (upstream's find_open).
+        let open_here = |x: &Project| x.path.as_deref() == Some(p.as_path());
+        if self.multi.project.as_ref().is_some_and(open_here) {
+            self.set_multitrack(true);
+            return Ok(self.open_summary());
+        }
+        if let Some(k) = self.multi.parked.iter().position(|x| open_here(&x.project)) {
+            let i = k + self.multi.project.is_some() as usize;
+            self.mt_switch_session(i as u32);
+            self.multitrack = true;
+            self.refresh_program();
+            return Ok(self.open_summary());
+        }
         // A one-file session: unpacked, then read like any session file.
         let pack = af2_appcore::session_pack::is_pack_path(&p);
         let read_from = if pack { self.unpack(&p)? } else { p.clone() };
@@ -348,6 +384,17 @@ impl Editor {
         self.program = None;
         self.refresh_program();
         Ok(summary)
+    }
+
+    /// What opening says of a session already open.
+    fn open_summary(&self) -> SessionSummary {
+        let p = self.project();
+        SessionSummary {
+            name: p.map(|p| p.session.name.clone()).unwrap_or_default(),
+            tracks: p.map_or(0, |p| p.session.tracks.len() as u32),
+            missing_media: 0,
+            notice: String::new(),
+        }
     }
 
     /// The open file for `path`, opened (in the background of the Files
@@ -1055,11 +1102,17 @@ impl Editor {
 
     pub(crate) fn mt_undo(&mut self) -> bool {
         let ok = self.project_mut().is_some_and(|p| p.undo());
+        if ok {
+            self.sync_running_plugins(); // --- chrome: plug-ins follow the undo
+        }
         self.mt_edited(ok)
     }
 
     pub(crate) fn mt_redo(&mut self) -> bool {
         let ok = self.project_mut().is_some_and(|p| p.redo());
+        if ok {
+            self.sync_running_plugins(); // --- chrome: plug-ins follow the undo
+        }
         self.mt_edited(ok)
     }
 
@@ -1231,4 +1284,55 @@ mod tests {
         assert!(!clips[0].missing);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    // --- bugs-multi
+    #[test]
+    fn opening_a_session_already_open_brings_it_to_the_front() {
+        let dir = std::env::temp_dir().join(format!("af2qt-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = crate::new_editor_for_tests();
+        e.docs.push(tone_doc(8000, 1.0));
+        e.current = Some(0);
+        e.set_multitrack(true);
+        e.mt_add_doc_clip(0, 0, 0.25);
+        let s = dir.join("Show.audfrm");
+        e.mt_save_session(s.to_str().unwrap()).unwrap();
+        // Open again while in front: still one session (upstream's find_open).
+        e.mt_open_session(s.to_str().unwrap()).unwrap();
+        assert_eq!(e.mt_session_count(), 1);
+        // Set aside behind a new one, then opened again: it comes back.
+        e.mt_new_session(0);
+        e.mt_add_track(false);
+        assert_eq!(e.mt_session_count(), 2);
+        e.mt_open_session(s.to_str().unwrap()).unwrap();
+        assert_eq!(e.mt_session_count(), 2);
+        assert_eq!(e.mt_session_name(), "Show");
+        assert_eq!(e.mt_clips().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_blank_session_the_multitrack_starts_with_gives_way() {
+        let dir = std::env::temp_dir().join(format!("af2qt-blank-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = crate::new_editor_for_tests();
+        e.docs.push(tone_doc(8000, 1.0));
+        e.current = Some(0);
+        e.set_multitrack(true);
+        e.mt_add_doc_clip(0, 0, 0.25);
+        let s = dir.join("Show.audfrm");
+        e.mt_save_session(s.to_str().unwrap()).unwrap();
+        // Another run: the Multitrack shows its blank session, then the
+        // saved one is opened in its place (upstream's park_front).
+        let mut f = crate::new_editor_for_tests();
+        f.set_multitrack(true);
+        assert_eq!(f.mt_session_count(), 1);
+        f.mt_open_session(s.to_str().unwrap()).unwrap();
+        assert_eq!(f.mt_session_count(), 1, "the blank one is dropped");
+        // A session made with New Session stays, empty or not.
+        f.mt_new_session(0);
+        f.mt_open_session(s.to_str().unwrap()).unwrap();
+        assert_eq!(f.mt_session_count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // --- end bugs-multi
 }

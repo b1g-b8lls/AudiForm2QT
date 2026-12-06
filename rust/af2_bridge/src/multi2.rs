@@ -39,6 +39,15 @@ pub struct Writing {
     pub landed: bool,
 }
 
+/// Nothing done to a session yet (upstream's front_is_blank).
+fn front_is_blank(p: &Project) -> bool {
+    p.path.is_none()
+        && !p.dirty
+        && !p.can_undo()
+        && p.session.markers.is_empty()
+        && p.session.tracks.iter().all(|t| t.clips.is_empty() && t.midi.is_empty())
+}
+
 /// A session set aside, with the files its media play.
 pub struct Parked {
     pub project: Project,
@@ -119,6 +128,7 @@ impl Editor {
             self.program = None;
             if self.is_playing() {
                 self.refresh_program();
+                self.follow_end();
             }
         }
         changed
@@ -485,12 +495,16 @@ impl Editor {
                 write.push((Owner::Track(tr.id), LaneTarget::Pan, tr.pan as f64));
             }
         }
-        let before = p.session.clone();
+        // The pass's undo step starts here only when Write records from the
+        // start; Latch and Touch start it at the first move (upstream's
+        // auto_start), so edits made while playing before then stay apart.
+        let before = (!write.is_empty()).then(|| p.session.clone());
         let w = &mut self.multi.writing;
         w.writer.start(t, now, &write);
         w.done.clear();
-        w.before = Some(before);
+        w.before = before;
         self.sync_live_lanes();
+        self.multi.play_end = Some(self.mt_duration());
     }
 
     /// A control moved while playing (from the mixer or a header).
@@ -547,7 +561,7 @@ impl Editor {
         // On top of the session as it is (the moves themselves were live
         // changes since `before`): one step back to before the pass.
         apply(&mut p.session, &written);
-        p.commit("Write automation", before);
+        p.commit("Write Automation", before);
         self.multi.writing.landed = true;
         self.program = None;
     }
@@ -704,7 +718,19 @@ impl Editor {
 
     /// Sets the session in front aside (before a new one comes in front).
     pub(crate) fn park_front(&mut self) {
+        // Playback stops (upstream's park_front); a recording is left to
+        // its own Stop.
+        if self.is_playing() && !self.is_recording() {
+            self.stop();
+        }
         self.auto_stop();
+        // The blank session the Multitrack opened with gives way.
+        if self.multi.project.as_ref().is_some_and(|p| self.multi.blank == Some(p.key) && front_is_blank(p)) {
+            self.multi.project = None;
+            self.multi.media_docs.clear();
+            return;
+        }
+        self.multi.blank = None;
         if let Some(p) = self.multi.project.take() {
             let media_docs = std::mem::take(&mut self.multi.media_docs);
             self.multi.parked.insert(0, crate::multi2::Parked { project: p, media_docs });
@@ -863,7 +889,7 @@ mod tests {
         e.multi.writing.writer.moved(Owner::Track(t0), LaneTarget::Volume, AutomationMode::Touch, -12.0, 0.6, now);
         e.auto_stop();
         assert!(e.multi.writing.landed);
-        assert_eq!(e.mt_undo_label(), "Write automation");
+        assert_eq!(e.mt_undo_label(), "Write Automation");
         let lanes = e.mt_lanes(t0 as i64);
         assert_eq!(lanes.len(), 1);
         assert_eq!(lanes[0].target, 0);

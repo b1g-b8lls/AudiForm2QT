@@ -363,6 +363,12 @@ impl Editor {
         };
         self.poll_edit(&mut ev);
         self.poll_audition(&mut ev);
+        // While the file plays (not a preview), what is heard follows the
+        // spectral selection as it is drawn or cleared (upstream syncs the
+        // program every frame).
+        if !self.multitrack && self.program.is_some() && self.is_playing() {
+            self.refresh_program();
+        }
         self.auto_tick();
         self.autosave_tick();
         let midi_note = self.midi_tick();

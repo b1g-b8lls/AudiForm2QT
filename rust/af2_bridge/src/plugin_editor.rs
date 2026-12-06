@@ -278,6 +278,34 @@ fn decode(list: &[u8], frame: &mut PeFrame) {
 }
 
 impl Editor {
+    /// After an undo or redo: running plug-ins follow the session's slots
+    /// again (upstream's plugins::tick and instruments' catch-up), so the
+    /// sound and the panels have the values undone.
+    pub(crate) fn sync_running_plugins(&self) {
+        let Some(p) = self.multi.project.as_ref() else { return };
+        let s = &p.session;
+        let slots = s
+            .tracks
+            .iter()
+            .flat_map(|t| {
+                t.chain
+                    .iter()
+                    .chain(t.clips.iter().flat_map(|c| c.props.chain.iter()))
+                    .chain(t.instrument_plugin.iter())
+            })
+            .chain(s.master_chain.iter());
+        for slot in slots.filter(|x| af2_core::plugin::is_plugin(&x.effect)) {
+            let d = slot.plugin_data();
+            if is_native(&slot.effect) {
+                if let Some(i) = manager().get(&d.inst) {
+                    i.sync(&d);
+                }
+            } else if let Some(i) = af2_vst3::manager().get(&d.inst) {
+                i.sync(&d);
+            }
+        }
+    }
+
     /// Slot `slot` of rack (`kind`, `target`) when it holds a native
     /// plug-in: its copy's key and running copy (started if need be).
     fn pe_copy(&self, kind: u8, target: u64, slot: u32) -> Option<(String, Arc<Instance>)> {
@@ -541,6 +569,25 @@ mod tests {
         assert_ne!(e.mt_undo_label(), undo_before, "one undo step for the gesture");
         e.pe_forget(0, t, i);
         assert!(e.pe_available(0, t, i), "made again when shown again");
+    }
+
+    #[test]
+    fn undo_and_redo_reach_the_running_copy() {
+        let lib = add_drive();
+        let effect = af2_native::effect_id(lib.id());
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        let t = e.mt_tracks()[0].id;
+        let i = e.rack_add(0, t, &effect) as u32;
+        let id = e.rack_plugin_face(0, t, i).params[0].id;
+        let value = |e: &Editor| e.rack_plugin_face(0, t, i).params[0].value;
+        let was = value(&e);
+        assert!(e.rack_plugin_set_param(0, t, i, id, 0.9));
+        assert!((value(&e) - 0.9).abs() < 1e-6);
+        assert!(e.mt_undo());
+        assert!((value(&e) - was).abs() < 1e-6, "undone: {} (was {was})", value(&e));
+        assert!(e.mt_redo());
+        assert!((value(&e) - 0.9).abs() < 1e-6);
     }
 
     #[test]

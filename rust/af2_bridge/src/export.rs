@@ -526,7 +526,9 @@ impl Editor {
                     d.mark_saved(path.clone());
                 }
                 if self.doc().is_some_and(|d| d.id == doc) {
-                    self.edited(true);
+                    // A conversion is heard from now on; playback goes on
+                    // (upstream: a save never stops it).
+                    self.refresh_program();
                 }
                 changed = true;
                 format!("Saved {} ({})", path.display(), ex::human_bytes(bytes))

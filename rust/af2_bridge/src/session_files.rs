@@ -635,6 +635,9 @@ impl Editor {
                 p.commit("Insert Session as Clip", before);
                 self.multi.media_docs.insert(m, doc_id);
                 poll.toasts.push(format!("{} is in as a session clip", r.name));
+                // The Multitrack comes forward (upstream: mode = Multitrack);
+                // an update leaves the editor in front as it is.
+                self.set_multitrack(true);
             }
             Then::Update(m) => {
                 if !p.session.linked.contains_key(&m) {

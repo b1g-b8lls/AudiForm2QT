@@ -150,7 +150,7 @@ void Project::setCursor(double t) {
     m_s->editor().mt_set_cursor(t);
     Q_EMIT cursorChanged(cursor());
     // Moving the cursor while playing restarts from there.
-    if (m_s->isMultitrack() && m_s->isPlaying())
+    if (m_s->isMultitrack() && m_s->isPlaying() && !m_s->isRecording()) // --- bugs-transport: not while recording
         m_s->play();
 }
 

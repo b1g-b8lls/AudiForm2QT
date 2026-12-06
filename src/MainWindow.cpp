@@ -760,6 +760,8 @@ void MainWindow::buildTransportMenu() {
     m_stopAction->setObjectName("Stop");
     m_pauseAction = m->addAction(Chrome::icon(Chrome::Glyph::Pause), tr("P&ause"), this, [this] {
         // Stops where playback reached (whatever Stop is set to), or goes on.
+        if (m_session->isRecording()) // --- bugs-transport: as upstream, not while recording
+            return;
         if (!m_session->isPlaying()) {
             m_session->play();
             return;

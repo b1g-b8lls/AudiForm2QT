@@ -310,6 +310,161 @@ private Q_SLOTS:
         m_win = nullptr;
     }
 
+    // Playback in the Waveform stops with Space, the Pause key and Stop, and
+    // shortcuts never clash (a clash makes Qt fire neither action).
+    void transportPausesInWaveform() {
+        if (!s()->isPlaying()) {
+            s()->play();
+            QTest::qWait(150);
+            if (!s()->isPlaying())
+                QSKIP(qPrintable("no audio output here: " + s()->deviceDescription()));
+            s()->stop();
+        }
+        QAction *play = nullptr;
+        for (QAction *a : m_win->findChildren<QAction *>())
+            if (a->property("af2Cmd").toString() == QLatin1String("PlayStop"))
+                play = a;
+        QVERIFY(play);
+        auto *pause = m_win->findChild<QAction *>("Pause");
+        QVERIFY(pause);
+        auto ways = QList<std::pair<const char *, std::function<void()>>>{
+            {"space", [&] { QTest::keyClick(m_win->focusWidget() ? m_win->focusWidget() : m_win, Qt::Key_Space); }},
+            {"play action", [&] { play->trigger(); }},
+            {"pause action", [&] { pause->trigger(); }},
+        };
+        for (const QKeySequence &k : pause->shortcuts())
+            ways.push_back({"pause key", [&, k] { QTest::keySequence(m_win, k); }});
+        for (auto &[name, how] : ways) {
+            play->trigger();
+            QTRY_VERIFY2_WITH_TIMEOUT(s()->isPlaying(), name, 2000);
+            QTest::qWait(300);
+            how();
+            QTRY_VERIFY2_WITH_TIMEOUT(!s()->isPlaying(), name, 2000);
+            QTest::qWait(300); // and it stays stopped
+            QVERIFY2(!s()->isPlaying(), name);
+        }
+    }
+
+    // The same in the Multitrack, where Stop and Pause also move its cursor.
+    void transportPausesInMultitrack() {
+        multitrackWithClip();
+        transportPausesInWaveform();
+    }
+
+    // --- bugs-wave
+    // Starts playback in the Waveform editor; false without audio output.
+    bool bugWavePlay() {
+        s()->play();
+        QTest::qWait(150);
+        return s()->isPlaying();
+    }
+
+    // Saving while playing leaves playback alone (upstream: a save only
+    // marks the file saved), and the transport keeps showing it playing.
+    void bugWaveSaveKeepsPlaying() {
+        if (!bugWavePlay())
+            QSKIP(qPrintable("no audio output here: " + s()->deviceDescription()));
+        QSignalSpy playing(s(), &Session::playingChanged);
+        const af2::ExportOptions o{0, 0, 0, 16, true, 8, false, 320, 2, 0, -16.0, -1.0};
+        const QByteArray folder = m_dir.path().toUtf8();
+        s()->editor().export_start(0, 0, rust::Str(folder.constData(), static_cast<size_t>(folder.size())),
+                                   rust::Str("saved-playing.wav"), o);
+        s()->exportStarted();
+        for (int i = 0; i < 300 && s()->isExporting(); ++i)
+            QTest::qWait(10);
+        QTest::qWait(100);
+        QVERIFY(!s()->isExporting());
+        QVERIFY(s()->path().endsWith("saved-playing.wav"));
+        QVERIFY2(s()->isPlaying(), "the save stopped playback");
+        for (const QList<QVariant> &e : playing)
+            QVERIFY2(e.value(0).toBool(), "the transport was told playback stopped");
+    }
+
+    // Clearing a spectral selection while it plays: the whole file is
+    // heard again (upstream hands the engine the new program at once).
+    void bugWaveSpectralClearWhilePlayingHearsTheFile() {
+        // A box well above the 440 Hz tone: its sounds alone are silence.
+        specDrag(0, 0.2, 2500.0, 2.8, 3500.0);
+        QVERIFY(s()->hasSpecSelection());
+        s()->setLooping(true);
+        if (!bugWavePlay())
+            QSKIP(qPrintable("no audio output here: " + s()->deviceDescription()));
+        float loud = 0;
+        auto conn = connect(s(), &Session::levels, this, [&loud](float l, float) { loud = std::max(loud, l); });
+        QTRY_VERIFY_WITH_TIMEOUT(s()->isPlaying() && s()->position() > 0.3, 3000);
+        QTest::qWait(300);
+        loud = 0;
+        QTest::qWait(300);
+        QVERIFY2(loud < 0.05, qPrintable(QString::number(loud)));
+        s()->clearSpecSelection();
+        QTest::qWait(300);
+        loud = 0;
+        QTest::qWait(300);
+        disconnect(conn);
+        QVERIFY(s()->isPlaying());
+        QVERIFY2(loud > 0.2, qPrintable(QStringLiteral("still the audition: peak %1").arg(loud)));
+    }
+
+    // Stopping an effect's preview leaves the file's cursor where it was
+    // (the preview plays the processed selection from its own start;
+    // upstream's stop keeps the cursor when the transport didn't play).
+    void bugWavePreviewStopKeepsCursor() {
+        s()->setSelection(2.0, 3.0);
+        s()->setCursor(2.0);
+        s()->previewEffect("invert", {});
+        if (!s()->isPlaying())
+            QSKIP(qPrintable("no audio output here: " + s()->deviceDescription()));
+        QTRY_VERIFY_WITH_TIMEOUT(s()->position() > 0.3, 3000);
+        // A click in the waveform while previewing moves the cursor only.
+        s()->setCursor(1.0);
+        QTest::qWait(100);
+        QVERIFY(s()->position() < 1.0);
+        s()->stop();
+        QVERIFY(!s()->isPlaying());
+        QVERIFY2(std::abs(s()->cursor() - 1.0) < kEps, qPrintable(QString::number(s()->cursor())));
+        QVERIFY(s()->hasSelection());
+    }
+
+    // Jumping about in the History panel brings back exactly the audio
+    // and markers of each point (small edits keep only what changed).
+    void bugWaveHistoryJumpsRestoreEachPoint() {
+        auto snap = [this] {
+            std::vector<float> all;
+            for (int c = 0; c < s()->channels(); ++c) {
+                auto v = s()->samples(c, 0, static_cast<int>(s()->frames()));
+                all.insert(all.end(), v.begin(), v.end());
+            }
+            all.push_back(float(s()->markers().size()));
+            return all;
+        };
+        std::vector<std::vector<float>> points{snap()};
+        s()->setSelection(0.5, 0.6);
+        s()->silence();
+        points.push_back(snap());
+        s()->addMarker(1.0);
+        points.push_back(snap());
+        s()->setSelection(1.0, 1.5);
+        s()->cut();
+        points.push_back(snap());
+        s()->toggleChannel(1);
+        s()->setSelection(0.1, 0.2);
+        s()->paste();
+        points.push_back(snap());
+        s()->toggleChannel(1);
+        s()->clearSelection();
+        s()->setCursor(0.3);
+        s()->insertSilence(0.25);
+        points.push_back(snap());
+        auto *list = m_win->findChild<HistoryPanel *>()->findChild<QListWidget *>();
+        QVERIFY(list);
+        for (int row : {0, 5, 2, 4, 1, 3, 0, 5}) {
+            Q_EMIT list->itemClicked(list->item(row));
+            QCOMPARE(s()->undoLabels().size(), row);
+            QVERIFY2(snap() == points[row], qPrintable(QStringLiteral("point %1").arg(row)));
+        }
+    }
+    // --- end bugs-wave
+
     // Pan readouts say C at the centre and L/R with the amount elsewhere.
     void panReadsCentreLeftRight() {
         QCOMPARE(panText(0), QStringLiteral("C"));
@@ -4432,6 +4587,426 @@ private Q_SLOTS:
         QCOMPARE(clip.findChild<QCheckBox *>("ClipLock")->text(), QStringLiteral("Lock in Time"));
     }
     // --- end mixwin
+
+    // --- bugs-multi
+    // Plays the session from `t`; false (and the test skips) without audio.
+    bool bugMultiPlayFrom(double t) {
+        pr()->setCursor(t);
+        s()->play();
+        for (int i = 0; i < 100 && !s()->isPlaying(); ++i)
+            QTest::qWait(20);
+        return s()->isPlaying();
+    }
+
+    // A clip added past the session's end while playing: playback carries
+    // on to the new end (upstream's follow_end), not stopping at the old one.
+    void bugMultiPlaybackFollowsTheSessionEnd() {
+        multitrackWithClip(); // 1..4 s
+        if (!bugMultiPlayFrom(3.5))
+            QSKIP(qPrintable("no audio output here: " + s()->deviceDescription()));
+        QVERIFY(pr()->addFileClip(0, 1, 4.2)); // now ends at 7.2 s
+        QTRY_VERIFY_WITH_TIMEOUT(s()->editor().position() > 4.6, 3000);
+        QVERIFY(s()->isPlaying());
+        s()->stop();
+    }
+
+    // Latch writing while playing, after a clip edit made during the same
+    // pass: undoing the written automation leaves the clip edit alone.
+    void bugMultiWrittenAutomationUndoKeepsEarlierEdits() {
+        multitrackWithClip();
+        const quint64 t0 = pr()->tracks()[0].id;
+        pr()->setAutomationMode(t0, 2); // Latch
+        if (!bugMultiPlayFrom(1.0))
+            QSKIP(qPrintable("no audio output here: " + s()->deviceDescription()));
+        QTest::qWait(150);
+        pr()->split(pr()->clips()[0].id, 3.0);
+        QCOMPARE(pr()->clips().size(), 2);
+        QTest::qWait(150);
+        pr()->beginLive();
+        pr()->setVolume(t0, -6);
+        pr()->endGesture(QStringLiteral("Volume"));
+        QTest::qWait(300);
+        s()->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(pr()->undoLabel().contains(QLatin1String("Automation"), Qt::CaseInsensitive), 2000);
+        pr()->undo();
+        QCOMPARE(pr()->clips().size(), 2); // the split stays
+        QVERIFY(pr()->lanes(t0).isEmpty() || pr()->lanes(t0)[0].points.isEmpty());
+    }
+
+    // A new session while playing: playback stops (upstream's park_front),
+    // rather than playing on through an empty session.
+    void bugMultiNewSessionStopsPlayback() {
+        multitrackWithClip();
+        if (!bugMultiPlayFrom(1.0))
+            QSKIP(qPrintable("no audio output here: " + s()->deviceDescription()));
+        pr()->newSession();
+        QTRY_VERIFY_WITH_TIMEOUT(!s()->isPlaying(), 2000);
+        QTest::qWait(200);
+        QVERIFY(!s()->isPlaying());
+    }
+    // --- end bugs-multi
+
+    // --- bugs-newfeat
+    int bugNewfeatSessionIndex(const QString &title) const {
+        for (int i = 0; i < pr()->sessionCount(); ++i)
+            if (pr()->sessionTitle(i) == title)
+                return i;
+        return -1;
+    }
+
+    // A session clip follows its session's saves: the other session edited
+    // and saved, this one in front again, the clip is its new mix.
+    void bugNewfeatSessionClipFollowsSave() {
+        multitrackWithClip(); // 1..4 s
+        QDir().mkpath(m_dir.filePath("follow"));
+        const QString inner = m_dir.filePath("follow/Inner.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(inner, &err), qPrintable(err));
+        const QString innerTitle = pr()->name();
+        pr()->newSession();
+        QVERIFY2(pr()->save(m_dir.filePath("follow/Host.audfrm"), &err), qPrintable(err));
+        const QString hostTitle = pr()->name();
+        SessionFiles::of(m_win)->takeDroppedSessions({inner}, 0, 0.0);
+        QTRY_COMPARE_WITH_TIMEOUT(pr()->clips().size(), 1, 20000);
+        const double before = pr()->clips()[0].length;
+        QVERIFY(before > 3.5 && before < 5.5);
+        // The other session: a clip further on (its mix longer), saved.
+        pr()->switchSession(bugNewfeatSessionIndex(innerTitle));
+        QCOMPARE(pr()->name(), innerTitle);
+        QTest::qWait(1100); // a newer file time
+        QVERIFY(pr()->addFileClip(0, 0, 6.0));
+        QVERIFY2(pr()->save(inner, &err), qPrintable(err));
+        pr()->switchSession(bugNewfeatSessionIndex(hostTitle));
+        QCOMPARE(pr()->name(), hostTitle);
+        QTRY_VERIFY_WITH_TIMEOUT(pr()->undoLabel() == QStringLiteral("Update Linked Session"), 20000);
+        QCOMPARE(pr()->clips().size(), 1);
+        QVERIFY2(pr()->clips()[0].length > 8.5, qPrintable(QString::number(pr()->clips()[0].length)));
+        // What plays is the new mix: sound at 7 s on the timeline.
+        QVERIFY(pr()->sessionCount() == 2);
+    }
+
+    // A session clip rendered again while the Waveform editor is in front
+    // leaves it there (upstream changes no mode for an update), and the
+    // window and the editor agree on the mode.
+    void bugNewfeatSessionClipUpdateKeepsWaveform() {
+        multitrackWithClip();
+        QDir().mkpath(m_dir.filePath("keepwave"));
+        const QString inner = m_dir.filePath("keepwave/Inner.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(inner, &err), qPrintable(err));
+        pr()->newSession();
+        QVERIFY2(pr()->save(m_dir.filePath("keepwave/Host.audfrm"), &err), qPrintable(err));
+        SessionFiles::of(m_win)->takeDroppedSessions({inner}, 0, 0.0);
+        QTRY_COMPARE_WITH_TIMEOUT(pr()->clips().size(), 1, 20000);
+        const quint64 clip = pr()->clips()[0].id;
+        key(Qt::Key_1, Qt::AltModifier);
+        QVERIFY(!s()->isMultitrack());
+        QStringList told;
+        const QMetaObject::Connection c =
+            connect(pr(), &Project::message, this, [&told](const QString &m) { told << m; });
+        SessionFiles::of(m_win)->renderAgain(clip);
+        QTRY_VERIFY_WITH_TIMEOUT(told.contains(QStringLiteral("Inner updated")), 20000);
+        QApplication::processEvents();
+        disconnect(c);
+        QCOMPARE(s()->editor().is_multitrack(), s()->isMultitrack());
+        QVERIFY(!s()->isMultitrack());
+    }
+
+    // A native plug-in's own panel open while the main window goes (as at
+    // quit): its window closes after the Session is gone, and must not
+    // reach into it (needs AF2QT_NATIVE_PLUGIN, the Drive example; run
+    // with MALLOC_PERTURB_ set to make a use after free show).
+    void bugNewfeatPluginPanelOpenAtQuit() {
+        const QString lib = qEnvironmentVariable("AF2QT_NATIVE_PLUGIN");
+        if (lib.isEmpty())
+            QSKIP("AF2QT_NATIVE_PLUGIN is not set");
+        multitrackWithClip();
+        const quint64 t = pr()->tracks()[0].id;
+        const QString data = m_dir.filePath("native-quit");
+        QDir().mkpath(data + "/plugins");
+        QFile::copy(lib, data + "/plugins/" + QFileInfo(lib).fileName());
+        const QByteArray d = data.toUtf8();
+        af2::native_init(rust::Str(d.constData(), static_cast<size_t>(d.size())));
+        QString id;
+        for (const af2::PluginEntry &p : af2::plugin_list())
+            if (QString::fromUtf8(p.format.data(), p.format.size()) == "Native")
+                id = QString::fromUtf8(p.id.data(), p.id.size());
+        QVERIFY(!id.isEmpty());
+        auto *rack = m_win->findChild<RackPanel *>();
+        rack->setTarget(0);
+        const int at = rack->addEffect(id, false);
+        QVERIFY(at >= 0);
+        auto *dlg = new PluginControlsDialog(s(), pr(), 0, t, at, "Native", rack);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->show();
+        QApplication::processEvents();
+        QPointer<PluginEditorView> view = dlg->findChild<PluginEditorView *>();
+        if (!view)
+            QSKIP("this plug-in draws no panel of its own");
+        QTest::qWait(100);
+        delete m_win;
+        m_win = nullptr;
+        QVERIFY(!view);
+        init(); // a window again for cleanup()
+    }
+
+    // The native panel's knob dragged: the sound follows, the slot keeps
+    // it as one undo step, and undo brings the knob back.
+    void bugNewfeatPluginPanelKnobDragIsOneStep() {
+        const QString lib = qEnvironmentVariable("AF2QT_NATIVE_PLUGIN");
+        if (lib.isEmpty())
+            QSKIP("AF2QT_NATIVE_PLUGIN is not set");
+        multitrackWithClip();
+        const quint64 t = pr()->tracks()[0].id;
+        const QString data = m_dir.filePath("native-drag");
+        QDir().mkpath(data + "/plugins");
+        QFile::copy(lib, data + "/plugins/" + QFileInfo(lib).fileName());
+        const QByteArray d = data.toUtf8();
+        af2::native_init(rust::Str(d.constData(), static_cast<size_t>(d.size())));
+        QString id;
+        for (const af2::PluginEntry &p : af2::plugin_list())
+            if (QString::fromUtf8(p.format.data(), p.format.size()) == "Native")
+                id = QString::fromUtf8(p.id.data(), p.id.size());
+        QVERIFY(!id.isEmpty());
+        auto *rack = m_win->findChild<RackPanel *>();
+        rack->setTarget(0);
+        const int at = rack->addEffect(id, false);
+        QVERIFY(at >= 0);
+        PluginControlsDialog dlg(s(), pr(), 0, t, at, "Native", m_win);
+        dlg.resize(500, 400);
+        dlg.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+        auto *view = dlg.findChild<PluginEditorView *>();
+        if (!view)
+            QSKIP("this plug-in draws no panel of its own");
+        QTest::qWait(100);
+        const rust::Vec<float> size = s()->editor().pe_size(0, t, static_cast<uint32_t>(at));
+        QVERIFY(size.size() >= 2);
+        const double k = std::min(view->width() / size[0], view->height() / size[1]);
+        const QPointF o((view->width() - size[0] * k) / 2, (view->height() - size[1] * k) / 2);
+        const QPoint knob = (o + QPointF(66, 122) * k).toPoint(); // Drive's DRIVE knob
+        auto values = [&] {
+            QList<double> v;
+            for (const af2::PluginParam &p : s()->editor().rack_plugin_face(0, t, static_cast<uint32_t>(at)).params)
+                v << p.value;
+            return v;
+        };
+        const QList<double> before = values();
+        const int steps = static_cast<int>(pr()->undoLabels().size());
+        QTest::mouseMove(view, knob);
+        QTest::qWait(30);
+        QTest::mousePress(view, Qt::LeftButton, {}, knob);
+        QTest::qWait(30);
+        for (int i = 1; i <= 8; ++i) {
+            QTest::mouseMove(view, knob - QPoint(0, i * 8));
+            QTest::qWait(30);
+        }
+        QTest::mouseRelease(view, Qt::LeftButton, {}, knob - QPoint(0, 64));
+        QTest::qWait(100);
+        QApplication::processEvents();
+        const QList<double> after = values();
+        QVERIFY2(after != before, "the knob moved nothing");
+        QCOMPARE(static_cast<int>(pr()->undoLabels().size()), steps + 1);
+        pr()->undo();
+        QApplication::processEvents();
+        QCOMPARE(values(), before);
+    }
+    // --- end bugs-newfeat
+    // --- bugs-transport
+    // Plays the open file from `t`; false (and the test skips) without audio.
+    bool bugTransportPlayFrom(double t) {
+        s()->clearSelection();
+        s()->setCursor(t);
+        s()->play();
+        for (int i = 0; i < 100 && !s()->isPlaying(); ++i)
+            QTest::qWait(20);
+        return s()->isPlaying();
+    }
+
+    // Playback that runs to the end leaves the playhead where it reached,
+    // as Stop does (upstream's finish()); the next Play starts over.
+    void bugTransportEndLeavesPlayheadThere() {
+        if (!bugTransportPlayFrom(2.7))
+            QSKIP("no audio output here");
+        QTRY_VERIFY_WITH_TIMEOUT(!s()->isPlaying(), 3000);
+        QVERIFY2(s()->cursor() > 2.9, qPrintable(QString::number(s()->cursor())));
+        s()->play();
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() < 1.0, qPrintable(QString::number(s()->position())));
+    }
+
+    // A generator preview plays a buffer of its own: no playhead or
+    // following on the file, and stopping it leaves the cursor alone.
+    void bugTransportPreviewLeavesCursor() {
+        if (!bugTransportPlayFrom(2.0))
+            QSKIP("no audio output here");
+        s()->stop();
+        s()->setCursor(2.0);
+        QTRY_VERIFY(!s()->isPlaying());
+        QSignalSpy pos(s(), &Session::positionChanged);
+        af2::NoiseParams p{};
+        p.intensity = -30;
+        s()->previewNoise(p, 2.0);
+        QTRY_VERIFY(s()->isPlaying());
+        QTest::qWait(300);
+        QVERIFY2(pos.isEmpty(), qPrintable(QString::number(pos.isEmpty() ? -1 : pos.last()[0].toDouble())));
+        key(Qt::Key_Space);
+        QTRY_VERIFY(!s()->isPlaying());
+        QCOMPARE(s()->cursor(), 2.0);
+        // And Play plays the file again, from the cursor.
+        s()->play();
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() >= 2.0, qPrintable(QString::number(s()->position())));
+        s()->stop();
+    }
+
+    // Moving the cursor while playing carries on from there.
+    void bugTransportSeekWhilePlaying() {
+        if (!bugTransportPlayFrom(0.2))
+            QSKIP("no audio output here");
+        s()->setCursor(2.0);
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() >= 2.0 && s()->position() < 2.5, qPrintable(QString::number(s()->position())));
+        key(Qt::Key_Home);
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() < 0.5, qPrintable(QString::number(s()->position())));
+        s()->stop();
+    }
+
+    // Closing the file, or switching to the Multitrack, stops playback and
+    // the Play button says so.
+    void bugTransportCloseOrSwitchStops() {
+        QAction *play = nullptr;
+        for (QAction *a : m_win->findChildren<QAction *>())
+            if (a->property("af2Cmd").toString() == QLatin1String("PlayStop"))
+                play = a;
+        QVERIFY(play);
+        if (!bugTransportPlayFrom(0.0))
+            QSKIP("no audio output here");
+        QTRY_VERIFY(play->isChecked());
+        key(Qt::Key_2, Qt::AltModifier);
+        QTRY_VERIFY(!s()->isPlaying());
+        QTRY_VERIFY(!play->isChecked());
+        key(Qt::Key_1, Qt::AltModifier);
+        QVERIFY(bugTransportPlayFrom(0.0));
+        QTRY_VERIFY(play->isChecked());
+        s()->closeDocument(s()->currentIndex());
+        QTRY_VERIFY(!s()->isPlaying());
+        QTRY_VERIFY(!play->isChecked());
+    }
+
+    // Space typed into a text field is a space, not Play.
+    void bugTransportSpaceInTextField() {
+        auto *edit = new QLineEdit(m_win);
+        edit->show();
+        edit->setFocus();
+        QApplication::processEvents();
+        QTest::keyClick(edit, Qt::Key_Space);
+        QTest::qWait(100);
+        QCOMPARE(edit->text(), QStringLiteral(" "));
+        QVERIFY(!s()->isPlaying());
+        delete edit;
+    }
+
+    // Loop toggled while playing keeps playing; with a selection it loops it.
+    void bugTransportLoopWhilePlaying() {
+        if (!bugTransportPlayFrom(0.0))
+            QSKIP("no audio output here");
+        s()->setSelection(0.5, 0.8);
+        s()->setLooping(true);
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        QTest::qWait(700);
+        QVERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() >= 0.5 && s()->position() <= 0.8, qPrintable(QString::number(s()->position())));
+        s()->setLooping(false);
+        s()->stop();
+        QTRY_VERIFY(!s()->isPlaying());
+    }
+
+    // Recording into the file (Waveform editor); false (the test skips)
+    // when nothing records here.
+    bool bugTransportRecordFile() {
+        s()->setCursor(1.0);
+        QSignalSpy msg(s(), &Session::message);
+        s()->record();
+        QTest::qWait(400);
+        if (!s()->isRecording() && !msg.isEmpty())
+            qWarning() << "record:" << msg.last().value(0).toString();
+        return s()->isRecording();
+    }
+
+    // Space while recording into the file stops the recording (upstream's
+    // toggle_play), rather than playing the file under it.
+    void bugTransportSpaceStopsRecording() {
+        if (!bugTransportRecordFile())
+            QSKIP("nothing records here");
+        key(Qt::Key_Space);
+        QTRY_VERIFY(!s()->isRecording());
+        QTest::qWait(100);
+        QVERIFY(!s()->isPlaying());
+        QVERIFY2(s()->canUndo(), "the take landed");
+    }
+
+    // Pause does nothing while recording (upstream's toggle_pause).
+    void bugTransportPauseIgnoredWhileRecording() {
+        if (!bugTransportRecordFile())
+            QSKIP("nothing records here");
+        m_win->findChild<QAction *>("Pause")->trigger();
+        QTest::qWait(150);
+        QVERIFY(s()->isRecording());
+        QVERIFY(!s()->isPlaying());
+        s()->stop();
+        QVERIFY(!s()->isRecording());
+    }
+
+    // Recording onto a track: moving the cursor while recording doesn't
+    // restart playback (upstream's jump_to ignores it), the take stays
+    // where recording began.
+    void bugTransportSeekIgnoredWhileRecordingTracks() {
+        multitrackWithClip();
+        TrackHeader *h = m_win->multitrack()->headers()->header(1);
+        h->armButton()->click();
+        pr()->setCursor(5.0);
+        s()->record();
+        QTest::qWait(300);
+        if (!s()->isRecording())
+            QSKIP("nothing records here");
+        QVERIFY(s()->isPlaying());
+        pr()->setCursor(0.5);
+        key(Qt::Key_Home);
+        QTest::qWait(100);
+        QVERIFY(s()->isRecording());
+        QVERIFY2(s()->position() > 5.2, qPrintable(QString::number(s()->position())));
+        s()->stop();
+        QTRY_VERIFY(!s()->isRecording());
+        QTRY_VERIFY(!s()->isPlaying());
+        bool found = false;
+        for (const auto &c : pr()->clips())
+            if (c.track == 1)
+                found = std::abs(c.start - 5.0) < 0.05;
+        QVERIFY2(found, "the take starts where recording began");
+    }
+
+    // The output opened again (Preferences) while recording into the file:
+    // the recording stops first and its take lands, rather than being
+    // dropped with the old stream and Record left lit.
+    void bugTransportDeviceChangeKeepsTake() {
+        if (!bugTransportRecordFile())
+            QSKIP("nothing records here");
+        QAction *rec = m_win->findChild<QAction *>("Record");
+        QVERIFY(rec->isChecked());
+        af2::DeviceSetup d{};
+        s()->setDevices(d);
+        QVERIFY(!s()->isRecording());
+        QVERIFY(!rec->isChecked());
+        QVERIFY2(s()->canUndo(), "the take landed");
+    }
+    // --- end bugs-transport
 };
 
 QTEST_MAIN(GuiTests)

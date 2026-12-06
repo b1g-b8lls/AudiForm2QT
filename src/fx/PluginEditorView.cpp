@@ -107,7 +107,8 @@ PluginEditorView::PluginEditorView(Session *session, Project *project, int kind,
 
 PluginEditorView::~PluginEditorView() {
     // Its window closed: the editor and its pictures go.
-    m_session->editor().pe_forget(static_cast<uint8_t>(m_kind), m_target, static_cast<uint32_t>(m_slot));
+    if (m_session)
+        m_session->editor().pe_forget(static_cast<uint8_t>(m_kind), m_target, static_cast<uint32_t>(m_slot));
 }
 
 QSize PluginEditorView::sizeHint() const {

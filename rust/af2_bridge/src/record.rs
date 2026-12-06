@@ -74,6 +74,9 @@ pub struct Recording {
     count: usize,
     /// What a punch had to tell.
     message: String,
+    /// --- bugs-transport: the device the default input was opened as,
+    /// when the system default wouldn't open (see `start_with_fallback`).
+    input_fallback: Option<RecordSource>,
 }
 
 /// The saved form of a source (upstream's), as a track's `record_from`.
@@ -317,16 +320,51 @@ impl Editor {
         // Armed MIDI tracks record what they hear, alongside any audio.
         let midi = self.multitrack && self.midi_armed();
         if !sources.is_empty() {
-            self.engine.as_mut().unwrap().start_recording_from(&sources)?;
+            self.start_with_fallback(&sources)?;
         }
         if midi {
             self.midi_record_start();
         }
         self.recording.target = Some(target);
         if let Target::Tracks(at) = target {
-            self.play_range(at, 0.0, false);
+            // --- bugs-transport: recording never stops at the session's
+            // end (upstream's plan_for), nor starts anywhere but `at`.
+            self.stop_sent = false;
+            self.refresh_program();
+            if let Some(e) = &mut self.engine {
+                e.play_plan(at.max(0.0), af2_engine::Plan::default());
+            }
+            self.auto_stop();
+            self.auto_start(at);
         }
         Ok(())
+    }
+
+    /// --- bugs-transport: starts the recorders. When the default input
+    /// won't open on Linux, it is taken from the sound server's own ALSA
+    /// devices ("pipewire", then "pulse"), as playback does
+    /// (`prefs::open_engine_with_fallback`); its takes still count as the
+    /// default input's.
+    fn start_with_fallback(&mut self, sources: &[RecordSource]) -> Result<(), String> {
+        self.recording.input_fallback = None;
+        let e = self.engine.as_mut().unwrap();
+        let first = e.start_recording_from(sources);
+        if first.is_ok() || !cfg!(target_os = "linux") || !sources.contains(&RecordSource::Input) {
+            return first;
+        }
+        for name in ["pipewire", "pulse"] {
+            let alt = RecordSource::Channels(InputPick::whole(Some(name.to_string())));
+            if sources.contains(&alt) {
+                continue;
+            }
+            let swapped: Vec<RecordSource> =
+                sources.iter().map(|s| if *s == RecordSource::Input { alt.clone() } else { s.clone() }).collect();
+            if e.start_recording_from(&swapped).is_ok() {
+                self.recording.input_fallback = Some(alt);
+                return Ok(());
+            }
+        }
+        first
     }
 
     /// Stops recording; the takes land. Returns what to tell the user.
@@ -337,12 +375,20 @@ impl Editor {
         let Some(e) = &mut self.engine else { return String::new() };
         let takes = if e.is_recording() { e.stop_recording_all() } else { Vec::new() };
         e.stop();
+        self.stop_sent = true;
         let midi = self.midi_record_stop(stop_at);
         let target = self.recording.target.take();
         if takes.is_empty() && midi > 0 {
             return String::new();
         }
-        let takes = takes.into_iter().map(|t| (t.buf, t.source, t.note)).collect();
+        let fallback = self.recording.input_fallback.take();
+        let takes = takes
+            .into_iter()
+            .map(|t| {
+                let source = if Some(&t.source) == fallback.as_ref() { RecordSource::Input } else { t.source };
+                (t.buf, source, t.note)
+            })
+            .collect();
         self.finish_takes(takes, target)
     }
 

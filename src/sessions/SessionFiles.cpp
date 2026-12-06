@@ -265,7 +265,12 @@ void SessionFiles::poll() {
     for (const rust::String &e : lp.errors)
         error(qs(e));
     if (lp.changed) {
-        m_session->multitrackOpened(); // the mix files open alongside
+        // The mix files open alongside. A clip placed brings the Multitrack
+        // forward; an update leaves the Waveform editor in front if it is.
+        if (m_session->editor().is_multitrack())
+            m_session->multitrackOpened();
+        else
+            m_session->refreshAll();
         m_project->notifyEdited();
     }
     if (!lp.busy && !m_progress[0] && !m_progress[1])

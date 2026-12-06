@@ -267,6 +267,7 @@ private:
     QString m_notice;
     bool m_loop = false;
     bool m_wasPlaying = false;
+    bool m_playingFile = false; // --- bugs-transport: what last played was the file or the session
     bool m_wasBusy = false;
     int m_retryTicks = -1; // counting down to the next device reopen
     int m_newMarkerKind = 0;

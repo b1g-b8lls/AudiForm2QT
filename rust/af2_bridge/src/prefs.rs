@@ -95,7 +95,7 @@ impl Editor {
     }
 
     pub(crate) fn open_engine(&self) -> Result<Engine, String> {
-        Engine::open(&self.device_choice)
+        open_engine_with_fallback(&self.device_choice)
     }
 
     // --- Playback, Multitrack and Clips preferences ---
@@ -253,6 +253,28 @@ impl Editor {
             autosave::clean_exit(dir);
         }
     }
+}
+
+/// Opens the chosen output; when that fails on Linux, tries the sound
+/// server's own ALSA devices ("pipewire", then "pulse") before giving up.
+/// The system default can fail to open where those work (seen on PipeWire
+/// with pipewire-alsa installed: `snd_pcm_hw_params` fails on "default").
+pub(crate) fn open_engine_with_fallback(choice: &af2_engine::DeviceChoice) -> Result<Engine, String> {
+    let first = Engine::open(choice);
+    if first.is_ok() || !cfg!(target_os = "linux") {
+        return first;
+    }
+    for name in ["pipewire", "pulse"] {
+        if choice.output.as_deref() == Some(name) {
+            continue;
+        }
+        let mut c = choice.clone();
+        c.output = Some(name.to_string());
+        if let Ok(e) = Engine::open(&c) {
+            return Ok(e);
+        }
+    }
+    first
 }
 
 #[cfg(test)]

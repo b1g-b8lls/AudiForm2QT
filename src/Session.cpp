@@ -49,7 +49,8 @@ Session::Session(QObject *parent)
 // --- Open documents ------------------------------------------------------------
 
 void Session::emitAll() {
-    playingStopped();
+    if (!isPlaying()) // --- wave: a save landing leaves playback going
+        playingStopped();
     Q_EMIT currentChanged();
     Q_EMIT documentsChanged();
     Q_EMIT audioChanged();
@@ -190,8 +191,9 @@ void Session::setCursor(double seconds) {
     if (cursor() == before)
         return;
     Q_EMIT cursorChanged(cursor());
-    // Moving the cursor while playing restarts from there, as upstream does.
-    if (isPlaying())
+    // Moving the cursor while playing restarts from there, as upstream does
+    // (--- wave: not while a preview plays: it isn't the file playing).
+    if (isPlaying() && !m_editor->is_previewing() && !isRecording()) // --- bugs-transport: not while recording
         play();
 }
 
@@ -419,7 +421,7 @@ void Session::goToMarker(int index) {
         m_editor->mt_set_cursor(m.time);
         Q_EMIT multitrackEdited();
         Q_EMIT revealRequested(m.time);
-        if (isPlaying())
+        if (isPlaying() && !isRecording()) // --- bugs-transport: not while recording
             play();
         return;
     }
@@ -560,6 +562,7 @@ void Session::previewNoise(const af2::NoiseParams &p, double secs) {
     }
     m_editor->preview_noise(p, secs);
     m_wasPlaying = true;
+    m_playingFile = false; // --- bugs-transport
     Q_EMIT playingChanged(true);
 }
 
@@ -570,6 +573,7 @@ void Session::previewTones(const af2::ToneParams &p, double secs) {
     }
     m_editor->preview_tones(p, secs);
     m_wasPlaying = true;
+    m_playingFile = false; // --- bugs-transport
     Q_EMIT playingChanged(true);
 }
 
@@ -611,6 +615,7 @@ void Session::previewEffect(const QString &id, const QList<float> &values, const
                                  rust::Slice<const float>(v.data(), v.size()),
                                  rust::Str(d.constData(), static_cast<size_t>(d.size())))) {
         m_wasPlaying = true;
+        m_playingFile = false; // --- bugs-transport
         Q_EMIT playingChanged(true);
     }
 }
@@ -651,9 +656,10 @@ void Session::play() {
             m_editor->play_range(m_editor->mt_selection_start(), m_editor->mt_selection_end(), m_loop);
         } else {
             const double c = m_editor->mt_cursor();
-            m_editor->play_range(c >= len ? 0.0 : c, 0.0, m_loop);
+            m_editor->play_range(len > 0.0 && c >= len - 0.01 ? 0.0 : c, 0.0, m_loop); // --- bugs-transport: upstream fresh_start
         }
         m_wasPlaying = true;
+        m_playingFile = true; // --- bugs-transport
         Q_EMIT playingChanged(true);
         return;
     }
@@ -678,10 +684,11 @@ void Session::play() {
         m_editor->play_range(selectionStart(), 0.0, false);
     } else {
         // From the very end, start over.
-        const double from = cursor() >= duration() ? 0.0 : cursor();
+        const double from = cursor() >= duration() - 0.01 ? 0.0 : cursor(); // --- bugs-transport: upstream fresh_start
         m_editor->play_range(from, 0.0, m_loop);
     }
     m_wasPlaying = true;
+    m_playingFile = true; // --- bugs-transport
     Q_EMIT playingChanged(true);
 }
 
@@ -692,7 +699,8 @@ void Session::stop() {
     }
     // Where Stop leaves the playhead: where playback reached, or (Return
     // to Start on Stop) where it started.
-    const bool was = m_editor->is_playing();
+    // (--- wave: a preview isn't the file playing: the cursor stays.)
+    const bool was = m_editor->is_playing() && !m_editor->is_previewing();
     const double reached = m_editor->position();
     m_editor->stop();
     if (was && !Prefs::returnOnStop()) {
@@ -721,6 +729,7 @@ void Session::record() {
     Q_EMIT recordingChanged(true);
     if (m_multitrack) {
         m_wasPlaying = true;
+        m_playingFile = true; // --- bugs-transport
         Q_EMIT playingChanged(true);
     }
 }
@@ -758,7 +767,7 @@ void Session::playingStopped() {
 }
 
 void Session::togglePlay() {
-    if (isPlaying())
+    if (isPlaying() || isRecording()) // --- bugs-transport: Space stops a recording too
         stop();
     else
         play();
@@ -768,7 +777,7 @@ void Session::setLooping(bool on) {
     if (m_loop == on)
         return;
     m_loop = on;
-    if (isPlaying())
+    if (isPlaying() && !isRecording()) // --- bugs-transport: not while recording
         play(); // pick the new mode up from the start of the range
 }
 
@@ -776,6 +785,10 @@ void Session::tick() {
     const QString problem = toQString(m_editor->tick());
     if (!problem.isEmpty()) {
         Q_EMIT message(problem);
+        // --- bugs-transport: stopped as Stop does (a recording's take
+        // lands) before the old stream goes, as upstream's reopen_audio.
+        if (isPlaying() || isRecording())
+            stop();
         playingStopped();
         m_editor->reopen();
         Q_EMIT deviceChanged();
@@ -843,10 +856,26 @@ void Session::tick() {
 
     if (m_editor->is_recording())
         Q_EMIT recordingProgress(m_editor->recording_secs(), m_editor->recording_level());
-    if (m_editor->is_playing())
-        Q_EMIT positionChanged(m_editor->position());
-    else
+    // --- bugs-transport: a preview isn't the file playing (no playhead);
+    // playback that ran to its end leaves the playhead there, as Stop does.
+    if (m_editor->is_playing()) {
+        m_playingFile = !m_editor->is_previewing();
+        if (m_playingFile)
+            Q_EMIT positionChanged(m_editor->position());
+    } else {
+        if (m_wasPlaying && m_playingFile && !isRecording() && !Prefs::returnOnStop()) {
+            const double reached = m_editor->position();
+            if (m_multitrack) {
+                m_editor->mt_set_cursor(reached);
+                Q_EMIT cursorChanged(reached);
+            } else if (isLoaded()) {
+                setCursor(std::clamp(reached, 0.0, duration()));
+            }
+        }
+        m_playingFile = false;
         playingStopped(); // reached the end
+    }
+    // --- end bugs-transport
     if (m_multitrack) {
         const rust::Vec<float> m = m_editor->mt_track_meters();
         QList<float> faded, rack;
@@ -865,7 +894,7 @@ void Session::tick() {
 
 bool Session::setDevices(const af2::DeviceSetup &setup) {
     const bool was = m_editor->is_playing();
-    if (was)
+    if (was || isRecording()) // --- bugs-transport: a recording's take lands first
         stop();
     const bool ok = m_editor->set_devices(setup);
     m_retryTicks = ok ? -1 : kRetryTicks;

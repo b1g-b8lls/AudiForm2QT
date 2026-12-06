@@ -28,6 +28,8 @@ use crate::overlap;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipBoard {
     pub items: Vec<(usize, f64, Clip)>,
+    /// MIDI clips copied with them, the same way (start in seconds).
+    pub midi: Vec<(usize, f64, af2_core::midi::MidiClip)>,
 }
 
 #[derive(Debug, Clone)]
@@ -835,49 +837,111 @@ impl Project {
                 Some((ti, self.session.tracks[ti].clips[ci].clone()))
             })
             .collect();
-        if found.is_empty() {
+        // MIDI clips copy too (upstream's clip_ops Item::Midi).
+        let tempo = &self.session.tempo;
+        let midi: Vec<(usize, f64, af2_core::midi::MidiClip)> = self
+            .selected
+            .iter()
+            .filter_map(|&id| {
+                let (ti, ci) = self.session.find_midi(id)?;
+                let c = self.session.tracks[ti].midi[ci].clone();
+                Some((ti, tempo.secs(c.start), c))
+            })
+            .collect();
+        if found.is_empty() && midi.is_empty() {
             return None;
         }
-        let top = found.iter().map(|f| f.0).min().unwrap_or(0);
-        let first = found.iter().map(|f| f.1.start).fold(f64::MAX, f64::min);
+        let top = found.iter().map(|f| f.0).chain(midi.iter().map(|m| m.0)).min().unwrap_or(0);
+        let first = found
+            .iter()
+            .map(|f| f.1.start)
+            .chain(midi.iter().map(|m| m.1))
+            .fold(f64::MAX, f64::min);
         Some(ClipBoard {
             items: found
                 .into_iter()
                 .map(|(ti, c)| (ti - top, c.start - first, c))
                 .collect(),
+            midi: midi.into_iter().map(|(ti, t, c)| (ti - top, t - first, c)).collect(),
         })
     }
 
     pub fn cut(&mut self) -> Option<ClipBoard> {
         let board = self.copy()?;
-        let label = if board.items.len() > 1 { "Cut clips" } else { "Cut clip" };
+        let label = if board.items.len() + board.midi.len() > 1 { "Cut clips" } else { "Cut clip" };
         self.delete_selected(label);
         Some(board)
     }
 
-    /// Copies of clips onto tracks from row `rows[i]` (past the last
-    /// track: new tracks; on a track that is not an audio track: their
-    /// own `home` row), each at its start. Returns their ids.
-    fn place(&mut self, items: Vec<(usize, usize, f64, Clip)>) -> Vec<ClipId> {
-        let lowest = items.iter().map(|i| i.0).max().unwrap_or(0);
-        while self.session.tracks.len() <= lowest {
-            self.session.add_track();
+    /// Copies of clips onto tracks from row `row` (upstream's clip_ops
+    /// place): a row that is not a track of the clip's kind (audio clips
+    /// on audio tracks, MIDI clips on MIDI tracks) goes to a new track of
+    /// that kind with `mismatch_new` (Paste), else to the `home` row
+    /// (Duplicate: their own track). Returns their ids.
+    fn place(
+        &mut self,
+        items: Vec<(usize, usize, f64, Clip)>,
+        midi: Vec<(usize, usize, f64, af2_core::midi::MidiClip)>,
+        mismatch_new: bool,
+    ) -> Vec<ClipId> {
+        let n = self.session.tracks.len();
+        let s = &self.session;
+        let fits = |ti: usize, m: bool| {
+            let k = s.tracks[ti].kind;
+            if m {
+                k == TrackKind::Midi
+            } else {
+                k == TrackKind::Audio
+            }
+        };
+        // Each item's track: (Ok(index)) one there is, (Err(row)) a new one.
+        let to = |row: usize, home: usize, m: bool| -> Result<usize, usize> {
+            if row < n && fits(row, m) {
+                Ok(row)
+            } else if row < n && !mismatch_new {
+                Ok(home.min(n.saturating_sub(1)))
+            } else {
+                Err(row)
+            }
+        };
+        let audio_to: Vec<_> = items.iter().map(|i| to(i.0, i.1, false)).collect();
+        let midi_to: Vec<_> = midi.iter().map(|i| to(i.0, i.1, true)).collect();
+        let mut keys: Vec<(usize, bool)> = audio_to
+            .iter()
+            .filter_map(|t| t.err().map(|r| (r, false)))
+            .chain(midi_to.iter().filter_map(|t| t.err().map(|r| (r, true))))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let mut made = std::collections::HashMap::new();
+        for (r, m) in keys {
+            self.session.add_track_of(if m { TrackKind::Midi } else { TrackKind::Audio });
+            made.insert((r, m), self.session.tracks.len() - 1);
         }
         let mut out = Vec::new();
-        for (row, home, start, mut c) in items {
-            let ti = if self.takes_audio(row) { row } else { home.min(self.session.tracks.len() - 1) };
+        for ((_, _, start, mut c), t) in items.into_iter().zip(audio_to) {
+            let ti = t.unwrap_or_else(|r| made[&(r, false)]);
             c.id = self.session.alloc_id();
             c.ext_id = None;
             c.start = start.max(0.0);
             out.push(c.id);
             self.session.tracks[ti].clips.push(c);
         }
+        for ((_, _, start, mut c), t) in midi.into_iter().zip(midi_to) {
+            let ti = t.unwrap_or_else(|r| made[&(r, true)]);
+            c.id = self.session.alloc_id();
+            c.ext_id = None;
+            // MIDI clips sit on whole beats.
+            c.start = self.session.tempo.beats(start.max(0.0)).round().max(0.0);
+            out.push(c.id);
+            self.session.tracks[ti].midi.push(c);
+        }
         out
     }
 
     /// Pastes clips at the cursor, the topmost on the selected track.
     pub fn paste(&mut self, board: &ClipBoard) -> bool {
-        if board.items.is_empty() {
+        if board.items.is_empty() && board.midi.is_empty() {
             return false;
         }
         let base = self
@@ -891,7 +955,12 @@ impl Project {
             .iter()
             .map(|(row, rel, c)| (base + row, base, at + rel, c.clone()))
             .collect();
-        let ids = self.place(items);
+        let midi = board
+            .midi
+            .iter()
+            .map(|(row, rel, c)| (base + row, base, at + rel, c.clone()))
+            .collect();
+        let ids = self.place(items, midi, true);
         let label = if ids.len() > 1 { "Paste clips" } else { "Paste clip" };
         self.selected = ids;
         self.commit(label, before);
@@ -903,13 +972,18 @@ impl Project {
         let Some(board) = self.copy() else {
             return false;
         };
+        let tempo = &self.session.tempo;
         let found: Vec<(usize, f64, f64)> = self
             .selected
             .iter()
-            .filter_map(|&id| self.session.find_clip(id))
-            .map(|(ti, ci)| {
-                let c = &self.session.tracks[ti].clips[ci];
-                (ti, c.start, c.end())
+            .filter_map(|&id| {
+                if let Some((ti, ci)) = self.session.find_clip(id) {
+                    let c = &self.session.tracks[ti].clips[ci];
+                    return Some((ti, c.start, c.end()));
+                }
+                let (ti, ci) = self.session.find_midi(id)?;
+                let c = &self.session.tracks[ti].midi[ci];
+                Some((ti, tempo.secs(c.start), c.end_secs(tempo)))
             })
             .collect();
         let first = found.iter().map(|f| f.1).fold(f64::MAX, f64::min);
@@ -922,7 +996,12 @@ impl Project {
             .into_iter()
             .map(|(row, rel, c)| (top + row, top + row, first + rel + span, c))
             .collect();
-        let ids = self.place(items);
+        let midi = board
+            .midi
+            .into_iter()
+            .map(|(row, rel, c)| (top + row, top + row, first + rel + span, c))
+            .collect();
+        let ids = self.place(items, midi, false);
         let label = if ids.len() > 1 { "Duplicate clips" } else { "Duplicate clip" };
         self.selected = ids;
         self.commit(label, before);
@@ -1380,4 +1459,37 @@ mod tests {
         p.toggle_layers(0);
         assert!(!p.layers.unfolded(&p.session, 0));
     }
+
+    // --- bugs-multi
+    #[test]
+    fn paste_onto_a_bus_makes_a_track_and_midi_clips_copy() {
+        let (mut p, _) = project();
+        let bus = p.add_track(TrackKind::Bus);
+        p.select(Some(first(&p, 0).id));
+        let board = p.copy().unwrap();
+        // The bus selected: the clip goes onto a new audio track, not the bus.
+        p.selected_track = Some(bus);
+        assert!(p.paste(&board));
+        let bi = p.session.track_index(bus).unwrap();
+        assert!(p.session.tracks[bi].clips.is_empty());
+        assert_eq!(p.session.tracks.len(), 4);
+        assert_eq!(p.session.tracks[3].kind, TrackKind::Audio);
+        assert_eq!(p.session.tracks[3].clips.len(), 1);
+        // A MIDI clip copies, pastes and duplicates.
+        let m = p.add_track(TrackKind::Midi);
+        let c = p.add_midi_clip(m, 0.0, 1).unwrap();
+        p.select(Some(c));
+        let board = p.copy().expect("a MIDI clip copies");
+        assert_eq!(board.midi.len(), 1);
+        let mi = p.session.track_index(m).unwrap();
+        assert!(p.duplicate());
+        assert_eq!(p.session.tracks[mi].midi.len(), 2);
+        let (a, b) = (&p.session.tracks[mi].midi[0], &p.session.tracks[mi].midi[1]);
+        assert!(b.start >= a.start + a.length - 1e-9, "right after it");
+        p.set_cursor(10.0);
+        p.selected_track = Some(m);
+        assert!(p.paste(&board));
+        assert_eq!(p.session.tracks[mi].midi.len(), 3);
+    }
+    // --- end bugs-multi
 }
