@@ -599,6 +599,44 @@ void MainWindow::buildViewMenu() {
         for (QWidget *w : findChildren<QWidget *>())
             w->update();
     });
+    // --- Visual effects (upstream's View > Visual Effects): Auto, Full, Lite.
+    {
+        QMenu *fx = m->addMenu(tr("Visual Effects"));
+        fx->setObjectName("VisualEffectsMenu");
+        auto *group = new QActionGroup(fx);
+        const struct {
+            int mode;
+            const char *label, *tip;
+        } modes[] = {
+            {Prefs::VisualsAuto, QT_TR_NOOP("Auto"), QT_TR_NOOP("Full effects, cut back on their own if this device draws slowly")},
+            {Prefs::VisualsFull, QT_TR_NOOP("Full"), QT_TR_NOOP("Every effect, always")},
+            {Prefs::VisualsLite, QT_TR_NOOP("Lite"),
+             QT_TR_NOOP("No moving backdrop, glow or scan lines: lightest on slow or battery-powered devices")},
+        };
+        for (const auto &md : modes) {
+            QAction *a = fx->addAction(tr(md.label));
+            a->setObjectName(QStringLiteral("VisualEffects%1").arg(md.mode));
+            a->setToolTip(tr(md.tip));
+            a->setCheckable(true);
+            a->setData(md.mode);
+            group->addAction(a);
+            connect(a, &QAction::triggered, this, [m = md.mode] { Prefs::setVisualsMode(m); });
+        }
+        fx->setToolTipsVisible(true);
+        QAction *chose = fx->addAction(tr("Auto chose Lite for this device"));
+        chose->setEnabled(false);
+        auto sync = [group, chose] {
+            for (QAction *a : group->actions())
+                a->setChecked(a->data().toInt() == Prefs::visualsMode());
+            chose->setVisible(Prefs::visualsMode() == Prefs::VisualsAuto && Prefs::autoLite());
+        };
+        sync();
+        connect(Prefs::instance(), &Prefs::changed, fx, sync);
+        connect(ChromeFx::instance(), &ChromeFx::autoLiteChosen, this, [this] {
+            statusBar()->showMessage(tr("Visual effects reduced for this device (View > Visual Effects)"), 8000);
+        });
+    }
+    // --- end visual effects
     // --- Theme pointers (src/chrome/Pointers): the theme's own mouse pointers.
     QAction *pointers = m->addAction(tr("Theme &Pointers"));
     pointers->setObjectName("ThemePointers");

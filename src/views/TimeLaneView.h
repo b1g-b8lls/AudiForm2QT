@@ -80,6 +80,7 @@ private:
     QPixmap m_cache;
     bool m_dirty = true;
     double m_playhead = -1.0; // seconds; < 0 when stopped
+    void movePlayhead(double t);
     QPointF m_pointer{-1, -1}; // the mouse, for the readout beside it
 
     bool m_dragging = false;

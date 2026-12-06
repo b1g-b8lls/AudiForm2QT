@@ -8,13 +8,71 @@
 #include "af2_bridge_cxx/lib.h"
 
 #include <QCoreApplication>
+#include <QHash>
 #include <QSettings>
 
+#include "Theme.h"
+
+#include <algorithm>
 #include <cmath>
 
 namespace {
-bool flag(const char *key, bool def) { return QSettings().value(QLatin1String("prefs/") + QLatin1String(key), def).toBool(); }
+// The settings read so far: the views ask for them every tick (opening
+// the settings each time cost more than drawing). Everything that writes
+// them calls notify(), which forgets them.
+QHash<QString, QVariant> &cache() {
+    static QHash<QString, QVariant> c;
+    return c;
+}
+QVariant value(const QString &key, const QVariant &def) {
+    auto it = cache().constFind(key);
+    if (it == cache().cend())
+        it = cache().insert(key, QSettings().value(key, def));
+    return *it;
+}
+bool flag(const char *key, bool def) { return value(QLatin1String("prefs/") + QLatin1String(key), def).toBool(); }
+bool g_autoLite = false;
 } // namespace
+
+void Prefs::notify() {
+    cache().clear();
+    Q_EMIT changed();
+}
+
+int Prefs::visualsMode() { return std::clamp(value(QStringLiteral("prefs/visuals"), 0).toInt(), 0, 2); }
+
+void Prefs::setVisualsMode(int m) {
+    QSettings().setValue("prefs/visuals", std::clamp(m, 0, 2));
+    g_autoLite = false;
+    instance()->notify();
+    Theme::instance()->refreshEffects();
+}
+
+bool Prefs::autoLite() { return g_autoLite; }
+
+void Prefs::setAutoLite() {
+    if (g_autoLite)
+        return;
+    g_autoLite = true;
+    instance()->notify();
+    Theme::instance()->refreshEffects();
+}
+
+bool Prefs::liteEffects() {
+    const int m = visualsMode();
+    return m == VisualsLite || (m == VisualsAuto && g_autoLite);
+}
+
+bool Prefs::themeMotion() { return flag("themeMotion", true); }
+
+bool Prefs::themeAnimates() { return themeMotion() && !liteEffects(); }
+
+QList<int> Prefs::animFpsChoices() { return {15, 24, 30, 60, 0}; }
+
+int Prefs::animFps() {
+    const int f = value(QStringLiteral("prefs/animFps"), 30).toInt();
+    return animFpsChoices().contains(f) ? f : 30;
+}
 
 Prefs *Prefs::instance() {
     static Prefs *p = [] {
@@ -60,7 +118,7 @@ void Prefs::carryBackupsOn() {
 }
 
 Prefs::TimeFormat Prefs::timeFormat() {
-    return static_cast<TimeFormat>(std::clamp(QSettings().value("prefs/timeFormat", 0).toInt(), 0, 4));
+    return static_cast<TimeFormat>(std::clamp(value(QStringLiteral("prefs/timeFormat"), 0).toInt(), 0, 4));
 }
 
 void Prefs::setTimeFormat(TimeFormat f) {

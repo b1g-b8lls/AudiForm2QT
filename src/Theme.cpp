@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "Theme.h"
 #include "Brand.h"
+#include "Prefs.h"
 #include <QJsonDocument>
 #include <QJsonArray>
 #include "widgets/Chrome.h"
@@ -13,6 +14,7 @@
 #include "af2_bridge_cxx/lib.h"
 
 #include <QApplication>
+#include <algorithm>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStyle>
@@ -66,10 +68,10 @@ bool Theme::apply(const QString &requested) {
     Colors c;
     c.system = t.system;
     if (!t.system) {
-        c.motion = t.motion;
         c.reactive = t.reactive;
-        c.glow = t.glow;
     }
+    m_motion = t.system ? 0 : t.motion;
+    m_glow = t.system ? 0 : t.glow;
     for (uint32_t k : t.track_colors)
         c.trackColors << rgb(k);
     if (t.system) {
@@ -135,6 +137,7 @@ bool Theme::apply(const QString &requested) {
         c.quiet = t.spectrum.empty() ? QColor(3, 5, 12) : rgb(t.spectrum[0]);
     }
     m_colors = c;
+    applyEffects();
     m_look = {};
     if (!t.system) {
         const rust::String j = af2::theme_json(Utf8(dataDir()), Utf8(name));
@@ -169,6 +172,18 @@ bool Theme::apply(const QString &requested) {
     }
     Q_EMIT changed();
     return true;
+}
+
+void Theme::applyEffects() {
+    // Upstream (ui.rs): Lite stills the backdrop and caps the glow; motion
+    // off stills it.
+    m_colors.motion = Prefs::themeAnimates() ? m_motion : 0.0;
+    m_colors.glow = Prefs::liteEffects() ? std::min(m_glow, 0.6) : m_glow;
+}
+
+void Theme::refreshEffects() {
+    applyEffects();
+    Q_EMIT changed();
 }
 
 QColor Theme::lookColor(const char *key) const {

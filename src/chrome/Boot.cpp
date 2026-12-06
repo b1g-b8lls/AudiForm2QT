@@ -191,7 +191,7 @@ Overlay::Overlay(QWidget *window, const QJsonObject &look, af2::Editor *editor)
     setFocusPolicy(Qt::NoFocus);
     window->installEventFilter(this);
     qApp->installEventFilter(this);
-    ChromeFx::instance()->hold(this, true);
+    ChromeFx::instance()->hold(this, true, true); // a splash: at full pace
     connect(ChromeFx::instance(), &ChromeFx::tick, this, &Overlay::step);
     raise();
     show();

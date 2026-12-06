@@ -22,6 +22,7 @@
 #include <cmath>
 
 #include "Theme.h"
+#include "Prefs.h"
 #include "chrome/ChromeFx.h"
 #include "chrome/HudCaustics.h"
 #include "chrome/HudPaint.h"
@@ -72,6 +73,18 @@ Look readLook() {
     l.bevel = t->look().value(QLatin1String("bevel")).isArray();
     l.mall = t->lookString("name").startsWith(QLatin1String("Mall Pastel"));
     l.pixel = t->lookFlag("pixel");
+    // Visual effects (upstream's ui.rs): Lite draws no moving backdrop,
+    // grid, scan lines or water light, and less glow; motion off stills
+    // the wind.
+    if (Prefs::liteEffects()) {
+        l.gridStrength = 0;
+        l.gridStyle = QStringLiteral("none");
+        l.scanlines = 0;
+        l.caustics = 0;
+        l.glow = std::min(l.glow, 0.6);
+    }
+    if (!Prefs::themeAnimates())
+        l.wind = 0;
     return l;
 }
 
@@ -362,10 +375,17 @@ private:
         const HudPaint::Fx fx = HudPaint::currentFx(m_window->mapToGlobal(QPoint(0, 0)));
         const QRect all = m_window->rect();
         const bool pointerIn = fx.hasPointer && all.contains(fx.pointer.toPoint());
-        // The backdrop: whenever its light moves.
-        bool moved = fx.t != m_last.t || fx.level != m_last.level || fx.pulse != m_last.pulse;
+        // The backdrop: whenever its light moves. Without a grid, the
+        // light is the aurora (HudPaint::backdropLive), drifting a couple of
+        // pixels a second: the whole window is drawn again only once it has
+        // moved half a pixel or its brightness has changed visibly, not on
+        // every tick.
         const bool grid = !th.gridStyle.isEmpty() && th.gridStyle != QLatin1String("none");
-        if (grid && (pointerIn || m_pointerWasIn) && fx.pointer != m_last.pointer)
+        auto changed = [](double a, double b) { return std::abs(a - b) > 0.004 || ((a == 0) != (b == 0)); };
+        const double drift = std::abs(fx.t - m_drawn.t) * HudPaint::kAuroraSpeed * std::max(all.width(), all.height());
+        bool moved = (grid ? fx.t != m_drawn.t : drift >= 0.5) || changed(fx.level, m_drawn.level) ||
+                     changed(fx.pulse, m_drawn.pulse);
+        if (grid && (pointerIn || m_pointerWasIn) && fx.pointer != m_drawn.pointer)
             moved = true;
         m_pointerWasIn = pointerIn;
         if (th.caustics > 0) {
@@ -377,6 +397,7 @@ private:
             moved = true;
         const bool lively = moved && (grid || th.glow > 0 || th.caustics > 0 || m_wind.ready());
         if (lively) {
+            m_drawn = fx;
             QRegion r(all);
             for (const QPointer<QWidget> &w : std::as_const(m_opaque))
                 if (w && w->isVisible() && w->window() == m_window)
@@ -418,6 +439,7 @@ private:
     HudPictures::Wind m_wind;
     QImage m_picture;
     HudPaint::Fx m_last;
+    HudPaint::Fx m_drawn; // as the backdrop was last drawn
     bool m_pending = false, m_pointerWasIn = false;
 };
 

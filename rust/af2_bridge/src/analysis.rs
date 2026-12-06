@@ -15,7 +15,12 @@ use af2_dsp::phase::{self, Signal};
 use crate::ffi::{LevelStats, LoudnessInfo, PhaseInfo};
 use crate::Editor;
 
-type ScopeKey = (u64, u64, i64);
+type ScopeKey = (u64, i64);
+/// How much of the mix before the cursor is made: as much as any panel
+/// asks for (the Phase Wheel's top), so the Visualizer's, the Spectrum's
+/// and the Phase Wheel's different sizes share one mix instead of each
+/// replacing the others' (which made a new mix every frame).
+const SCOPE_MAX: usize = 16384;
 /// A background mix for the stopped Multitrack, and what it was asked for.
 type ScopeJob = (ScopeKey, std::sync::mpsc::Receiver<Vec<[f32; 2]>>);
 
@@ -69,19 +74,37 @@ impl Editor {
     fn mix_before_cursor(&self, n: usize) -> Vec<[f32; 2]> {
         let Some(p) = self.multi.project.as_ref() else { return vec![[0.0; 2]; n] };
         let t = p.cursor();
-        let key: ScopeKey = (p.version() + self.docs.iter().map(|d| d.version()).sum::<u64>(), n as u64, (t * 1000.0) as i64);
+        let key: ScopeKey = (p.version() + self.docs.iter().map(|d| d.version()).sum::<u64>(), (t * 1000.0) as i64);
         let a = &self.analysis;
-        if let Some((k, rx)) = a.scope_job.borrow().as_ref() {
-            if let Ok(frames) = rx.try_recv() {
-                *a.scope_cache.borrow_mut() = Some((*k, frames));
+        let finished = match a.scope_job.borrow().as_ref() {
+            Some((k, rx)) => match rx.try_recv() {
+                Ok(frames) => {
+                    *a.scope_cache.borrow_mut() = Some((*k, frames));
+                    true
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => false,
+            },
+            None => false,
+        };
+        if finished {
+            *a.scope_job.borrow_mut() = None;
+        }
+        // The newest `n` of the mix made (the frames just before its cursor).
+        let tail = |f: &[[f32; 2]]| {
+            let mut v = vec![[0.0; 2]; n.saturating_sub(f.len())];
+            v.extend_from_slice(&f[f.len().saturating_sub(n)..]);
+            v
+        };
+        let cache = a.scope_cache.borrow();
+        if let Some((k, f)) = cache.as_ref() {
+            if *k == key {
+                return tail(f);
             }
         }
-        let cached = a.scope_cache.borrow().clone();
-        if cached.as_ref().is_some_and(|(k, _)| *k == key) {
-            return cached.unwrap().1;
-        }
-        let running = a.scope_job.borrow().as_ref().is_some_and(|(k, _)| *k == key);
-        if !running {
+        // One mix at a time: while one is being made (for this key or an
+        // older one) none starts; the next call after it lands asks again.
+        if a.scope_job.borrow().is_none() {
             let mut session = p.session.clone();
             let keep = |c: &mut Vec<af2_core::EffectSlot>| c.retain(|s| !af2_core::plugin::is_plugin(&s.effect));
             for tr in &mut session.tracks {
@@ -96,6 +119,7 @@ impl Editor {
             let rate = session.rate.max(1);
             let (tx, rx) = std::sync::mpsc::channel();
             *a.scope_job.borrow_mut() = Some((key, rx));
+            let n = SCOPE_MAX;
             std::thread::spawn(move || {
                 let span = n as f64 / rate as f64;
                 let from = (t - span).max(0.0);
@@ -111,7 +135,7 @@ impl Editor {
                 let _ = tx.send(frames);
             });
         }
-        cached.map_or_else(|| vec![[0.0; 2]; n], |(_, f)| f)
+        cache.as_ref().map_or_else(|| vec![[0.0; 2]; n], |(_, f)| tail(f))
     }
 
     /// The spectrum now: `size` / 2 bins in dB (0 Hz up to half the rate),
@@ -260,5 +284,13 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(peak > -40.0, "the tone shows: {peak}");
+        // Panels asking for different sizes share that mix: nothing new
+        // is made while the cursor and the session stay as they are.
+        for _ in 0..5 {
+            assert_eq!(e.frames_now(2048).0.len(), 2048);
+            let _ = e.spectrum_now(4096);
+            let _ = e.phase_now(16384, 0, 1);
+            assert!(e.analysis.scope_job.borrow().is_none(), "no new mix");
+        }
     }
 }

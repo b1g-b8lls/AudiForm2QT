@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 // Adapted from AudiForm 2's app/src/skin.rs, © The Audiform2 contributors,
 // GPL-3.0-or-later.
+#include "Prefs.h"
 #include "chrome/Skin.h"
 
 #include "Theme.h"
@@ -79,6 +80,8 @@ Look readLook() {
     l.neonLife = o.value("neon_life").toDouble(0);
     l.confetti = o.value("confetti").toDouble(0);
     l.fountain = o.value("fountain").toDouble(0);
+    if (!Prefs::themeAnimates()) // upstream: motion off or Lite stills them
+        l.neonLife = l.confetti = l.fountain = 0;
     l.dark = o.value("dark").toBool(true);
     if (o.value("column_width").toDouble(0) > 0)
         l.columnWidth = o.value("column_width").toDouble();

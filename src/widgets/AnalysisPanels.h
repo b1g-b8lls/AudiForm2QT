@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 #pragma once
 
+#include <QPixmap>
 #include <QWidget>
 #include <functional>
 #include <vector>
@@ -30,8 +31,13 @@ protected:
     virtual void refresh() = 0;
     void showEvent(QShowEvent *) override;
     void hideEvent(QHideEvent *) override;
+    // The timer's pace: `fps` while sound moves (playing, recording),
+    // slowly while stopped (the cursor moving refreshes it at once; the
+    // slow tick picks up edits and the stopped Multitrack's mix landing).
+    void retime();
     Session *m_session;
     QTimer *m_timer;
+    int m_fps;
 };
 
 // Spectrum at the playhead: a line over a log frequency scale.
@@ -70,6 +76,9 @@ private:
     QComboBox *m_a, *m_b;
     std::vector<float> m_bins;
     float m_correlation = 0;
+    // The wheel's rings and cross, drawn once per size and colour.
+    QPixmap m_grid;
+    QString m_gridKey;
 };
 
 // Loudness: momentary, short-term and integrated loudness, range and

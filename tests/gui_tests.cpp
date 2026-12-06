@@ -295,6 +295,9 @@ private Q_SLOTS:
         QSettings().remove("favorites");
         QSettings().remove("shortcuts");
         QSettings().remove("workspace");
+        // Visual effects at Full: Auto would choose Lite partway through a
+        // busy run (and the settings just removed are read afresh).
+        Prefs::setVisualsMode(Prefs::VisualsFull);
         m_win = new MainWindow;
         m_win->resize(1000, 600);
         m_win->show();
@@ -2049,6 +2052,53 @@ private Q_SLOTS:
         QCOMPARE(changed.count(), 1);
         QCOMPARE(s()->editor().device_setup().buffer, buf->currentData().toUInt());
         QVERIFY(!dlg.findChild<QLabel *>("PrefDeviceStatus")->text().isEmpty());
+    }
+
+    void visualEffectsStillTheTheme() {
+        // Upstream's Theme performance: Lite and motion off still the
+        // theme's backdrop (and Lite caps its glow); the View menu and
+        // Preferences both choose.
+        const QString before = Theme::instance()->current();
+        QVERIFY(Theme::instance()->apply("Analog"));
+        const double motion = Theme::instance()->colors().motion;
+        QVERIFY(motion > 0);
+        auto *menu = m_win->findChild<QMenu *>("VisualEffectsMenu");
+        QVERIFY(menu);
+        menu->findChild<QAction *>(QStringLiteral("VisualEffects%1").arg(Prefs::VisualsLite))->trigger();
+        QCOMPARE(Prefs::visualsMode(), int(Prefs::VisualsLite));
+        QCOMPARE(Theme::instance()->colors().motion, 0.0);
+        QVERIFY(Theme::instance()->colors().glow <= 0.6);
+        QVERIFY(menu->findChild<QAction *>(QStringLiteral("VisualEffects%1").arg(Prefs::VisualsLite))->isChecked());
+        {
+            PreferencesDialog dlg(s(), m_win);
+            QVERIFY(dlg.findChild<QRadioButton *>("PrefVisuals2")->isChecked());
+            dlg.findChild<QRadioButton *>("PrefVisuals1")->setChecked(true); // Full
+            QVERIFY(dlg.apply());
+        }
+        QCOMPARE(Prefs::visualsMode(), int(Prefs::VisualsFull));
+        QCOMPARE(Theme::instance()->colors().motion, motion);
+        QVERIFY(menu->findChild<QAction *>(QStringLiteral("VisualEffects%1").arg(Prefs::VisualsFull))->isChecked());
+        {
+            PreferencesDialog dlg(s(), m_win);
+            dlg.findChild<QCheckBox *>("Pref_themeMotion")->setChecked(false);
+            auto *fps = dlg.findChild<QComboBox *>("PrefAnimFps");
+            QVERIFY(!fps->isEnabled());
+            fps->setCurrentIndex(fps->findData(15));
+            QVERIFY(dlg.apply());
+        }
+        QVERIFY(!Prefs::themeMotion());
+        QCOMPARE(Prefs::animFps(), 15);
+        QCOMPARE(Theme::instance()->colors().motion, 0.0);
+        {
+            PreferencesDialog dlg(s(), m_win);
+            dlg.findChild<QCheckBox *>("Pref_themeMotion")->setChecked(true);
+            dlg.findChild<QRadioButton *>("PrefVisuals0")->setChecked(true);
+            auto *fps = dlg.findChild<QComboBox *>("PrefAnimFps");
+            fps->setCurrentIndex(fps->findData(30));
+            QVERIFY(dlg.apply());
+        }
+        QCOMPARE(Theme::instance()->colors().motion, motion);
+        QVERIFY(Theme::instance()->apply(before));
     }
 
     void preferencesPagesReachTheApp() {

@@ -40,16 +40,27 @@ TimeLaneView::TimeLaneView(Session *session, TimeView *view, QWidget *parent)
     connect(session, &Session::selectionChanged, this, qOverload<>(&QWidget::update));
     connect(session, &Session::markersChanged, this, qOverload<>(&QWidget::update));
     connect(session, &Session::channelsChanged, this, &TimeLaneView::invalidate);
-    connect(session, &Session::positionChanged, this, [this](double t) {
-        m_playhead = t;
-        update();
-    });
+    connect(session, &Session::positionChanged, this, [this](double t) { movePlayhead(t); });
     connect(session, &Session::playingChanged, this, [this](bool playing) {
-        if (!playing) {
-            m_playhead = -1.0;
-            update();
-        }
+        if (!playing)
+            movePlayhead(-1.0);
     });
+}
+
+void TimeLaneView::movePlayhead(double t) {
+    // Only the strips the playhead leaves and enters are drawn again (the
+    // HUD laser's glow reaches 16 px either side); a page turn while it is
+    // followed redraws everything through the view's change.
+    constexpr int kReach = 18;
+    QRegion r;
+    for (double s : {m_playhead, t})
+        if (s >= 0) {
+            const int x = int(std::lround(timeToX(s)));
+            r += QRect(x - kReach, 0, 2 * kReach, height());
+        }
+    m_playhead = t;
+    if (!r.isEmpty())
+        update(r);
 }
 
 void TimeLaneView::invalidate() {

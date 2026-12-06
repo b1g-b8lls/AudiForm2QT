@@ -43,8 +43,30 @@ public:
     // `secs` as the clock shows it, in the time format chosen.
     static QString clock(Session *session, double secs);
 
+    // Theme performance (upstream's visuals_mode, theme_motion, anim_fps).
+    // Visual effects: Auto (every effect, cut back on its own when this
+    // device draws slowly), Full, Lite (no moving backdrop, glow or scan
+    // lines).
+    enum Visuals { VisualsAuto, VisualsFull, VisualsLite };
+    static int visualsMode();
+    static void setVisualsMode(int m);
+    // Auto chose Lite for this device (until the app starts again or the
+    // mode is chosen again).
+    static bool autoLite();
+    static void setAutoLite();
+    static bool liteEffects();
+    // A theme's moving backdrop (wind, waves, drifting light); off holds
+    // it still.
+    static bool themeMotion();
+    // Whether the theme's backdrop moves: motion on and effects not Lite.
+    static bool themeAnimates();
+    // Frames a second for the theme's own animation while nothing else
+    // moves (0: as fast as the screen shows them).
+    static int animFps();
+    static QList<int> animFpsChoices();
+
     // Tells everything that reads these, after Preferences saved them.
-    void notify() { Q_EMIT changed(); }
+    void notify();
 
 Q_SIGNALS:
     void changed();

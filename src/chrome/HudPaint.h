@@ -41,6 +41,9 @@ void backdropBase(QPainter &p, const QRectF &rect, const Hud::Look &th, const QI
 void veil(QPainter &p, const QRectF &rect, const Hud::Look &th);
 // The moving part over it: aurora, the grid.
 void backdropLive(QPainter &p, const QRectF &rect, const Hud::Look &th, const Fx &fx);
+// How fast the aurora's light moves at most, in the window's larger side
+// per second of the theme's clock (its widest sway, 0.08, at 0.07 rad/s).
+constexpr double kAuroraSpeed = 0.08 * 0.07;
 // The vignette: edges falling into the dark.
 void vignette(QPainter &p, const QRectF &rect, const Hud::Look &th);
 // Where the theme's picture shows in `rect` (cover: cropped to fill), as a

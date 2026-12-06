@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 // Workspaces, favorite effects and keyboard shortcuts (after AudiForm 2's
 // app/src/workspace.rs, favorites.rs and keymap.rs).
+#include "Prefs.h"
 #include "MainWindow.h"
 
 #include <QEvent>
@@ -139,9 +140,12 @@ public:
         connect(&m_tick, &QTimer::timeout, this, [this] { step(); });
         connect(session, &Session::levels, this, [this](float l, float r) {
             m_peak = std::max(l, r);
-            m_heard.restart();
-            wake();
+            if (m_peak > 1e-5f) { // levels come stopped too, as silence
+                m_heard.restart();
+                wake();
+            }
         });
+        connect(Prefs::instance(), &Prefs::changed, this, [this] { wake(); });
         connect(Theme::instance(), &Theme::changed, this, [this] { wake(); });
         m_clock.start();
         m_heard.start();
@@ -238,9 +242,17 @@ private:
         m_beat.step(dt, peak, th.reactive);
         m_pulse = m_beat.pulse;
         update();
-        const bool moving = th.motion > 0 || m_pulse > 0 || m_beat.level > 1e-3 || m_heard.elapsed() < 500;
-        if (!moving)
+        const bool live = m_pulse > 0 || m_beat.level > 1e-3 || m_heard.elapsed() < 500;
+        if (!live && th.motion <= 0) {
             m_tick.stop();
+            return;
+        }
+        // Only the theme moving it: at the theme animation frame rate.
+        const int fps = Prefs::animFps();
+        const int idle = fps > 0 ? 1000 / fps : 16;
+        const int ms = live ? std::min(idle, 33) : idle;
+        if (ms != m_tick.interval())
+            m_tick.setInterval(ms);
     }
 
     QFont m_font, m_two;

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) The AudiForm2QT contributors.
 #include "views/WaveformEditor.h"
+#include <QPaintEvent>
+#include <QPixmap>
 #include <QPainter>
 #include <QPainterPath>
 #include <QStackedLayout>
@@ -39,8 +41,34 @@ public:
     }
 
 protected:
-    void paintEvent(QPaintEvent *) override {
+    void paintEvent(QPaintEvent *e) override {
+        // Drawn once per size and look: the theme's chrome passing over it
+        // (a running light round the panel) has it drawn again often.
+        const qreal dpr = devicePixelRatioF();
+        const QString key = QStringLiteral("%1x%2/%3/%4/%5/%6")
+                                .arg(width())
+                                .arg(height())
+                                .arg(dpr)
+                                .arg(Theme::instance()->colors().wave.rgba())
+                                .arg(palette().cacheKey())
+                                .arg(font().key());
+        if (key != m_key) {
+            m_picture = QPixmap(size() * dpr);
+            m_picture.setDevicePixelRatio(dpr);
+            m_picture.fill(Qt::transparent);
+            QPainter q(&m_picture);
+            draw(q);
+            m_key = key;
+        }
         QPainter p(this);
+        p.drawPixmap(e->rect(), m_picture, QRectF(QPointF(e->rect().topLeft()) * dpr, QSizeF(e->rect().size()) * dpr));
+    }
+
+private:
+    QPixmap m_picture;
+    QString m_key;
+
+    void draw(QPainter &p) {
         p.setRenderHint(QPainter::Antialiasing);
         const QPalette &pal = palette();
         const double w = width(), mid = height() * 0.6;

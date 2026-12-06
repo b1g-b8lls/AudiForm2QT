@@ -299,6 +299,49 @@ QWidget *PreferencesDialog::appearancePage() {
         m_theme->addItem(t.group.isEmpty() ? t.name : QStringLiteral("%1 — %2").arg(t.group, t.name), t.name);
     g->layout()->addWidget(m_theme);
     g->layout()->addWidget(note(g, tr("Also in View > Theme, with Save Current Theme As and Import.")));
+    // --- Theme performance (upstream's Settings > Appearance group of that name).
+    {
+        QGroupBox *pg = group(page, v, tr("Theme performance"));
+        pg->layout()->addWidget(note(pg, tr("How much the theme draws, and how the window is drawn.")));
+        auto *head = new QLabel(tr("Visual effects"), pg);
+        QFont bold = head->font();
+        bold.setBold(true);
+        head->setFont(bold);
+        pg->layout()->addWidget(head);
+        auto *visuals = new QButtonGroup(pg);
+        visuals->setObjectName("PrefVisuals");
+        const char *labels[] = {
+            QT_TR_NOOP("Auto: every effect, cut back on its own if this device draws slowly"),
+            QT_TR_NOOP("Full: every effect, always"),
+            QT_TR_NOOP("Lite: no moving backdrop, glow or scan lines (lightest on slow or battery-powered devices)"),
+        };
+        for (int k = 0; k < 3; ++k) {
+            auto *r = new QRadioButton(tr(labels[k]), pg);
+            r->setObjectName(QStringLiteral("PrefVisuals%1").arg(k));
+            visuals->addButton(r, k);
+            pg->layout()->addWidget(r);
+        }
+        auto *chose = note(pg, tr("Auto chose Lite for this device."));
+        chose->setObjectName("PrefAutoLite");
+        pg->layout()->addWidget(chose);
+        QCheckBox *motion = flag(pg, QStringLiteral("themeMotion"), true,
+                                 tr("Animate theme backgrounds (wind in the trees, moving water and light)"));
+        pg->layout()->addWidget(motion);
+        auto *fr = new QHBoxLayout;
+        auto *frLabel = new QLabel(tr("Theme animation frame rate"), pg);
+        fr->addWidget(frLabel);
+        auto *fps = new QComboBox(pg);
+        fps->setObjectName("PrefAnimFps");
+        for (int f : Prefs::animFpsChoices())
+            fps->addItem(f == 0 ? tr("Match the screen") : tr("%1 fps").arg(f), f);
+        fr->addWidget(fps);
+        fr->addStretch();
+        static_cast<QVBoxLayout *>(pg->layout())->addLayout(fr);
+        connect(motion, &QCheckBox::toggled, fps, &QWidget::setEnabled);
+        connect(motion, &QCheckBox::toggled, frLabel, &QWidget::setEnabled);
+        pg->layout()->addWidget(note(pg, tr("While nothing else is moving. Lower rates save power; playing, recording and using the app run at full speed.")));
+    }
+    // --- end theme performance
     // --- Language (upstream's Settings > Appearance > Language): AudiForm
     // 2's own translations, through src/Translator.
     {
@@ -677,6 +720,14 @@ void PreferencesDialog::load() {
     m_keep->setEnabled(m_backups->isChecked());
     if (auto *zoom = findChild<QComboBox *>(QStringLiteral("PrefInterfaceSize"))) // --- shell: Interface Size
         zoom->setCurrentIndex(std::max(0, zoom->findData(Prefs::uiScale())));
+    if (auto *visuals = findChild<QButtonGroup *>(QStringLiteral("PrefVisuals"))) { // --- theme performance
+        visuals->button(Prefs::visualsMode())->setChecked(true);
+        findChild<QLabel *>(QStringLiteral("PrefAutoLite"))->setVisible(Prefs::visualsMode() == Prefs::VisualsAuto && Prefs::autoLite());
+        auto *fps = findChild<QComboBox *>(QStringLiteral("PrefAnimFps"));
+        fps->setCurrentIndex(std::max(0, fps->findData(Prefs::animFps())));
+        const bool motion = Prefs::themeMotion();
+        fps->setEnabled(motion);
+    }
     // The device choice as saved: listed first so it's selected.
     const af2::DeviceSetup d = savedSetup();
     m_output->addItem(QString(), qs(d.output));
@@ -687,6 +738,11 @@ void PreferencesDialog::load() {
 
 bool PreferencesDialog::apply() {
     QSettings s;
+    // Theme performance: what it was, to tell the theme only of a change.
+    const bool wasMotion = Prefs::themeMotion();
+    const int wasVisuals = Prefs::visualsMode();
+    if (auto *fps = findChild<QComboBox *>(QStringLiteral("PrefAnimFps")))
+        s.setValue("prefs/animFps", fps->currentData().toInt());
     for (auto it = m_flags.cbegin(); it != m_flags.cend(); ++it)
         s.setValue(QStringLiteral("prefs/") + it.key(), it->first->isChecked());
     s.setValue("prefs/startInMultitrack", m_startup->currentIndex() == 1);
@@ -705,6 +761,12 @@ bool PreferencesDialog::apply() {
     m_session->editor().set_clip_tails(Prefs::clipTails());
     m_session->editor().set_crossfade_prefs(Prefs::autoCrossfade(), Prefs::linkCrossfades());
     Prefs::instance()->notify();
+    if (auto *visuals = findChild<QButtonGroup *>(QStringLiteral("PrefVisuals"))) { // --- theme performance
+        if (visuals->checkedId() >= 0 && visuals->checkedId() != wasVisuals)
+            Prefs::setVisualsMode(visuals->checkedId()); // also tells the theme
+        else if (Prefs::themeMotion() != wasMotion)
+            Theme::instance()->refreshEffects();
+    }
     s.setValue("prefs/autosave", m_autosave->isChecked());
     s.setValue("prefs/autosaveMinutes", m_minutes->value());
     s.setValue("prefs/backups", m_backups->isChecked());

@@ -55,6 +55,10 @@ public:
     QString saveCurrentAs(const QString &name, QString *error);
     // Copies a theme file in and applies it; its name ("" on failure).
     QString import(const QString &path, QString *error);
+    // The visual effects preferences changed (Prefs::themeAnimates,
+    // liteEffects): the theme's motion and glow follow them, and
+    // everything drawing the chrome hears `changed`.
+    void refreshEffects();
 
 Q_SIGNALS:
     void changed();
@@ -62,7 +66,10 @@ Q_SIGNALS:
 private:
     Theme();
     QString m_name;
+    void applyEffects();
     Colors m_colors;
+    // The theme's own motion and glow, before the preferences still them.
+    double m_motion = 0, m_glow = 0;
     QJsonObject m_look;
     QPalette m_systemPalette;
     QString m_systemStyle;

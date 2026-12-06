@@ -35,9 +35,17 @@ QString dbText(double v, const char *unit) {
 
 // --- LivePanel --------------------------------------------------------------------------
 
-LivePanel::LivePanel(Session *session, int fps, QWidget *parent) : QWidget(parent), m_session(session) {
+namespace {
+// Stopped, the panels look again four times a second.
+constexpr int kStoppedMs = 250;
+} // namespace
+
+LivePanel::LivePanel(Session *session, int fps, QWidget *parent)
+    : QWidget(parent), m_session(session), m_fps(std::max(1, fps)) {
     m_timer = new QTimer(this);
-    m_timer->setInterval(1000 / std::max(1, fps));
+    retime();
+    connect(session, &Session::playingChanged, this, &LivePanel::retime);
+    connect(session, &Session::recordingChanged, this, &LivePanel::retime);
     connect(m_timer, &QTimer::timeout, this, [this] {
         refresh();
         update();
@@ -47,6 +55,11 @@ LivePanel::LivePanel(Session *session, int fps, QWidget *parent) : QWidget(paren
         if (isVisible())
             refresh(), update();
     });
+}
+
+void LivePanel::retime() {
+    const bool moving = m_session->isPlaying() || m_session->isRecording();
+    m_timer->setInterval(moving ? 1000 / m_fps : kStoppedMs);
 }
 
 void LivePanel::showEvent(QShowEvent *e) {
@@ -152,10 +165,10 @@ void PhaseWheelPanel::paintEvent(QPaintEvent *) {
     const bool pixel = Theme::instance()->lookFlag("pixel");
     constexpr double kPixel = 3.0;
     // The wheel in its own square's coordinates (0..side).
-    auto drawWheel = [&](QPainter &q) {
+    const QPointF c(side / 2, side / 2);
+    const double R = side / 2 - 12;
+    auto drawGrid = [&](QPainter &q) {
         q.fillRect(QRectF(0, 0, side, side), QColor(10, 10, 12));
-        const QPointF c(side / 2, side / 2);
-        const double R = side / 2 - 12;
         q.setPen(QPen(QColor(255, 255, 255, pixel ? 41 : 30), pixel ? kPixel : 1));
         q.setBrush(Qt::NoBrush);
         for (double f : {0.25, 0.5, 0.75})
@@ -164,6 +177,25 @@ void PhaseWheelPanel::paintEvent(QPaintEvent *) {
         q.drawLine(QPointF(c.x(), c.y() - R), QPointF(c.x(), c.y() + R));
         q.setPen(QPen(palette().color(QPalette::Highlight), pixel ? kPixel : 1.5));
         q.drawEllipse(c, R, R);
+    };
+    auto drawWheel = [&](QPainter &q) {
+        if (pixel) {
+            drawGrid(q);
+        } else {
+            // The grid stays as it is from frame to frame: drawn once.
+            const qreal dpr = devicePixelRatioF();
+            const QString key = QStringLiteral("%1/%2/%3").arg(side).arg(dpr).arg(palette().color(QPalette::Highlight).rgba());
+            if (key != m_gridKey) {
+                m_grid = QPixmap((QSizeF(side, side) * dpr).toSize());
+                m_grid.setDevicePixelRatio(dpr);
+                m_grid.fill(Qt::transparent);
+                QPainter g(&m_grid);
+                g.setRenderHint(QPainter::Antialiasing);
+                drawGrid(g);
+                m_gridKey = key;
+            }
+            q.drawPixmap(QPointF(0, 0), m_grid);
+        }
         q.setPen(Qt::NoPen);
         for (size_t i = 0; i + 3 < m_bins.size(); i += 4) {
             const float phase = m_bins[i], level = m_bins[i + 1], pitch = m_bins[i + 2], coh = m_bins[i + 3];
