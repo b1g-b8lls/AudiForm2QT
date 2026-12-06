@@ -610,51 +610,56 @@ impl Editor {
         out
     }
 
+    // --- step3-mtpaint: clip overviews without a copy of the clip
     /// `columns` (min, max) pairs of a clip's channel `ch` as heard
     /// (gain and fades applied), column `k` covering timeline seconds
     /// `t0 + k * per_col .. t0 + (k + 1) * per_col`; NaN outside the clip.
     pub(crate) fn mt_clip_overview(&self, clip: u64, ch: u32, t0: f64, per_col: f64, columns: u32) -> Vec<f32> {
         let mut out = Vec::with_capacity(columns as usize * 2);
-        let found = self.project().and_then(|p| p.clip(clip)).cloned();
-        let doc = found
-            .as_ref()
-            .and_then(|c| self.multi.media_docs.get(&c.media))
-            .and_then(|id| self.docs.iter().find(|d| d.id == *id));
-        let (Some(c), Some(d)) = (found, doc) else {
-            out.resize(columns as usize * 2, f32::NAN);
-            return out;
-        };
-        let rate = d.rate() as f64;
-        let frames = d.frames();
-        let chans = d.channels().max(1);
-        let ch = (ch as usize).min(chans - 1);
-        for k in 0..columns as usize {
-            let a = t0 + k as f64 * per_col;
-            let b = a + per_col;
-            if b <= c.start || a >= c.end() {
-                out.extend([f32::NAN, f32::NAN]);
-                continue;
-            }
-            let (a, b) = (a.max(c.start), b.min(c.end()));
-            let sa = c.timeline_to_source(a);
-            let sb = c.timeline_to_source(b);
-            let (lo_s, hi_s) = (sa.min(sb), sa.max(sb));
-            let f0 = ((lo_s * rate).floor().max(0.0) as usize).min(frames);
-            let f1 = ((hi_s * rate).ceil().max(0.0) as usize).clamp(f0, frames);
-            if f0 >= frames {
-                out.extend([0.0, 0.0]);
-                continue;
-            }
-            let (lo, hi) = d.min_max(ch, f0, f1.max(f0 + 1).min(frames));
-            let mut g = c.gain_at((a + b) / 2.0);
-            if c.props.inverted {
-                g = -g;
-            }
-            let (x, y) = (lo * g, hi * g);
-            out.extend([x.min(y), x.max(y)]);
+        match self.overview_source(None, clip) {
+            Some((c, d)) => overview_into(&mut out, c, d, ch as usize, t0, per_col, columns as usize),
+            None => out.resize(columns as usize * 2, f32::NAN),
         }
         out
     }
+
+    /// The same for channels `0..channels` at once, one after another
+    /// (`channels * columns` pairs). `track` is the clip's track index (as
+    /// in ClipInfo), so the clip is found among that track's clips only.
+    pub(crate) fn mt_clip_overviews(
+        &self,
+        track: u32,
+        clip: u64,
+        channels: u32,
+        t0: f64,
+        per_col: f64,
+        columns: u32,
+    ) -> Vec<f32> {
+        let n = channels as usize * columns as usize * 2;
+        let mut out = Vec::with_capacity(n);
+        match self.overview_source(Some(track as usize), clip) {
+            Some((c, d)) => {
+                for ch in 0..channels as usize {
+                    overview_into(&mut out, c, d, ch, t0, per_col, columns as usize);
+                }
+            }
+            None => out.resize(n, f32::NAN),
+        }
+        out
+    }
+
+    /// A clip (looked for on track `track` first) and the open file it plays.
+    fn overview_source(&self, track: Option<usize>, clip: u64) -> Option<(&af2_core::session::Clip, &af2_appcore::Doc)> {
+        let p = self.project()?;
+        let c = track
+            .and_then(|ti| p.session.tracks.get(ti))
+            .and_then(|t| t.clips.iter().find(|c| c.id == clip))
+            .or_else(|| p.clip(clip))?;
+        let id = self.multi.media_docs.get(&c.media)?;
+        let d = self.docs.iter().find(|d| d.id == *id)?;
+        Some((c, d))
+    }
+    // --- end step3-mtpaint
 
     pub(crate) fn mt_track_meters(&self) -> Vec<f32> {
         let Some(p) = self.project() else { return Vec::new() };
@@ -1185,6 +1190,49 @@ impl Editor {
     }
 }
 
+// --- step3-mtpaint: one channel's overview columns of clip `c` playing `d`
+fn overview_into(
+    out: &mut Vec<f32>,
+    c: &af2_core::session::Clip,
+    d: &af2_appcore::Doc,
+    ch: usize,
+    t0: f64,
+    per_col: f64,
+    columns: usize,
+) {
+    let rate = d.rate() as f64;
+    let frames = d.frames();
+    let chans = d.channels().max(1);
+    let ch = ch.min(chans - 1);
+    let (start, end) = (c.start, c.end());
+    for k in 0..columns {
+        let a = t0 + k as f64 * per_col;
+        let b = a + per_col;
+        if b <= start || a >= end {
+            out.extend([f32::NAN, f32::NAN]);
+            continue;
+        }
+        let (a, b) = (a.max(start), b.min(end));
+        let sa = c.timeline_to_source(a);
+        let sb = c.timeline_to_source(b);
+        let (lo_s, hi_s) = (sa.min(sb), sa.max(sb));
+        let f0 = ((lo_s * rate).floor().max(0.0) as usize).min(frames);
+        let f1 = ((hi_s * rate).ceil().max(0.0) as usize).clamp(f0, frames);
+        if f0 >= frames {
+            out.extend([0.0, 0.0]);
+            continue;
+        }
+        let (lo, hi) = d.min_max(ch, f0, f1.max(f0 + 1).min(frames));
+        let mut g = c.gain_at((a + b) / 2.0);
+        if c.props.inverted {
+            g = -g;
+        }
+        let (x, y) = (lo * g, hi * g);
+        out.extend([x.min(y), x.max(y)]);
+    }
+}
+// --- end step3-mtpaint
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1214,6 +1262,14 @@ mod tests {
         let ov = e.mt_clip_overview(e.mt_clips()[0].id, 0, 0.0, 0.25, 8);
         assert!(ov[0].is_nan(), "before the clip");
         assert!(ov[5] > 0.4, "the tone's peak inside it");
+        // --- step3-mtpaint: every channel at once gives the same columns
+        let all = e.mt_clip_overviews(0, e.mt_clips()[0].id, 2, 0.0, 0.25, 8);
+        assert_eq!(all.len(), 32);
+        for (x, y) in all[..16].iter().zip(&ov) {
+            assert!(x == y || (x.is_nan() && y.is_nan()));
+        }
+        assert!(e.mt_clip_overviews(0, 999_999, 2, 0.0, 0.25, 8).iter().all(|v| v.is_nan()));
+        // --- end step3-mtpaint
 
         let dir = std::env::temp_dir().join(format!("af2qt-mix-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

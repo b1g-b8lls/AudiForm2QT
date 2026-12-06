@@ -19,6 +19,7 @@
 #include <QPainterPath>
 #include <QSettings>
 #include <QUrl>
+#include <QVarLengthArray>
 #include <QWheelEvent>
 #include <cmath>
 #include <optional>
@@ -88,6 +89,7 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     });
     auto holdConfetti = [this] { ChromeFx::instance()->hold(this, Skin::confettiOn()); };
     connect(Theme::instance(), &Theme::changed, this, holdConfetti);
+    connect(Theme::instance(), &Theme::changed, this, &MultitrackView::invalidateClips);
     holdConfetti();
     connect(this, &QObject::destroyed, ChromeFx::instance(), [self = static_cast<const void *>(this)] {
         ChromeFx::instance()->hold(self, false);
@@ -101,10 +103,7 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     connect(view, &TimeView::changed, this, qOverload<>(&QWidget::update));
     Session *s = project->session();
     connect(s, &Session::markersChanged, this, qOverload<>(&QWidget::update));
-    connect(s, &Session::positionChanged, this, [this](double t) {
-        m_playhead = t;
-        update();
-    });
+    connect(s, &Session::positionChanged, this, [this](double t) { movePlayhead(t); });
     // While recording onto tracks, the takes grow behind the playhead.
     m_recTick.setInterval(50);
     connect(&m_recTick, &QTimer::timeout, this, qOverload<>(&QWidget::update));
@@ -117,10 +116,8 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     });
     connect(Snapping::instance(), &Snapping::changed, this, qOverload<>(&QWidget::update));
     connect(s, &Session::playingChanged, this, [this](bool on) {
-        if (!on) {
-            m_playhead = -1;
-            update();
-        }
+        if (!on)
+            movePlayhead(-1);
     });
     reload();
 }
@@ -137,7 +134,39 @@ void MultitrackView::reload() {
     for (quint64 c : m_project->clipsShowingLanes())
         m_clipLanes.insert(c, m_project->lanes(Project::clipOwner(c)));
     setScroll(m_scroll); // the content may have shrunk
+    invalidateClips();
+}
+
+void MultitrackView::invalidateClips() {
+    m_layerDirty = true;
     update();
+}
+
+void MultitrackView::movePlayhead(double t) {
+    // Only the strips the playhead leaves and enters are drawn again (the
+    // HUD laser's glow reaches 16 px either side); a page turn while it is
+    // followed redraws everything through the view's change.
+    constexpr int kReach = 18;
+    QRegion r;
+    for (double s : {m_playhead, t})
+        if (s >= 0) {
+            const int x = int(std::lround(timeToX(s)));
+            r += QRect(x - kReach, 0, 2 * kReach, height());
+        }
+    m_playhead = t;
+    if (!r.isEmpty())
+        update(r);
+}
+
+void MultitrackView::resizeEvent(QResizeEvent *e) {
+    m_layerDirty = true;
+    QWidget::resizeEvent(e);
+}
+
+void MultitrackView::changeEvent(QEvent *e) {
+    if (e->type() == QEvent::PaletteChange || e->type() == QEvent::StyleChange || e->type() == QEvent::FontChange)
+        m_layerDirty = true;
+    QWidget::changeEvent(e);
 }
 
 void MultitrackView::setTool(Tool t) {
@@ -146,7 +175,7 @@ void MultitrackView::setTool(Tool t) {
     m_tool = t;
     setCursor(t == Razor ? Qt::CrossCursor : Qt::ArrowCursor);
     Q_EMIT toolChanged(t);
-    update();
+    invalidateClips(); // the clips' handles show with the Move tool only
 }
 
 int MultitrackView::contentHeight() const {
@@ -401,18 +430,27 @@ void MultitrackView::drawClip(QPainter &p, const MtClip &c, const QRectF &r) {
         QColor wave = base.darker(c.selected ? 190 : 160);
         p.setPen(QPen(wave, 1));
         const double laneH = body.height() / chans;
+        // Every channel in one call, each drawn in one batch of lines.
+        const rust::Vec<float> mm = m_project->session()->editor().mt_clip_overviews(
+            static_cast<uint32_t>(std::max(0, int(c.track))), c.id, static_cast<uint32_t>(chans), t0, perCol,
+            static_cast<uint32_t>(cols));
+        const int n = static_cast<int>(mm.size());
+        QVarLengthArray<QLineF, 1024> lines;
         for (int ch = 0; ch < chans; ++ch) {
-            const std::vector<float> mm = m_project->clipOverview(c.id, ch, t0, perCol, cols);
             const double mid = body.top() + laneH * (ch + 0.5);
             const double half = laneH / 2 - 1;
-            for (int k = 0; k < cols && 2 * k + 1 < static_cast<int>(mm.size()); ++k) {
-                const float lo = mm[2 * k], hi = mm[2 * k + 1];
+            const int base0 = ch * cols * 2;
+            lines.clear();
+            for (int k = 0; k < cols && base0 + 2 * k + 1 < n; ++k) {
+                const float lo = mm[base0 + 2 * k], hi = mm[base0 + 2 * k + 1];
                 if (std::isnan(lo))
                     continue;
                 const double x = vis.left() + k + 0.5;
-                p.drawLine(QPointF(x, mid - std::clamp(hi, -1.0f, 1.0f) * half),
-                           QPointF(x, mid - std::clamp(lo, -1.0f, 1.0f) * half - 0.5));
+                lines.append(QLineF(x, mid - std::clamp(hi, -1.0f, 1.0f) * half, x,
+                                    mid - std::clamp(lo, -1.0f, 1.0f) * half - 0.5));
             }
+            if (!lines.isEmpty())
+                p.drawLines(lines.constData(), static_cast<int>(lines.size()));
         }
     }
 
@@ -469,38 +507,24 @@ void MultitrackView::drawClip(QPainter &p, const MtClip &c, const QRectF &r) {
     p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
 }
 
-void MultitrackView::paintEvent(QPaintEvent *) {
-    QPainter p(this);
-    const QPalette &pal = palette();
-    p.fillRect(rect(), pal.color(QPalette::Base));
-    if (!m_project->hasSession()) {
-        Skin::paintLaneArt(p, this, true); // the theme's art behind the lanes (src/chrome/Skin)
+// --- The clip layer ---------------------------------------------------------------------
+
+void MultitrackView::ensureClipLayer() {
+    const qreal dpr = devicePixelRatioF();
+    const LayerKey key{size(), dpr, m_view->start(), m_view->length(), m_scroll};
+    if (!m_layerDirty && key == m_layerKey && !m_clipLayer.isNull())
         return;
-    }
-
-    // Track rows.
-    for (int i = 0; i < m_tracks.size(); ++i) {
-        const MtTrack &t = m_tracks[i];
-        const QRectF row(0, rowTop(i), width(), t.height);
-        if (row.bottom() < 0 || row.top() > height())
-            continue;
-        QColor bg = i % 2 ? pal.color(QPalette::AlternateBase) : pal.color(QPalette::Base);
-        if (t.isBus())
-            bg = bg.darker(108);
-        if (t.selected)
-            bg = bg.darker(104);
-        p.fillRect(row, bg);
-        p.setPen(pal.color(QPalette::Midlight));
-        p.drawLine(row.bottomLeft(), row.bottomRight());
-        if (t.isBus()) {
-            p.setPen(pal.color(QPalette::PlaceholderText));
-            p.drawText(row.adjusted(8, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter,
-                       tr("Bus: route tracks here from their headers or the Mixer"));
-        }
-    }
-
-    // The theme's art behind the clips (src/chrome/Skin).
-    Skin::paintLaneArt(p, this, false);
+    m_layerDirty = false;
+    m_layerKey = key;
+    ++m_layerBuilds;
+    const QSize px = (QSizeF(size()) * dpr).toSize().expandedTo(QSize(1, 1));
+    if (m_clipLayer.size() != px)
+        m_clipLayer = QPixmap(px);
+    m_clipLayer.setDevicePixelRatio(dpr);
+    m_clipLayer.fill(Qt::transparent);
+    QPainter p(&m_clipLayer);
+    p.setFont(font());
+    const QPalette &pal = palette();
 
     // Unfolded tracks: a band per layer under the clips, a line between
     // each and its name at its left (upstream's layers::draw_bands).
@@ -558,6 +582,46 @@ void MultitrackView::paintEvent(QPaintEvent *) {
         drawClip(p, c, r);
         p.restore();
     }
+}
+
+void MultitrackView::paintEvent(QPaintEvent *e) {
+    QPainter p(this);
+    const QPalette &pal = palette();
+    p.fillRect(e->rect(), pal.color(QPalette::Base));
+    if (!m_project->hasSession()) {
+        Skin::paintLaneArt(p, this, true); // the theme's art behind the lanes (src/chrome/Skin)
+        return;
+    }
+
+    // Track rows.
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        const MtTrack &t = m_tracks[i];
+        const QRectF row(0, rowTop(i), width(), t.height);
+        if (!row.adjusted(0, -1, 0, 1).intersects(e->rect()))
+            continue;
+        QColor bg = i % 2 ? pal.color(QPalette::AlternateBase) : pal.color(QPalette::Base);
+        if (t.isBus())
+            bg = bg.darker(108);
+        if (t.selected)
+            bg = bg.darker(104);
+        p.fillRect(row, bg);
+        p.setPen(pal.color(QPalette::Midlight));
+        p.drawLine(row.bottomLeft(), row.bottomRight());
+        if (t.isBus()) {
+            p.setPen(pal.color(QPalette::PlaceholderText));
+            p.drawText(row.adjusted(8, 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter,
+                       tr("Bus: route tracks here from their headers or the Mixer"));
+        }
+    }
+
+    // The theme's art behind the clips (src/chrome/Skin).
+    Skin::paintLaneArt(p, this, false);
+
+    // The clip layer, drawn again only when out of date.
+    ensureClipLayer();
+    const qreal dpr = m_clipLayer.devicePixelRatio();
+    for (const QRect &r : e->region())
+        p.drawPixmap(QRectF(r), m_clipLayer, QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr));
     drawLiveTakes(p);
 
     // The master's row, then every lane shown, over the clips.

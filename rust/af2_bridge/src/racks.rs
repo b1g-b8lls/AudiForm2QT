@@ -333,8 +333,9 @@ impl Editor {
         if r.is_empty() {
             return false;
         }
-        let seg = d.buf().slice(r);
-        let Some(out) = fx::apply_with_data(id, values, (!data.is_empty()).then_some(data), &seg) else { return false };
+        // (The input goes before the result lands: on a long file it is
+        // the size of the file.)
+        let Some(out) = fx::apply_with_data(id, values, (!data.is_empty()).then_some(data), &d.segment(r)) else { return false };
         let name = fx::name(id);
         let changed = self.land_spectral(&name, r, out);
         self.edited(changed)
@@ -779,7 +780,7 @@ impl Editor {
         if r.is_empty() {
             return false;
         }
-        let out = fx::apply_chain(&chain, rack, &d.buf().slice(r));
+        let out = fx::apply_chain(&chain, rack, &d.segment(r));
         let changed = self.land_spectral("Effects Rack", r, out);
         if changed {
             if let Some((c, k)) = self.file_rack_mut() {
@@ -968,6 +969,48 @@ mod tests {
             .map(|i| (0.5 * (std::f64::consts::TAU * 440.0 * i as f64 / rate as f64).sin()) as f32)
             .collect();
         af2_appcore::Doc::new(None, AudioBuffer { rate: rate as u32, channels: vec![ch.clone(), ch] })
+    }
+
+    /// How long, and how much memory at most, edits of a one-hour stereo
+    /// 48 kHz file take (run alone, in release: `cargo test --release
+    /// -p af2_bridge long_file_edits -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn long_file_edits() {
+        fn hwm_mb() -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()))
+                .unwrap_or(0)
+                / 1024
+        }
+        let rate = 48_000usize;
+        let n = rate * 3600;
+        let ch: Vec<f32> = (0..n).map(|i| ((i % 977) as f32 / 977.0 - 0.5) * 0.5).collect();
+        let t = std::time::Instant::now();
+        let mut e = crate::new_editor_for_tests();
+        e.docs.push(af2_appcore::Doc::new(None, AudioBuffer { rate: rate as u32, channels: vec![ch.clone(), ch] }));
+        e.current = Some(0);
+        eprintln!("open: {:?}, peak {} MB", t.elapsed(), hwm_mb());
+        let t = std::time::Instant::now();
+        assert!(e.apply_effect("invert", &[], ""));
+        eprintln!("invert whole: {:?}, peak {} MB", t.elapsed(), hwm_mb());
+        e.set_selection(1800.0, 1805.0);
+        let t = std::time::Instant::now();
+        assert!(e.apply_effect("invert", &[], ""));
+        eprintln!("invert 5 s: {:?}, peak {} MB", t.elapsed(), hwm_mb());
+        // Silence over a minute (an edit through the Doc's general path).
+        e.set_selection(600.0, 660.0);
+        let t = std::time::Instant::now();
+        assert!(e.apply_effect("silence", &[], ""));
+        eprintln!("silence 60 s: {:?}, peak {} MB", t.elapsed(), hwm_mb());
+        assert!(e.undo());
+        let t = std::time::Instant::now();
+        assert!(e.undo());
+        eprintln!("undo: {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        assert!(e.redo());
+        eprintln!("redo: {:?}, peak {} MB", t.elapsed(), hwm_mb());
     }
 
     fn peak(e: &Editor) -> f32 {

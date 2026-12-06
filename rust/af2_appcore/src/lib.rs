@@ -17,6 +17,7 @@ pub mod keymap; // --- shell: keyboard shortcut presets (upstream keymap.rs)
 pub mod layers; // --- multi: unfolded layers (upstream layers.rs)
 pub mod diagnostics;
 mod doc;
+pub mod peaks; // the waveform's min/max pyramid, updated in part after an edit
 pub mod overlap;
 pub mod project;
 pub mod project_midi;

@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QList>
+#include <QPixmap>
 #include <QTimer>
 #include <QWidget>
 
@@ -74,6 +75,14 @@ public:
     static double valueToY(const QRectF &area, const MtLane &l, double v);
     static double yToValue(const QRectF &area, const MtLane &l, double y);
 
+    // The clip layer (layer bands, clips and their audio) is drawn once
+    // into a picture and kept until something it shows changes; the
+    // playhead, selection, lanes and the rest are drawn over it. Marks it
+    // for drawing again (an edit to the session does this through reload).
+    void invalidateClips();
+    // How many times the clip layer has been drawn (tests).
+    quint64 clipLayerBuilds() const { return m_layerBuilds; }
+
 Q_SIGNALS:
     void scrolled(int px);
     void toolChanged(MultitrackView::Tool tool);
@@ -94,6 +103,8 @@ protected:
     void dragMoveEvent(QDragMoveEvent *) override;
     void dropEvent(QDropEvent *) override;
     void leaveEvent(QEvent *) override;
+    void resizeEvent(QResizeEvent *) override;
+    void changeEvent(QEvent *) override;
 
 private:
     enum class Hit { None, Body, LeftEdge, RightEdge, FadeIn, FadeOut, Gain, LanePoint, LaneLine };
@@ -120,6 +131,23 @@ private:
     HitResult hitTest(const QPointF &p) const;
     Qt::CursorShape cursorFor(const HitResult &h) const;
     void drawClip(QPainter &p, const MtClip &c, const QRectF &r);
+    // Draws the clip layer again when it is out of date.
+    void ensureClipLayer();
+    // The playhead to `t` (-1: none): only the strips it leaves and enters
+    // are drawn again.
+    void movePlayhead(double t);
+    // What the clip layer was drawn for; any difference draws it again.
+    struct LayerKey {
+        QSize size;
+        qreal dpr = 0;
+        double start = 0, length = 0;
+        int scroll = 0;
+        bool operator==(const LayerKey &) const = default;
+    };
+    QPixmap m_clipLayer;
+    LayerKey m_layerKey;
+    bool m_layerDirty = true;
+    quint64 m_layerBuilds = 0;
 
     Project *m_project;
     TimeView *m_view;

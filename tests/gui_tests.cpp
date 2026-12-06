@@ -38,6 +38,7 @@
 
 #include <QDropEvent>
 #include <QElapsedTimer> // --- step2-open
+#include <QScreen> // --- step3-mtpaint
 #include <QRegularExpression> // --- step2-open
 #include <QMimeData>
 #include <QSlider>
@@ -5298,6 +5299,89 @@ private Q_SLOTS:
         QVERIFY(!running());
     }
     // --- end step2-jobs
+    // --- step3-mtpaint: the Multitrack's clip layer is kept until what it shows changes
+    void multitrackClipLayerFollowsEdits() {
+        multitrackWithClip();
+        QTest::qWait(50); // the window settles
+        MultitrackView *v = lanes();
+        auto img = [v] { return v->grab().toImage(); };
+        // What the kept layer shows is what drawing it afresh shows.
+        auto matchesFresh = [&] {
+            const QImage kept = img();
+            v->invalidateClips();
+            return kept == img();
+        };
+        const QImage before = img();
+        const quint64 b0 = v->clipLayerBuilds();
+        QCOMPARE(img(), before);
+        QCOMPARE(v->clipLayerBuilds(), b0); // nothing changed: not drawn again
+
+        // The playhead goes over the layer without drawing it again, and
+        // only its strips are repainted on screen.
+        Q_EMIT s()->positionChanged(5.0);
+        QApplication::processEvents();
+        Q_EMIT s()->positionChanged(7.0);
+        QApplication::processEvents();
+        const QImage withHead = img();
+        QCOMPARE(v->clipLayerBuilds(), b0);
+        QVERIFY(withHead != before);
+        const QPoint o = v->mapTo(v->window(), QPoint(0, 0));
+        // On screen (the window's backing store): the strip it left is clean.
+        const QImage onScreen =
+            v->screen()->grabWindow(v->window()->winId(), o.x(), o.y(), v->width(), v->height()).toImage();
+        // (Only the strip it left: the HUD laser's spark moves with time.)
+        if (!onScreen.isNull() && onScreen.size() == withHead.size()) {
+            const QRect left(int(std::lround(v->timeToX(5.0))) - 18, 0, 36, v->height());
+            QCOMPARE(onScreen.copy(left).convertToFormat(QImage::Format_RGB32),
+                     withHead.copy(left).convertToFormat(QImage::Format_RGB32));
+        }
+        Q_EMIT s()->playingChanged(false);
+        QCOMPARE(img(), before);
+        QCOMPARE(v->clipLayerBuilds(), b0);
+
+        // A clip moved: drawn again, where it now is.
+        const double start0 = pr()->clips().value(0).start;
+        drag(v, at(2.0, 0), at(4.0, 0));
+        QVERIFY(pr()->clips().value(0).start > start0 + 1.5);
+        QVERIFY(img() != before);
+        quint64 b = v->clipLayerBuilds();
+        QVERIFY(b > b0);
+        QVERIFY(matchesFresh());
+
+        // Trimmed (its right end pulled in a second).
+        const MtClip c = pr()->clips().value(0);
+        QImage last = img();
+        drag(v, at(c.end() - 0.02, 0), at(c.end() - 1.0, 0));
+        QVERIFY(pr()->clips().value(0).length < c.length - 0.5);
+        QVERIFY(img() != last);
+        QVERIFY(v->clipLayerBuilds() > b);
+        QVERIFY(matchesFresh());
+
+        // Zoom and scroll in time.
+        for (auto range : {std::pair{0.0, 20.0}, std::pair{2.0, 12.0}}) {
+            b = v->clipLayerBuilds();
+            last = img();
+            m_win->multitrack()->timeView()->setRange(range.first, range.second);
+            QApplication::processEvents();
+            QVERIFY(img() != last);
+            QVERIFY(v->clipLayerBuilds() > b);
+            QVERIFY(matchesFresh());
+        }
+
+        // The selection, the tool (its handles) and the track height.
+        pr()->selectClip(-1);
+        QVERIFY(matchesFresh());
+        last = img();
+        v->setTool(MultitrackView::Razor);
+        QVERIFY(img() != last);
+        QVERIFY(matchesFresh());
+        v->setTool(MultitrackView::Move);
+        last = img();
+        pr()->setHeight(pr()->tracks().value(0).id, 200);
+        QVERIFY(img() != last);
+        QVERIFY(matchesFresh());
+    }
+    // --- end step3-mtpaint
 };
 
 QTEST_MAIN(GuiTests)

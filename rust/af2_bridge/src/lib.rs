@@ -1370,6 +1370,12 @@ mod ffi {
         /// (min, max) per column of a clip's channel as heard, over
         /// timeline seconds; NaN outside the clip.
         fn mt_clip_overview(&self, clip: u64, ch: u32, t0: f64, per_col: f64, columns: u32) -> Vec<f32>;
+        // --- step3-mtpaint
+        /// The same for channels 0..channels one after another; `track` is
+        /// the clip's track index (ClipInfo's), where it is looked for first.
+        fn mt_clip_overviews(&self, track: u32, clip: u64, channels: u32, t0: f64, per_col: f64, columns: u32)
+            -> Vec<f32>;
+        // --- end step3-mtpaint
         /// Each track's output peak since the last call (after its fader).
         /// Per track, by index: its rack's input and output peaks, and the
         /// output after the fader (three values each).

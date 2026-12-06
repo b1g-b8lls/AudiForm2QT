@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use af2_core::{AudioBuffer, History, Marker, Range};
-use af2_dsp::peaks::Peaks;
+use crate::peaks::Peaks;
 
 use af2_dsp::spectral_edit::{edit_channel, Action};
 use af2_upstream_app::undo_audio::Before;
@@ -279,16 +279,25 @@ impl Doc {
     /// Replaces the audio as one undo step named `label`.
     pub fn set_buffer(&mut self, label: &str, buf: AudioBuffer) {
         let buf = Arc::new(buf);
-        let before = Snapshot {
-            audio: Before::of(&self.buf, &buf),
-            markers: self.markers.clone(),
-            mask: self.channel_mask,
+        let audio = Before::of(&self.buf, &buf);
+        // What the undo step found changed, when the length stays: only
+        // that part of the waveform's pyramid is made again.
+        let n = buf.frames();
+        let changed = match &audio {
+            Before::Same => Some(Range::new(0, 0)),
+            Before::Span { at, tail, part }
+                if self.buf.frames() == n && at + part.frames() + tail == n && self.buf.num_channels() == buf.num_channels() =>
+            {
+                Some(Range::new(*at, n - tail))
+            }
+            _ => None,
         };
+        let before = Snapshot { audio, markers: self.markers.clone(), mask: self.channel_mask };
         self.history.push(label, before);
         self.trim_history_to(UNDO_BUDGET);
         self.redo_labels.clear();
         self.buf = buf;
-        self.after_change();
+        self.after_change_in(changed);
     }
 
     /// Forgets the oldest undo steps while the history holds more audio
@@ -332,15 +341,31 @@ impl Doc {
         self.channel_mask.filter(|m| n > 2 && m.count_ones() as usize == n)
     }
 
-    fn after_change(&mut self) {
+    /// After the audio changed; when only frames `changed` differ (the
+    /// length the same), only their part of the waveform's pyramid is made
+    /// again.
+    fn after_change_in(&mut self, changed: Option<Range>) {
         self.chans = self.chans.fit(self.buf.num_channels());
-        self.peaks = Arc::new(Peaks::build(&self.buf));
+        match changed {
+            Some(r) => Arc::make_mut(&mut self.peaks).update(&self.buf, r),
+            None => self.peaks = Arc::new(Peaks::build(&self.buf)),
+        }
         self.dirty = true;
         self.version += 1;
         let d = self.duration();
         self.cursor = self.cursor.min(d);
         if let Some((a, b)) = self.sel {
             self.set_selection(a, b);
+        }
+    }
+
+    /// Frames `r` to read: the audio itself when `r` is all of it (a
+    /// long file isn't copied to be read), else a copy of them.
+    pub fn segment(&self, r: Range) -> std::borrow::Cow<'_, AudioBuffer> {
+        if r.start == 0 && r.end >= self.buf.frames() {
+            std::borrow::Cow::Borrowed(&*self.buf)
+        } else {
+            std::borrow::Cow::Owned(self.buf.slice(r))
         }
     }
 
@@ -558,6 +583,13 @@ impl Doc {
     fn land_effect(&mut self, label: &str, r: Range, out: AudioBuffer) -> bool {
         let out = self.chans.fit_len(out, r.len());
         let new_len = out.frames();
+        if new_len == r.len() && !r.is_empty() && out.num_channels() == self.buf.num_channels() && out.rate == self.buf.rate {
+            self.land_same_length(label, r, out);
+            if self.sel.is_some() {
+                self.set_selection(self.secs(r.start), self.secs(r.end));
+            }
+            return true;
+        }
         let mut b = (*self.buf).clone();
         b.replace(r, &out);
         let before = self.markers.clone();
@@ -571,7 +603,37 @@ impl Doc {
         true
     }
 
+    /// [`Doc::land_effect`] for a result as long as the frames it replaces
+    /// (most effects): on a long file, nothing is compared, cut or
+    /// inserted. The whole file takes `out` as it is (the old audio kept
+    /// for undo, shared); a part of it is copied in over a copy of the
+    /// file, the undo step keeps only that part, and only its part of the
+    /// waveform's pyramid is made again. The channels switched off keep
+    /// their audio, as [`Doc::set_buffer_on`].
+    fn land_same_length(&mut self, label: &str, r: Range, out: AudioBuffer) {
+        let n = self.buf.frames();
+        let label = format!("{label}{}", self.chans.edit_suffix());
+        let (audio, new, changed) = if r.start == 0 && r.end == n {
+            (Before::Whole(self.buf.clone()), self.chans.merge(&self.buf, out), None)
+        } else {
+            let mut b = copy_buffer(&self.buf);
+            for (k, (ch, o)) in b.channels.iter_mut().zip(&out.channels).enumerate() {
+                if self.chans.is_on(k) {
+                    ch[r.start..r.end].copy_from_slice(o);
+                }
+            }
+            let part = Arc::new(self.buf.slice(r));
+            (Before::Span { at: r.start, tail: n - r.end, part }, b, Some(r))
+        };
+        self.history.push(&label, Snapshot { audio, markers: self.markers.clone(), mask: self.channel_mask });
+        self.trim_history_to(UNDO_BUDGET);
+        self.redo_labels.clear();
+        self.buf = Arc::new(new);
+        self.after_change_in(changed);
+    }
+
     // --- Effects and a spectral selection (upstream's spectral_select.rs) --
+
 
     /// The spectral selection effects keep to: its shapes, while the
     /// spectral display is open and the selection selects something.
@@ -677,17 +739,39 @@ impl Doc {
     fn step(&mut self, undo: bool) -> bool {
         let (now, marks, mask) = (self.buf.clone(), self.markers.clone(), self.channel_mask);
         let f = |s: Snapshot| {
-            let (b, keep) = s.audio.restore(&now);
-            (Snapshot { audio: keep, markers: marks, mask }, (b, s.markers, s.mask))
+            // A step that kept a part of the same length: only that part
+            // of the waveform's pyramid changes.
+            let n = now.frames();
+            let (b, keep, changed) = match s.audio {
+                // The same length: the file copied (side by side) and the
+                // part put back over it; only that part's pyramid changes.
+                Before::Span { at, tail, part }
+                    if at + part.frames() + tail == n && part.num_channels() == now.num_channels() =>
+                {
+                    let r = Range::new(at, n - tail);
+                    let keep = Before::Span { at, tail, part: Arc::new(now.slice(r)) };
+                    let mut b = copy_buffer(&now);
+                    for (ch, p) in b.channels.iter_mut().zip(&part.channels) {
+                        ch[r.start..r.end].copy_from_slice(p);
+                    }
+                    (Arc::new(b), keep, Some(r))
+                }
+                other => {
+                    let (b, keep) = other.restore(&now);
+                    (b, keep, None)
+                }
+            };
+            (Snapshot { audio: keep, markers: marks, mask }, (b, s.markers, s.mask, changed))
         };
         let step = if undo { self.history.undo_with(f) } else { self.history.redo_with(f) };
-        let Some((b, m, k)) = step else {
+        let Some((b, m, k, changed)) = step else {
             return false;
         };
+        let changed = changed.filter(|_| b.frames() == self.buf.frames() && b.num_channels() == self.buf.num_channels());
         self.buf = b;
         self.markers = m;
         self.channel_mask = k;
-        self.after_change();
+        self.after_change_in(changed);
         true
     }
 
@@ -725,6 +809,32 @@ impl Doc {
         self.path = Some(path);
         self.dirty = false;
     }
+}
+
+/// A copy of `b`, made side by side on a long file: copying a file of an
+/// hour takes most of an edit's time otherwise (the new memory is the
+/// slow part, and threads touch it in parallel).
+fn copy_buffer(b: &AudioBuffer) -> AudioBuffer {
+    const PARALLEL: usize = 4 << 20;
+    if b.frames() < PARALLEL {
+        return b.clone();
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8);
+    let channels = b
+        .channels
+        .iter()
+        .map(|src| {
+            let mut v = vec![0.0f32; src.len()];
+            let chunk = src.len().div_ceil(threads);
+            std::thread::scope(|sc| {
+                for (d, s) in v.chunks_mut(chunk).zip(src.chunks(chunk)) {
+                    sc.spawn(move || d.copy_from_slice(s));
+                }
+            });
+            v
+        })
+        .collect();
+    AudioBuffer { rate: b.rate, channels }
 }
 
 #[cfg(test)]
@@ -1000,6 +1110,55 @@ mod tests {
         assert_eq!(d.frames(), 12);
         assert_eq!(left(&d)[9], 1.0, "9.5 clamped to full scale");
         assert_eq!(left(&d)[11], 0.5);
+    }
+
+    #[test]
+    fn a_same_length_effect_lands_in_part_and_steps_back_exactly() {
+        // Long enough for the parallel copy and the partial pyramid.
+        let n = 5_000_000;
+        let mut b = AudioBuffer::new(48_000, 2, n);
+        for (k, c) in b.channels.iter_mut().enumerate() {
+            for (i, v) in c.iter_mut().enumerate() {
+                *v = ((i * (7 + k)) % 1000) as f32 / 2000.0;
+            }
+        }
+        let mut d = Doc::new(None, b);
+        let orig = d.buf().clone();
+        let peaks_of = |d: &Doc| -> Vec<(f32, f32)> {
+            (0..2).flat_map(|ch| [(0, n), (1_000_000, 1_200_000), (1_099_000, 1_101_000)].map(|(a, b)| d.min_max(ch, a, b))).collect()
+        };
+        // An effect over a part, the right channel switched off.
+        d.chans = d.chans.toggle(1);
+        let r = Range::new(1_050_000, 1_100_000);
+        let mut out = d.buf().slice(r);
+        for c in &mut out.channels {
+            for v in c.iter_mut() {
+                *v = 0.9;
+            }
+        }
+        assert!(d.land_fx("Test", r, out));
+        assert!(d.undo_label().unwrap().starts_with("Test"));
+        assert!(d.buf().channels[0][r.start..r.end].iter().all(|v| *v == 0.9));
+        assert_eq!(d.buf().channels[1], orig.channels[1], "the channel switched off kept its audio");
+        assert_eq!(d.buf().channels[0][..r.start], orig.channels[0][..r.start]);
+        assert!(d.history_bytes() < 2 * 4 * 60_000, "only the part kept: {}", d.history_bytes());
+        // The pyramid, updated in part, reads as a fresh one would.
+        assert_eq!(peaks_of(&d), peaks_of(&Doc::new(None, (**d.buf()).clone())));
+        let edited = d.buf().clone();
+        d.undo();
+        assert_eq!(d.buf().channels, orig.channels);
+        assert_eq!(peaks_of(&d), peaks_of(&Doc::new(None, (*orig).clone())));
+        d.redo();
+        assert_eq!(d.buf().channels, edited.channels);
+        // The whole file: the old audio kept whole for undo.
+        d.chans = d.chans.toggle(1);
+        let all = Range::new(0, n);
+        let mut out = d.buf().slice(all);
+        out.channels[0][7] = -1.0;
+        assert!(d.land_fx("All", all, out));
+        assert_eq!(d.buf().channels[0][7], -1.0);
+        d.undo();
+        assert_eq!(d.buf().channels, edited.channels);
     }
 
     #[test]
