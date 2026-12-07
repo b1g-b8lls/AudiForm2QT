@@ -76,10 +76,11 @@ public:
     // An .audarc unpacked beside it: the session file to open ("" when it
     // can't be, after saying why).
     QString unpackArchive(const QString &path);
-    // Session files among paths dropped on track row `row` at `t` go in as
-    // session clips (the first on that track, the rest on new tracks);
-    // the rest are returned.
-    QStringList takeDroppedSessions(const QStringList &paths, int row, double t);
+    // Session files among `paths` go in as session clips, one per track
+    // from `row` as the drop's ghosts show (upstream's split_drop); the
+    // rest are returned, with the row they land from in `audioRow` (-1:
+    // new tracks).
+    QStringList takeDroppedSessions(const QStringList &paths, int row, double t, int *audioRow = nullptr);
     // A session clip's session, opened (true); false for other clips.
     bool openClipSession(quint64 clip);
     bool isSessionClip(quint64 clip) const;

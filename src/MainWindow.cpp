@@ -373,7 +373,9 @@ MainWindow::MainWindow(QWidget *parent)
                 for (const rust::String &p : found.sessions)
                     paths << QString::fromUtf8(p.data(), static_cast<qsizetype>(p.size()));
                 // --- sessions: session files go in as session clips (upstream linked.rs)
-                SessionFiles::of(this)->takeDroppedSessions(paths, row, t);
+                // Sessions first, one per track; the audio from the lane after them.
+                if (!paths.isEmpty())
+                    SessionFiles::of(this)->takeDroppedSessions(paths, row, t, &row);
                 // --- end sessions
                 QList<int> docs;
                 for (const rust::String &r : found.audio) {

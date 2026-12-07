@@ -80,6 +80,24 @@ pub fn layout_drop(lengths: &[f64], audio: &[bool], target: Option<usize>, at: f
 
 /// A track name from a file name: no extension, and no leading speaker
 /// number ("1-name.flac" becomes "name"); upstream's `strip_speaker_number`.
+/// A drop with session files in it: they go first, one per track as
+/// [`layout_drop`] lays files without Alt (a session's length is known
+/// only once its mix is rendered), and the audio files follow from the
+/// lane after them. Returns the sessions' lanes and the target for the
+/// audio (None: new tracks after the sessions' own). Upstream's
+/// `sessions::split_drop` (AudiFormer/AudiForm2#27).
+pub fn split_drop(sessions: usize, audio: &[bool], target: Option<usize>) -> (Vec<Lane>, Option<usize>) {
+    let mut lanes: Vec<Lane> = layout_drop(&vec![0.0; sessions + 1], audio, target, 0.0, false)
+        .into_iter()
+        .map(|p| p.lane)
+        .collect();
+    let next = match lanes.pop() {
+        Some(Lane::Track(i)) => Some(i),
+        _ => None,
+    };
+    (lanes, next)
+}
+
 pub fn strip_speaker_number(file_name: &str) -> String {
     let stem = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or(file_name);
     let digits = stem.bytes().take_while(u8::is_ascii_digit).count();
@@ -220,6 +238,25 @@ impl Editor {
                 Lane::New(k) => ffi::DropPlace { track: -1, new_track: k as i32, start: p.start },
             })
             .collect()
+    }
+
+    /// [`split_drop`] over the open session's tracks: where `sessions`
+    /// session files go (start 0), and the track row the audio starts on
+    /// (-1: new tracks after the sessions' own).
+    pub(crate) fn mt_split_drop(&self, sessions: u32, target: i32) -> ffi::DropSplit {
+        let audio = self.track_takes_audio();
+        let target = usize::try_from(target).ok().filter(|&t| t < audio.len());
+        let (lanes, next) = split_drop(sessions as usize, &audio, target);
+        ffi::DropSplit {
+            sessions: lanes
+                .into_iter()
+                .map(|l| match l {
+                    Lane::Track(i) => ffi::DropPlace { track: i as i32, new_track: -1, start: 0.0 },
+                    Lane::New(k) => ffi::DropPlace { track: -1, new_track: k as i32, start: 0.0 },
+                })
+                .collect(),
+            audio_track: next.map_or(-1, |i| i as i32),
+        }
     }
 
     /// Places open files `docs` as [`layout_drop`] lays them out, new
@@ -374,6 +411,24 @@ mod tests {
             let p = layout_drop(&[4.0], &[true], Some(0), -2.0, alt);
             assert_eq!(p, [Placement { lane: Lane::Track(0), start: 0.0 }]);
         }
+    }
+
+    #[test]
+    fn session_files_take_the_first_lanes_and_audio_follows() {
+        // Tracks: audio, bus, audio, audio.
+        let audio = [true, false, true, true];
+        let (lanes, next) = split_drop(1, &audio, Some(0));
+        assert_eq!(lanes, [Lane::Track(0)]);
+        assert_eq!(next, Some(2), "the audio starts on the next audio track");
+        let (lanes, next) = split_drop(2, &audio, Some(2));
+        assert_eq!(lanes, [Lane::Track(2), Lane::Track(3)]);
+        assert_eq!(next, None, "then new tracks");
+        let (lanes, next) = split_drop(2, &audio, None);
+        assert_eq!(lanes, [Lane::New(0), Lane::New(1)]);
+        assert_eq!(next, None);
+        let (lanes, next) = split_drop(0, &audio, Some(0));
+        assert!(lanes.is_empty());
+        assert_eq!(next, Some(0), "no sessions: the audio lands as before");
     }
 
     #[test]

@@ -5036,6 +5036,45 @@ private Q_SLOTS:
         QCOMPARE(pr()->undoLabel(), QStringLiteral("Insert Session as Clip"));
         QVERIFY(QFileInfo(m_dir.filePath("linked/Linked Sessions")).isDir());
     }
+
+    // A session file and an audio file dropped together: the session first,
+    // on the track under the pointer, the audio on the next audio track, as
+    // the ghosts show (upstream's split_drop) — not both on the same track.
+    void sessionsMixedDropLandsAsGhosts() {
+        multitrackWithClip();
+        QDir().mkpath(m_dir.filePath("mixed"));
+        const QString inner = m_dir.filePath("mixed/Inner.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(inner, &err), qPrintable(err));
+        pr()->newSession();
+        QVERIFY2(pr()->save(m_dir.filePath("mixed/Host.audfrm"), &err), qPrintable(err));
+        QVERIFY(pr()->tracks().size() >= 2);
+        QVERIFY(!pr()->tracks()[0].isBus() && !pr()->tracks()[0].isMidi());
+        QVERIFY(!pr()->tracks()[1].isBus() && !pr()->tracks()[1].isMidi());
+        m_win->multitrack()->timeView()->setRange(0, 10);
+        QApplication::processEvents();
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(inner), QUrl::fromLocalFile(m_wav)});
+        const QPointF p = at(2.0, 0);
+        auto enter = dragEvent<QDragEnterEvent>(p, &mime);
+        QApplication::sendEvent(lanes(), &enter);
+        QVERIFY(enter.isAccepted());
+        auto move = dragEvent<QDragMoveEvent>(p, &mime);
+        QApplication::sendEvent(lanes(), &move);
+        const QList<MultitrackView::Ghost> g = lanes()->dropGhosts();
+        QCOMPARE(g.size(), 2);
+        QCOMPARE(g[0].name, QStringLiteral("Inner.audfrm"));
+        QCOMPARE(g[0].track, 0);
+        QCOMPARE(g[1].track, 1);
+        QDropEvent drop(p, Qt::CopyAction, &mime, Qt::LeftButton, {});
+        QApplication::sendEvent(lanes(), &drop);
+        QVERIFY(QTest::qWaitFor([&] { return pr()->clips().size() == 2; }, 20000));
+        int sessionTrack = 99, audioTrack = 99;
+        for (const MtClip &c : pr()->clips())
+            (SessionFiles::of(m_win)->isSessionClip(c.id) ? sessionTrack : audioTrack) = c.track;
+        QCOMPARE(sessionTrack, 0);
+        QCOMPARE(audioTrack, 1);
+    }
     // --- end sessions
 
     // --- p2-tmpl: File > Save as Session Template (upstream sessions.rs

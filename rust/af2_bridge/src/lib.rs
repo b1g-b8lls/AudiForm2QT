@@ -2602,6 +2602,13 @@ mod ffi {
         start: f64,
     }
 
+    /// Where dropped session files go, and the track row the audio
+    /// starts on (-1: new tracks after the sessions' own).
+    struct DropSplit {
+        sessions: Vec<DropPlace>,
+        audio_track: i32,
+    }
+
     extern "Rust" {
         /// The files being dragged: read in the background (length, then
         /// a picture of the sound); any other still being read stops.
@@ -2623,6 +2630,9 @@ mod ffi {
         /// Places open files as mt_layout_drop lays them out, new tracks
         /// made as needed, as one undo step.
         fn mt_place_docs(self: &mut Editor, docs: &[u32], target: i32, at: f64, alt: bool) -> bool;
+        /// Upstream's split_drop over the session's tracks: session files
+        /// first, one per track, then the audio from the lane after them.
+        fn mt_split_drop(self: &Editor, sessions: u32, target: i32) -> DropSplit;
         /// An open file's sound in `buckets` (min, max) pairs.
         fn mt_doc_peek(self: &Editor, doc: u32, buckets: u32) -> Vec<f32>;
         /// The open file read from `path`, or -1.

@@ -1530,28 +1530,44 @@ QList<MultitrackView::Ghost> MultitrackView::dropGhosts() const {
     // new track (SessionFiles::insertParkedSession).
     int sessionNew = 0;
     QList<double> lengths;
-    QList<int> files;
+    QList<int> files, sessionFiles;
     for (int i = 0; i < m_dragItems.size(); ++i) {
         const DragItem &it = m_dragItems[i];
-        if (it.parked >= 0 || it.session) {
-            // Session files: the first on the track under the pointer, the
-            // rest on new tracks (SessionFiles::takeDroppedSessions).
-            const bool here = target >= 0 && (it.session ? sessionNew == 0 && out.isEmpty()
-                                                          : !m_tracks[target].isBus() && !m_tracks[target].isMidi());
+        if (it.parked >= 0) {
+            const bool here = target >= 0 && !m_tracks[target].isBus() && !m_tracks[target].isMidi();
             if (here)
                 place(i, target, -1, t);
             else
                 place(i, -1, sessionNew++, t);
             continue;
         }
+        if (it.session) {
+            sessionFiles << i;
+            continue;
+        }
         files << i;
         lengths << (it.known ? it.seconds : nominal);
+    }
+    // Session files first, one per track; the audio from the lane after
+    // them (SessionFiles::takeDroppedSessions, upstream's split_drop).
+    int audioTarget = target;
+    if (!sessionFiles.isEmpty()) {
+        const af2::DropSplit split =
+            m_project->session()->editor().mt_split_drop(static_cast<quint32>(sessionFiles.size()), target);
+        for (qsizetype k = 0; k < sessionFiles.size() && k < static_cast<qsizetype>(split.sessions.size()); ++k) {
+            const af2::DropPlace &pl = split.sessions[static_cast<size_t>(k)];
+            if (pl.track >= 0)
+                place(sessionFiles[k], pl.track, -1, t);
+            else
+                place(sessionFiles[k], -1, sessionNew++, t);
+        }
+        audioTarget = split.audio_track;
     }
     if (files.isEmpty())
         return out;
     std::vector<double> lv(lengths.begin(), lengths.end());
     const rust::Vec<af2::DropPlace> places = m_project->session()->editor().mt_layout_drop(
-        rust::Slice<const double>(lv.data(), lv.size()), target, t, m_dragAlt);
+        rust::Slice<const double>(lv.data(), lv.size()), audioTarget, t, m_dragAlt);
     for (size_t i = 0; i < places.size() && i < static_cast<size_t>(files.size()); ++i)
         place(files[static_cast<qsizetype>(i)], places[i].track, places[i].track >= 0 ? -1 : places[i].new_track + sessionNew,
               places[i].start);

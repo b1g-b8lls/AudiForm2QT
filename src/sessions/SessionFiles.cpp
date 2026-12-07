@@ -504,21 +504,30 @@ void SessionFiles::insertParkedSession(int index, quint64 track, double at) {
 }
 // --- end p2-sess
 
-QStringList SessionFiles::takeDroppedSessions(const QStringList &paths, int row, double t) {
-    QStringList rest;
-    const QList<MtTrack> tracks = m_project->tracks();
-    int k = 0;
+QStringList SessionFiles::takeDroppedSessions(const QStringList &paths, int row, double t, int *audioRow) {
+    QStringList rest, sessions;
     for (const QString &p : paths) {
         const QByteArray b = p.toUtf8();
-        if (!m_project->hasSession() || !m_session->editor().sess_is_session_file(rs(b))) {
+        if (m_project->hasSession() && m_session->editor().sess_is_session_file(rs(b)))
+            sessions << p;
+        else
             rest << p;
-            continue;
-        }
-        // Several at once: each on its own new track after the first.
-        const quint64 track = k == 0 && row >= 0 && row < tracks.size() ? tracks[row].id : 0;
-        insertSessionClip(p, track, t);
-        ++k;
     }
+    if (audioRow)
+        *audioRow = row;
+    if (sessions.isEmpty())
+        return rest;
+    // Session files first, one per track (the track under the pointer, the
+    // audio tracks below it, then new tracks); the audio follows from the
+    // lane after them (upstream's split_drop, AudiFormer/AudiForm2#27).
+    const QList<MtTrack> tracks = m_project->tracks();
+    const af2::DropSplit split = m_session->editor().mt_split_drop(static_cast<quint32>(sessions.size()), row);
+    for (qsizetype k = 0; k < sessions.size(); ++k) {
+        const int on = k < static_cast<qsizetype>(split.sessions.size()) ? split.sessions[static_cast<size_t>(k)].track : -1;
+        insertSessionClip(sessions[k], on >= 0 && on < tracks.size() ? tracks[on].id : 0, t);
+    }
+    if (audioRow)
+        *audioRow = split.audio_track;
     return rest;
 }
 
