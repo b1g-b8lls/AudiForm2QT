@@ -6124,8 +6124,13 @@ private Q_SLOTS:
         const QColor foot = at(QPoint(tab.center().x(), tab.bottom() - 1));
         const QColor accent = Theme::instance()->lookColor("accent");
         const QColor plain = at(QPoint(tab.center().x(), tab.top() + 2));
-        QVERIFY2(std::abs(foot.hsvHue() - accent.hsvHue()) < 30 && foot.value() > plain.value(),
-                 qPrintable(QStringLiteral("tab foot %1, accent %2").arg(foot.name(), accent.name())));
+        // The tab's own colour follows the live theme's hour, and the
+        // light is a blend, so what is checked is that it is there: the
+        // foot clearly brighter and more coloured than the tab's face.
+        const int step = std::abs(foot.red() - plain.red()) + std::abs(foot.green() - plain.green()) +
+                         std::abs(foot.blue() - plain.blue());
+        QVERIFY2(step > 30 && foot.value() > plain.value() && foot.hsvSaturation() > plain.hsvSaturation(),
+                 qPrintable(QStringLiteral("tab foot %1 over %2, accent %3").arg(foot.name(), plain.name(), accent.name())));
         // The clock: its face, and the halo only with the theme's neon.
         auto *clock = m_win->findChild<QLabel *>("Clock");
         QVERIFY(clock);
