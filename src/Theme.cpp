@@ -56,6 +56,23 @@ QList<Theme::Entry> Theme::list() const {
     return out;
 }
 
+QList<double> Theme::hues(bool *own) const {
+    const rust::Vec<float> h = af2::theme_hues(Utf8(dataDir()), Utf8(m_name));
+    if (own)
+        *own = h.size() >= 4 && h[3] > 0.5f;
+    if (h.size() < 3)
+        return {};
+    return {h[0], h[1], h[2]};
+}
+
+void Theme::setHues(const QList<double> &hues) {
+    std::vector<float> v;
+    for (double x : hues)
+        v.push_back(static_cast<float>(x));
+    af2::theme_set_hues(Utf8(dataDir()), Utf8(m_name), rust::Slice<const float>(v.data(), v.size()));
+    apply(m_name);
+}
+
 bool Theme::apply(const QString &requested) {
     // Skin: a live theme (or Mall Pastel '95 held at a phase) is applied
     // blended for the sky now (src/chrome/LiveTheme).

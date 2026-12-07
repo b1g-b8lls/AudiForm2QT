@@ -16,11 +16,24 @@ fn rgb(c: Rgb) -> u32 {
     (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32
 }
 
-fn find(data: &str, name: &str) -> Option<Theme> {
+/// Theme `name` as made (a live one blended for the sky now, live.rs).
+pub(crate) fn find_plain(data: &str, name: &str) -> Option<Theme> {
     let all = load_all(&user_dir(Path::new(data)));
     let t = all.iter().find(|t| t.name == name)?.clone();
-    // A live theme blended for the sky now (live.rs).
     Some(crate::live::as_shown(t, &all))
+}
+
+/// Theme `name` as shown: in the user's own hues for it, when saved
+/// (View > Theme Colors). The System theme keeps the desktop's.
+fn find(data: &str, name: &str) -> Option<Theme> {
+    let t = find_plain(data, name)?;
+    if is_system(&t) {
+        return Some(t);
+    }
+    Some(match crate::props::load_hues(data, name) {
+        Some(h) => t.with_hues(&h),
+        None => t,
+    })
 }
 
 /// Every theme, in upstream's groups ("" for the first, unheaded group).

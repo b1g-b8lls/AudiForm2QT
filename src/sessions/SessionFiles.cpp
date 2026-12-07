@@ -411,8 +411,8 @@ QString SessionFiles::askSaveSessionPath(bool otio) {
             : QFileInfo(m_project->path()).absolutePath();
     // New sessions save as the Session Media preference says; a session
     // keeps its own kind.
-    const bool pack = m_project->path().isEmpty() ? QSettings().value("prefs/onefile", false).toBool()
-                                                  : m_project->path().endsWith(".audpack", Qt::CaseInsensitive);
+    // (Session Properties may have switched it: Project::storage.)
+    const bool pack = m_project->storage() == QLatin1String("audpack");
     const QString folderKind = tr("Audiform session, audio in its folder (*.audfrm)");
     const QString packKind = tr("One-file session, audio inside (*.audpack)");
     const QString otioKind = tr("OpenTimelineIO (*.otio), a copy");

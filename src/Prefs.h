@@ -24,6 +24,14 @@ public:
     static bool hoverFreq();
     static bool exclusiveSolo();
     static bool clipTails();
+    // View > Multitrack > Enable Clip Keyframe Editing: every audio clip
+    // shows its volume and pan lines (upstream's clip_lines, on).
+    static bool clipKeyframes();
+    static void setClipKeyframes(bool on);
+    // View > MIDI Velocity on Clips: MIDI clips show their notes'
+    // velocities (upstream's midi_velocity_lines, off).
+    static bool midiVelocityLines();
+    static void setMidiVelocityLines(bool on);
     static bool autoCrossfade();
     static bool linkCrossfades();
     static bool askBeforeSave();

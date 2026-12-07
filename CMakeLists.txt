@@ -93,6 +93,7 @@ qt_add_library(af2qt_ui STATIC
     # --- shell: the window around the editors (ui.rs 2.5), keyboard shortcuts (keymap.rs, shortcuts_ui.rs)
     src/MainWindowShell.cpp src/MainWindowMenus.cpp src/Shortcuts.cpp src/Shortcuts.h
     src/dialogs/ShortcutsDialog.cpp src/dialogs/ShortcutsDialog.h
+    src/dialogs/SessionPropertiesDialog.cpp src/dialogs/SessionPropertiesDialog.h
     # --- end shell
     # --- shell-guide: Getting Started (guide.rs)
     src/dialogs/GuideDialog.cpp src/dialogs/GuideDialog.h src/dialogs/GuideScenes.cpp src/dialogs/GuideScenes.h

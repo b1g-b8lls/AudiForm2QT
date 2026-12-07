@@ -84,6 +84,16 @@ public:
     QString name() const;
     QString path() const;
     bool isDirty() const;
+    // How the session keeps its audio: "audfrm" (files in its folder) or
+    // "audpack" (in its one file), as its file does, or as Session
+    // Properties switched it (upstream's sessions.rs storage). A switch
+    // counts as a change and takes effect at the next save, which writes
+    // savePath(): the same name with the other extension, numbered when
+    // another file has it (switching never overwrites one).
+    QString storage() const;
+    void setStorage(const QString &ext);
+    QString savePath() const;
+    static QString switchedPath(const QString &path, const QString &ext);
     quint64 version() const;
     int rate() const;
     double duration() const;
@@ -140,6 +150,24 @@ public:
         Q_EMIT changed();
     }
     QList<quint64> clipsShowingLanes() const { return m_clipLanesShown.values(); }
+    // Enable Clip Keyframe Editing: an audio clip's volume and pan lines
+    // (lane -1: not made yet) and any other lane with points; a point on
+    // a line, its lane made first (one undo step): {lane, point} or {-1, -1}.
+    struct ClipLine {
+        int lane = -1;
+        MtLane data;
+    };
+    QList<ClipLine> clipLines(quint64 clip) const;
+    QPair<int, int> addClipPoint(quint64 clip, int target, double t, double v);
+    // A clip whose lines were hidden from its menu while keyframe editing
+    // shows every clip's (not saved, as upstream's).
+    bool clipLinesHidden(quint64 clip) const { return m_clipLinesHidden.contains(clip); }
+    void hideClipLines(quint64 clip, bool hide) {
+        if (hide)
+            m_clipLinesHidden.insert(clip);
+        else
+            m_clipLinesHidden.remove(clip);
+    }
 
     // --- Several sessions (the one in front first) ---
     int sessionCount() const;
@@ -284,4 +312,6 @@ private:
     quint64 m_lastVersion = 0;
     QHash<qint64, int> m_shownLane;
     QSet<quint64> m_clipLanesShown;
+    QSet<quint64> m_clipLinesHidden;
+    QString m_wantStorage; // Session Properties' switch, until saved
 };

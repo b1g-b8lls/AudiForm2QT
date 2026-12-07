@@ -63,6 +63,7 @@
 #include <QDoubleSpinBox>
 
 #include "dialogs/ClipPropertiesDialog.h"
+#include "dialogs/SessionPropertiesDialog.h"
 #include "dialogs/EffectDialog.h"
 #include "fx/FxModel.h"
 #include "fx/FxWidgets.h"
@@ -342,19 +343,19 @@ private Q_SLOTS:
               "Restore From Backup... (off)", "-", "Close\tCtrl+W", "Close File (off)",
               "Close All Files\tCtrl+Shift+W (off)", "Close Session (off)", "Close All Sessions", "-",
               "Remove Unused Files", "Collect Session Media (off)", "Export Session Audio...",
-              "Session Properties... (off)", "Show in File Manager (off)", "-", "Export >", "-", "Exit\tCtrl+Q"}},
+              "Session Properties...", "Show in File Manager (off)", "-", "Export >", "-", "Exit\tCtrl+Q"}},
             {"Edit",
              {"Undo\tCtrl+Z (off)", "Redo\tCtrl+Shift+Z", "-", "Cut\tCtrl+X", "Copy\tCtrl+C", "Paste\tCtrl+V",
               "Paste to New File\tCtrl+Shift+V", "Crop\tCtrl+T", "Delete\tDel", "Select All\tCtrl+A", "Add Marker\tM",
               "Set Current Clipboard >", "Adjust Selection >", "-", "Keyboard Shortcuts...\tAlt+K", "Settings..."}},
             {"Multitrack",
              {"Tracks >", "Insert Files...", "-", "Mixdown Session to New File >", "Bounce to New Track >", "-",
-              "Metronome >", "-", "Enable Clip Keyframe Editing (off)", "-", "Track Visibility >",
+              "Metronome >", "-", "Enable Clip Keyframe Editing", "-", "Track Visibility >",
               "Insert Session as Clip...", "Nudge >", "-", "Pause (off)", "Normal Playback", "Loop Playback\tCtrl+L",
               "Skip Selection", "Stop at End of Selection\tShift+V", "Return to Start on Stop\tShift+X",
               "Spoken Word >", "Export >", "-", "Split at Playhead\tCtrl+K", "Duplicate Selected Clips\tCtrl+D (off)",
               "Delete Selected Clip", "-", "Insert Files as Tracks...", "Insert Selected Files as Tracks (off)",
-              "Insert Current File at Playhead", "-", "Session Properties... (off)"}},
+              "Insert Current File at Playhead", "-", "Session Properties..."}},
             {"Effects",
              {"Repeat Last Effect\tShift+R (off)", "Repeat Last Effect with Changes...\tCtrl+R (off)", "-",
               "Edit Clip Effects in Effects Rack (off)", "Edit Track Effects in Effects Rack (off)", "-",
@@ -369,8 +370,8 @@ private Q_SLOTS:
              {"Waveform Editor\t9", "Multitrack Editor\t0", "-", "Show HUD", "Zoom In\t=", "Zoom Out\t-",
               "Zoom to Session\t\\", "Zoom to Selection (off)", "Zoom Out Full\t|", "Taller Tracks\tAlt+= (off)",
               "Shorter Tracks\tAlt+- (off)", "-", "Show/Hide Lanes (Selected Track)\tL (off)",
-              "Show/Hide Lanes (All Tracks)\tAlt+L (off)", "MIDI Velocity on Clips (off)", "Time Display >",
-              "Follow Playhead", "-", "Visual Effects >", "Theme Pointers", "Theme Colors (off) >", "Theme >"}},
+              "Show/Hide Lanes (All Tracks)\tAlt+L (off)", "MIDI Velocity on Clips", "Time Display >",
+              "Follow Playhead", "-", "Visual Effects >", "Theme Pointers", "Theme Colors >", "Theme >"}},
             {"Window",
              {"Properties", "Visualizer", "Inspector", "3D Space", "Piano Roll", "Editor", "Mixer", "Files", "Markers",
               "Effects", "AI Stems", "History", "Levels", "Phase Wheel", "Level Statistics", "Spectrum", "Range",
@@ -467,6 +468,9 @@ private Q_SLOTS:
         QSettings().remove("export");
         QSettings().remove("theme"); // the desktop's own look
         QSettings().remove("prefs");
+        // Clip keyframe lines (on by default, as upstream's) lie across the
+        // clips the tests grab by their middle: off unless a test wants them.
+        QSettings().setValue("prefs/clipKeyframes", false);
         QSettings().remove("favorites");
         QSettings().remove("shortcuts");
         QSettings().remove("workspace");
@@ -3403,6 +3407,168 @@ private Q_SLOTS:
         QVERIFY(std::abs(pr()->lanes(owner)[0].points[0].x() - (c.start + 2.5)) < 1e-3);
         QApplication::processEvents();
         shot("clip-lane");
+    }
+
+    void sessionProperties() {
+        multitrackWithClip();
+        const af2::SessionProps before = s()->editor().mt_props();
+        QCOMPARE(before.tracks, uint32_t(pr()->tracks().size()));
+        QCOMPARE(before.clips, 1u);
+        QCOMPARE(before.files, 1u);
+        SessionPropertiesDialog dlg(pr(), m_win);
+        dlg.findChild<QLineEdit *>("SessionName")->setText("Renamed Here");
+        auto *rate = dlg.findChild<QComboBox *>("SessionRate");
+        rate->setCurrentIndex(rate->findData(96000));
+        dlg.apply();
+        QCOMPARE(pr()->name(), QStringLiteral("Renamed Here"));
+        QCOMPARE(s()->editor().mt_rate(), 96000u);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Session Properties"));
+        // One step back puts both back.
+        s()->undo();
+        QCOMPARE(s()->editor().mt_rate(), before.rate);
+        QCOMPARE(pr()->name(), QString::fromUtf8(std::string(before.name).c_str()));
+        // How it keeps its audio: switched, it saves beside its file as the
+        // other kind at the next save.
+        QTemporaryDir dir;
+        const QString file = dir.filePath("Props.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(file, &err), qPrintable(err));
+        QVERIFY(!pr()->isDirty());
+        QCOMPARE(pr()->storage(), QStringLiteral("audfrm"));
+        SessionPropertiesDialog dlg2(pr(), m_win);
+        dlg2.findChild<QRadioButton *>("StorageOneFile")->setChecked(true);
+        QVERIFY(dlg2.findChild<QLabel *>("StorageMoves")->text().contains("Props.audpack"));
+        dlg2.apply();
+        QCOMPARE(pr()->storage(), QStringLiteral("audpack"));
+        QVERIFY(pr()->isDirty());
+        QCOMPARE(QFileInfo(pr()->savePath()).fileName(), QStringLiteral("Props.audpack"));
+        // A file of that name already there: numbered, never overwritten.
+        QFile other(dir.filePath("Props.audpack"));
+        QVERIFY(other.open(QIODevice::WriteOnly));
+        other.close();
+        QCOMPARE(QFileInfo(pr()->savePath()).fileName(), QStringLiteral("Props (2).audpack"));
+        QVERIFY(other.remove());
+        QAction *save = nullptr;
+        for (QAction *a : m_win->findChildren<QAction *>())
+            if (a->text().remove('&') == QLatin1String("Save") && a->shortcut() == QKeySequence::Save)
+                save = a;
+        QVERIFY(save);
+        save->trigger();
+        QVERIFY(QFileInfo::exists(dir.filePath("Props.audpack")));
+        QVERIFY(pr()->path().endsWith("Props.audpack"));
+        QCOMPARE(pr()->storage(), QStringLiteral("audpack"));
+        QVERIFY(!pr()->isDirty());
+    }
+
+    void clipKeyframeLines() {
+        QSettings().setValue("prefs/clipKeyframes", true);
+        Prefs::instance()->notify();
+        multitrackWithClip();
+        const MtClip c = pr()->clips().first();
+        const QList<Project::ClipLine> lines = pr()->clipLines(c.id);
+        QCOMPARE(lines.size(), 2); // volume and pan, neither made yet
+        QCOMPARE(lines[0].data.target, 0);
+        QCOMPARE(lines[0].lane, -1);
+        QCOMPARE(lines[1].data.target, 1);
+        // A press on the volume line makes its lane and a point, dragged
+        // down: one step for the point, one for the move.
+        lanes()->resize(800, 400);
+        QApplication::processEvents();
+        const QRectF r = lanes()->clipRect(c);
+        const QRectF area = MultitrackView::laneArea(r.adjusted(0, 15, 0, 0));
+        const double y0 = MultitrackView::valueToY(area, lines[0].data, lines[0].data.value);
+        const QPoint from(int(lanes()->timeToX(c.start + 1.0)), int(std::lround(y0)));
+        drag(lanes(), from, from + QPoint(0, 20));
+        const QList<MtLane> made = pr()->lanes(Project::clipOwner(c.id));
+        QCOMPARE(made.size(), 1);
+        QCOMPARE(made[0].target, 0);
+        QCOMPARE(made[0].points.size(), 1);
+        QVERIFY(made[0].points[0].y() < lines[0].data.value);
+        QCOMPARE(pr()->clips().first().start, c.start); // the clip stayed put
+        QCOMPARE(pr()->clipLines(c.id)[0].lane, 0);
+        QApplication::processEvents();
+        shot("clip-keyframes");
+        // Off: the clip's body is the clip's again.
+        QAction *keys = m_win->findChild<QAction *>("ClipKeyframes");
+        keys->setChecked(true); // as its menu shows it
+        keys->trigger();
+        QVERIFY(!Prefs::clipKeyframes());
+        QVERIFY(pr()->clipLines(c.id).size() > 0 && lanes()->clipLayerBuilds() > 0);
+        QSettings().remove("prefs/clipKeyframes");
+        Prefs::instance()->notify();
+    }
+
+    void midiVelocityOnClips() {
+        multitrackWithClip();
+        const quint64 midi = pr()->addMidiTrack();
+        const int row = static_cast<int>(pr()->tracks().size()) - 1;
+        QCOMPARE(pr()->tracks()[row].id, midi);
+        QTest::mouseDClick(lanes(), Qt::LeftButton, {}, at(2.5, row));
+        quint64 clip = 0;
+        for (const MtClip &c : pr()->clips())
+            if (c.midi)
+                clip = c.id;
+        QVERIFY(clip);
+        af2::Editor &ed = s()->editor();
+        QVERIFY(ed.mt_add_note(clip, 60, 1.0, 1.0, 64) >= 0);
+        QVERIFY(ed.mt_add_note(clip, 64, 1.0, 1.0, 64) >= 0); // together: one dot
+        pr()->notifyEdited();
+        lanes()->resize(800, 400);
+        QApplication::processEvents();
+        QAction *vel = m_win->findChild<QAction *>("MidiVelocityOnClips");
+        QVERIFY(vel && !vel->isChecked());
+        vel->trigger();
+        QVERIFY(Prefs::midiVelocityLines());
+        QApplication::processEvents();
+        MtClip mc;
+        for (const MtClip &c : pr()->clips())
+            if (c.id == clip)
+                mc = c;
+        const QRectF r = lanes()->clipRect(mc);
+        const QRectF body(r.left(), r.top() + 19, r.width(), r.height() - 26);
+        const double x = lanes()->timeToX(ed.mt_midi_secs(clip, 1.0));
+        const QPoint dot(int(std::lround(x)), int(std::lround(body.bottom() - 64 / 127.0 * body.height())));
+        drag(lanes(), dot, QPoint(dot.x(), int(body.top()) + 1));
+        const rust::Vec<af2::NoteInfo> notes = ed.mt_midi_notes(clip);
+        QVERIFY(notes[0].velocity > 110);
+        QCOMPARE(notes[0].velocity, notes[1].velocity);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Set Velocity"));
+        m_win->centerTabs()->setCurrentIndex(0);
+        QApplication::processEvents();
+        shot("midi-velocity");
+        vel->trigger();
+        QVERIFY(!Prefs::midiVelocityLines());
+        QSettings().remove("prefs/midiVelocityLines");
+    }
+
+    void themeColorsTurnTheTheme() {
+        Theme *th = Theme::instance();
+        QVERIFY(th->apply(QStringLiteral("Zero Point")));
+        bool own = true;
+        const QList<double> base = th->hues(&own);
+        QCOMPARE(base.size(), 3);
+        QVERIFY(!own);
+        const QColor wave = th->colors().wave;
+        th->setHues({187, 325, 228}); // Ice
+        QCOMPARE(th->current(), QStringLiteral("Zero Point"));
+        th->hues(&own);
+        QVERIFY(own);
+        QVERIFY(th->colors().wave != wave || th->colors().waveCentre != wave);
+        QCOMPARE(qRound(th->hues()[0]), 187);
+        // Kept for that theme across picks.
+        QVERIFY(th->apply(QStringLiteral("Analog")));
+        QVERIFY(th->apply(QStringLiteral("Zero Point")));
+        QCOMPARE(qRound(th->hues()[0]), 187);
+        // The menu's sliders show them; back to the theme's own colours.
+        auto *menu = m_win->findChild<QMenu *>("ThemeColorsMenu");
+        QVERIFY(menu && menu->menuAction()->isEnabled());
+        Q_EMIT menu->aboutToShow();
+        QCOMPARE(menu->findChild<QSlider *>("ThemeHue0")->value(), 187);
+        m_win->findChild<QAction *>("ThemeHuesBack")->trigger();
+        th->hues(&own);
+        QVERIFY(!own);
+        QCOMPARE(th->colors().wave, wave);
+        th->applySaved();
     }
 
     void pluginGenericControls() {

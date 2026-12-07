@@ -45,14 +45,18 @@ taken in.
   effect values) with Read / Write / Latch / Touch; clip properties (gain,
   fades and curves, mute, lock, colour, reverse, polarity, stretch, pitch,
   Source Channels); MIDI tracks with built-in synths and drum kits;
-  metronome, tempo and time signature; several sessions open at once
+  metronome, tempo and time signature; several sessions open at once;
+  every audio clip's volume and pan lines (Enable Clip Keyframe Editing),
+  MIDI notes' velocities on their clips (View > MIDI Velocity on Clips);
+  Session Properties (name, sample rate, what it holds, audio in its
+  folder or in one file)
 - **Recording**: into a file or onto armed tracks, per-track inputs (device
   channels, system audio, applications), takes saved in the background
 - **Plug-ins**: VST3 / VST 2 through upstream's out-of-process host,
   manager, rack slots, plug-in windows, instrument plug-ins, state saved
   (upstream's host loads plug-ins on Windows only, so this is the same there)
 - **Themes**: upstream's built-in themes and `.af2theme` files, as the Qt
-  palette and view colours
+  palette and view colours; your own hues for a theme (View > Theme Colors)
 - **Artwork**: upstream's mark, painted as upstream paints it in the app
   (`hud::logo_mark`, the drawing `assets/logo`'s SVGs are made from) in
   the theme's two accents, in the tools bar's wordmark and the About box;

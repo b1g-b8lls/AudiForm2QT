@@ -31,6 +31,14 @@
 #include <QTabWidget>
 #include <QToolBar>
 #include <QUrl>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QSlider>
+#include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include "Prefs.h"
 #include "Project.h"
@@ -43,6 +51,7 @@
 #include "dialogs/EffectDialog.h"
 #include "dialogs/ExportDialog.h"
 #include "dialogs/GenerateDialog.h"
+#include "dialogs/SessionPropertiesDialog.h"
 #include "dialogs/SpatializeDialog.h"
 #include "dialogs/SpokenWordDialog.h"
 #include "fx/EffectMenu.h"
@@ -435,8 +444,13 @@ void MainWindow::buildFileMenu() {
     m_collectAction->setToolTip(tr("Copy every file the session uses into its folder"));
     SessionFiles::of(this)->addExportAudio(m);
     // Session Properties: upstream's sessions.rs props window (name, rate,
-    // storage) has no counterpart here yet.
-    notYet(m, tr("Session Properties..."))->setObjectName("SessionProperties");
+    // what the session holds, how it keeps its audio).
+    item(m, tr("Session Properties..."), {}, this, [this] {
+        if (!needSession())
+            return;
+        SessionPropertiesDialog dlg(m_project, this);
+        dlg.exec();
+    }, "SessionProperties");
     m_showInFmAction = item(m, tr("Show in File Manager"), {}, this, [this] { showInFileManager(); }, "ShowInFileManager");
     m->addSeparator();
     {
@@ -757,11 +771,16 @@ void MainWindow::buildMultitrackMenu() {
         });
     }
     m->addSeparator();
-    // Upstream's clip_lines (every audio clip's volume and pan lines): the
-    // clips here show one lane at a time from their own menu.
+    // Upstream's clip_lines: every audio clip's volume and pan lines, to
+    // drag their keyframes.
     {
-        QAction *keys = notYet(m, tr("Enable Clip Keyframe Editing"));
+        QAction *keys = m->addAction(tr("Enable Clip Keyframe Editing"));
+        keys->setObjectName("ClipKeyframes");
         keys->setCheckable(true);
+        keys->setToolTip(tr("Show every audio clip's volume and pan lines, to drag their keyframes"));
+        connect(keys, &QAction::triggered, this, [](bool on) { Prefs::setClipKeyframes(on); });
+        connect(m, &QMenu::aboutToShow, keys, [keys] { keys->setChecked(Prefs::clipKeyframes()); });
+        keys->setChecked(Prefs::clipKeyframes());
     }
     m->addSeparator();
     {
@@ -1182,9 +1201,14 @@ void MainWindow::buildViewMenu() {
     m_allLanesAction = item(m, tr("Show/Hide Lanes (All Tracks)"), QKeySequence(Qt::ALT | Qt::Key_L), this,
                             [lanesOf] { lanesOf(true); }, "ToggleAllLanes");
     {
-        // Upstream's midi_velocity_lines: no velocity line over MIDI clips here yet.
-        QAction *vel = notYet(m, tr("MIDI Velocity on Clips"));
+        // Upstream's midi_velocity_lines: MIDI clips show their notes'
+        // velocities, to drag.
+        QAction *vel = m->addAction(tr("MIDI Velocity on Clips"));
+        vel->setObjectName("MidiVelocityOnClips");
         vel->setCheckable(true);
+        vel->setChecked(Prefs::midiVelocityLines());
+        connect(vel, &QAction::triggered, this, [](bool on) { Prefs::setMidiVelocityLines(on); });
+        connect(m, &QMenu::aboutToShow, vel, [vel] { vel->setChecked(Prefs::midiVelocityLines()); });
     }
     {
         QMenu *time = m->addMenu(tr("Time Display"));
@@ -1256,13 +1280,123 @@ void MainWindow::buildViewMenu() {
     pointers->setChecked(Pointers::enabled());
     pointers->setToolTip(tr("Draw the theme's own mouse pointers. Turn off if the pointer trails behind on this device."));
     connect(pointers, &QAction::toggled, this, [](bool on) { Pointers::setEnabled(on); });
-    // Upstream's Theme Colors (your own hues for a theme): not here yet.
+    // --- Theme Colors (upstream's ui.rs): your own hues for the theme in
+    // use, its main light, second light and base tint; the theme keeps
+    // its own look, only the colours turn. Kept per theme.
     {
         QMenu *colors = m->addMenu(tr("Theme Colors"));
         colors->setObjectName("ThemeColorsMenu");
-        colors->menuAction()->setEnabled(false);
-        colors->menuAction()->setToolTip(tr("Not in this version yet"));
+        auto *box = new QWidget(colors);
+        box->setObjectName("ThemeColorsBox");
+        auto *col = new QVBoxLayout(box);
+        col->setContentsMargins(10, 6, 10, 6);
+        auto *head = new QLabel(box);
+        head->setObjectName("ThemeColorsHead");
+        QFont small = head->font();
+        small.setPointSizeF(small.pointSizeF() * 0.85);
+        head->setFont(small);
+        head->setForegroundRole(QPalette::PlaceholderText);
+        col->addWidget(head);
+        struct Row {
+            const char *label;
+            double sat, val;
+        };
+        static const Row rows[] = {{QT_TR_NOOP("Main light"), 1.0, 1.0},
+                                   {QT_TR_NOOP("Second light"), 0.82, 1.0},
+                                   {QT_TR_NOOP("Base tint"), 0.6, 0.35}};
+        QList<QSlider *> sliders;
+        QList<QLabel *> swatches;
+        auto *grid = new QGridLayout;
+        for (int i = 0; i < 3; ++i) {
+            auto *sw = new QLabel(box);
+            sw->setFixedSize(14, 14);
+            auto *sl = new QSlider(Qt::Horizontal, box);
+            sl->setObjectName(QStringLiteral("ThemeHue%1").arg(i));
+            sl->setRange(0, 359);
+            sl->setMinimumWidth(160);
+            auto *val = new QLabel(box);
+            val->setMinimumWidth(34);
+            grid->addWidget(sw, i, 0);
+            grid->addWidget(sl, i, 1);
+            grid->addWidget(val, i, 2);
+            grid->addWidget(new QLabel(tr(rows[i].label), box), i, 3);
+            connect(sl, &QSlider::valueChanged, val, [val](int v) { val->setText(QStringLiteral("%1°").arg(v)); });
+            connect(sl, &QSlider::valueChanged, sw, [sw, r = rows[i]](int v) {
+                sw->setStyleSheet(QStringLiteral("background:%1;border-radius:2px")
+                                      .arg(QColor::fromHsvF(v / 360.0, r.sat, r.val).name()));
+            });
+            sliders << sl;
+            swatches << sw;
+        }
+        col->addLayout(grid);
+        // The sliders show at once; the theme is put together again once
+        // they rest a moment.
+        auto *rest = new QTimer(box);
+        rest->setSingleShot(true);
+        rest->setInterval(60);
+        connect(rest, &QTimer::timeout, this, [sliders] {
+            Theme::instance()->setHues({double(sliders[0]->value()), double(sliders[1]->value()), double(sliders[2]->value())});
+        });
+        bool *filling = new bool(false);
+        connect(box, &QObject::destroyed, [filling] { delete filling; });
+        for (QSlider *sl : sliders)
+            connect(sl, &QSlider::valueChanged, rest, [rest, filling] {
+                if (!*filling)
+                    rest->start();
+            });
+        auto fill = [head, sliders, filling] {
+            const QList<double> h = Theme::instance()->hues();
+            head->setText(tr("Your own hues for %1").arg(Theme::instance()->current()));
+            *filling = true;
+            for (int i = 0; i < 3 && i < h.size(); ++i)
+                sliders[i]->setValue(qRound(h[i]) % 360);
+            *filling = false;
+        };
+        auto *presets = new QHBoxLayout;
+        static const struct {
+            const char *name;
+            double p, s, u;
+        } kPresets[] = {{QT_TR_NOOP("Ice"), 187, 325, 228},
+                        {QT_TR_NOOP("Toxic"), 105, 285, 150},
+                        {QT_TR_NOOP("Ember"), 22, 350, 15},
+                        {QT_TR_NOOP("Ultraviolet"), 275, 190, 260},
+                        {QT_TR_NOOP("Gold"), 45, 200, 220}};
+        for (const auto &pr : kPresets) {
+            auto *b = new QToolButton(box);
+            b->setText(tr(pr.name));
+            b->setObjectName(QStringLiteral("ThemeHuePreset:%1").arg(QLatin1String(pr.name)));
+            b->setAutoRaise(true);
+            connect(b, &QToolButton::clicked, this, [pr, fill] {
+                Theme::instance()->setHues({pr.p, pr.s, pr.u});
+                fill();
+            });
+            presets->addWidget(b);
+        }
+        presets->addStretch();
+        col->addLayout(presets);
+        auto *wa = new QWidgetAction(colors);
+        wa->setDefaultWidget(box);
+        colors->addAction(wa);
+        QAction *back = colors->addAction(tr("Back to the theme's own colors"), this,
+                                          [] { Theme::instance()->setHues({}); });
+        back->setObjectName("ThemeHuesBack");
+        connect(colors, &QMenu::aboutToShow, colors, [colors, back, fill] {
+            bool own = false;
+            Theme::instance()->hues(&own);
+            back->setEnabled(own);
+            fill();
+            Q_UNUSED(colors);
+        });
+        // The System theme has the desktop's colours, not hues of its own.
+        auto avail = [colors] {
+            const bool system = Theme::instance()->colors().system;
+            colors->menuAction()->setEnabled(!system);
+            colors->menuAction()->setToolTip(system ? tr("The System theme follows your desktop's colors") : QString());
+        };
+        avail();
+        connect(Theme::instance(), &Theme::changed, colors, avail);
     }
+    // --- end Theme Colors
     // Themes: listed when shown (the user's own files come and go).
     QMenu *themes = m->addMenu(tr("Theme"));
     themes->setObjectName("ThemeMenu");

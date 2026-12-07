@@ -49,6 +49,7 @@ mod live; // live themes: day into night by the sun (src/Theme.cpp, src/chrome/S
 // --- drop-ghost: where dragged files will land, and a first look at them
 mod drag_peek;
 mod drop_layout;
+mod props; // File > Session Properties, View > Theme Colors
 use drag_peek::{drag_peek_get, drag_peek_peaks, drag_peek_reads, drag_peek_version, drag_peek_want, drop_takes};
 use drop_layout::drop_expand;
 // --- end drop-ghost
@@ -144,6 +145,7 @@ mod viz;
 use viz::{viz_looks, viz_new, viz_rates, viz_schemes, Viz};
 // --- end media
 
+use props::{theme_hues, theme_set_hues};
 use export::{export_bit_depths, export_loudness_presets, export_mp3_kbps, export_rates};
 use extras::{
     generator_noise_names, generator_wave_names, marker_kind_names, noise_psd_db, wave_at,
@@ -1178,6 +1180,29 @@ mod ffi {
         enabled: bool,
     }
 
+    /// File > Session Properties: the session and what it holds.
+    #[derive(Default)]
+    struct SessionProps {
+        name: String,
+        rate: u32,
+        bit_depth: u16,
+        tracks: u32,
+        /// Audio and MIDI clips.
+        clips: u32,
+        /// Files the clips play.
+        files: u32,
+        markers: u32,
+        /// Seconds.
+        length: f64,
+    }
+
+    /// A line an audio clip shows with Enable Clip Keyframe Editing.
+    struct ClipLine {
+        /// Its lane, or -1 when it has none yet (mt_add_clip_point makes it).
+        lane: i32,
+        info: LaneInfo,
+    }
+
     /// What opening a session found.
     struct SessionSummary {
         name: String,
@@ -1400,6 +1425,11 @@ mod ffi {
         fn mt_dirty(&self) -> bool;
         fn mt_version(&self) -> u64;
         fn mt_rate(&self) -> u32;
+        fn mt_props(&self) -> SessionProps;
+        /// Name and sample rate, one undo step; false when nothing changed.
+        fn mt_apply_props(&mut self, name: &str, rate: u32) -> bool;
+        /// The session counts as changed (its storage switches at the next save).
+        fn mt_mark_dirty(&mut self);
         fn mt_duration(&self) -> f64;
         /// Open file `index` plays in the session.
         fn doc_in_session(&self, index: u32) -> bool;
@@ -1518,6 +1548,12 @@ mod ffi {
         /// Automation: `owner` a track id, or -1 for the master.
         fn mt_lanes(&self, owner: i64) -> Vec<LaneInfo>;
         fn mt_add_lane(&mut self, owner: i64, target: u8) -> i32;
+        /// An audio clip's volume and pan lines (made or not) and any other
+        /// lane with points (Enable Clip Keyframe Editing).
+        fn mt_clip_lines(&self, clip: u64) -> Vec<ClipLine>;
+        /// A point on a clip's volume (0) or pan (1) line, its lane made
+        /// first when needed: one undo step. [lane, point] or empty.
+        fn mt_add_clip_point(&mut self, clip: u64, target: u8, t: f64, v: f64) -> Vec<i32>;
         fn mt_remove_lane(&mut self, owner: i64, lane: u32) -> bool;
         fn mt_set_lane_enabled(&mut self, owner: i64, lane: u32, on: bool) -> bool;
         fn mt_add_point(&mut self, owner: i64, lane: u32, t: f64, v: f64) -> i32;
@@ -1816,6 +1852,10 @@ mod ffi {
         /// the chrome's backdrop, glass, pictures, title, splash...); "" for
         /// no such theme.
         fn theme_json(data: &str, name: &str) -> String;
+        /// A theme's hues: [main, second, base, saved 1 / own 0]; empty for none.
+        fn theme_hues(data: &str, name: &str) -> Vec<f32>;
+        /// Saves a theme's hues [main, second, base]; empty: its own again.
+        fn theme_set_hues(data: &str, name: &str, hues: &[f32]) -> bool;
         fn theme_save_as(data: &str, name: &str, as_name: &str) -> Result<String>;
         fn theme_import(data: &str, path: &str) -> Result<String>;
 

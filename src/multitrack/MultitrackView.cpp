@@ -3,6 +3,7 @@
 // Adapted from AudiForm 2's app/src/multitrack.rs (the clip handles, the
 // gestures and the wheel), © The Audiform2 contributors, GPL-3.0-or-later.
 #include "multitrack/MultitrackView.h"
+#include "Prefs.h"
 #include "Theme.h"
 #include "chrome/ChromeFx.h"
 #include "chrome/Hud.h"
@@ -105,6 +106,8 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     connect(&m_prerenderTick, &QTimer::timeout, this, qOverload<>(&QWidget::update));
     connect(project->session(), &Session::trackLiveChanged, this, qOverload<>(&QWidget::update));
     connect(project, &Project::loaded, this, &MultitrackView::reload);
+    // Clip keyframe lines and MIDI velocity show as View says.
+    connect(Prefs::instance(), &Prefs::changed, this, &MultitrackView::reload);
     connect(project, &Project::cursorChanged, this, qOverload<>(&QWidget::update));
     connect(project, &Project::selectionChanged, this, qOverload<>(&QWidget::update));
     connect(view, &TimeView::changed, this, qOverload<>(&QWidget::update));
@@ -140,6 +143,44 @@ void MultitrackView::reload() {
     m_clipLanes.clear();
     for (quint64 c : m_project->clipsShowingLanes())
         m_clipLanes.insert(c, m_project->lanes(Project::clipOwner(c)));
+    // Enable Clip Keyframe Editing: every audio clip's volume and pan
+    // lines, but for clips showing a lane picked from their menu or
+    // whose lines were hidden there.
+    m_clipLines.clear();
+    if (Prefs::clipKeyframes())
+        for (const MtClip &c : std::as_const(m_clips))
+            if (!c.midi && !m_project->clipLanesShown(c.id) && !m_project->clipLinesHidden(c.id))
+                m_clipLines.insert(c.id, m_project->clipLines(c.id));
+    // MIDI Velocity on Clips: the notes' velocities, a dot per start and
+    // velocity (upstream's velocity_dots).
+    m_velDots.clear();
+    if (Prefs::midiVelocityLines() && m_project->hasSession()) {
+        af2::Editor &ed = m_project->session()->editor();
+        for (const MtClip &c : std::as_const(m_clips)) {
+            if (!c.midi)
+                continue;
+            QList<VelDot> dots;
+            QList<double> beats;
+            uint32_t i = 0;
+            for (const af2::NoteInfo &n : ed.mt_midi_notes(c.id)) {
+                const double t = ed.mt_midi_secs(c.id, n.start);
+                if (n.start >= 0 && t >= c.start - 1e-9 && t < c.end()) {
+                    int k = 0;
+                    for (; k < dots.size(); ++k)
+                        if (beats[k] == n.start && dots[k].velocity == n.velocity)
+                            break;
+                    if (k == dots.size()) {
+                        dots << VelDot{t, n.velocity, n.pitch, {}};
+                        beats << n.start;
+                    }
+                    dots[k].notes.push_back(i);
+                }
+                ++i;
+            }
+            if (!dots.isEmpty())
+                m_velDots.insert(c.id, dots);
+        }
+    }
     setScroll(m_scroll); // the content may have shrunk
     invalidateClips();
 }
@@ -281,6 +322,34 @@ QList<MultitrackView::ShownLane> MultitrackView::shownLanes() const {
         const QRectF r = clipRect(c);
         out << ShownLane{owner, lane, l, r.height() >= 34 ? r.adjusted(0, kNameH, 0, 0) : r, l.value};
     }
+    // Keyframe editing's lines (upstream's clip_lanes.rs lines): volume
+    // in the theme's second light, pan in its main light, the rest in
+    // turn.
+    if (!m_clipLines.isEmpty()) {
+        const Theme *th = Theme::instance();
+        QColor alt = th->lookColor("accent_alt");
+        if (!alt.isValid())
+            alt = th->colors().playhead;
+        const QColor accent = palette().color(QPalette::Highlight);
+        const QColor others[] = {th->colors().marker.isValid() ? th->colors().marker : QColor(230, 200, 90),
+                                 QColor(120, 205, 160), QColor(215, 140, 230), QColor(235, 175, 80)};
+        for (const MtClip &c : m_clips) {
+            const auto it = m_clipLines.constFind(c.id);
+            if (it == m_clipLines.constEnd())
+                continue;
+            const QRectF r = clipRect(c);
+            const QRectF row = r.height() >= 34 ? r.adjusted(0, kNameH, 0, 0) : r;
+            int n = 0;
+            for (int k = 0; k < it->size(); ++k) {
+                const Project::ClipLine &l = (*it)[k];
+                ShownLane sl{Project::clipOwner(c.id), l.lane, l.data, row, l.data.value};
+                sl.keyframes = true;
+                sl.stack = k;
+                sl.color = l.data.target == 0 ? alt : l.data.target == 1 ? accent : others[n++ % 4];
+                out << sl;
+            }
+        }
+    }
     for (int i = 0; i < m_tracks.size(); ++i) {
         const MtTrack &t = m_tracks[i];
         const auto it = m_trackLanes.constFind(t.id);
@@ -309,6 +378,7 @@ MultitrackView::HitResult MultitrackView::laneHit(const QPointF &pp) const {
         h.owner = s.owner;
         h.lane = s.lane;
         h.value = yToValue(a, s.data, pp.y());
+        h.target = s.data.target;
         for (int i = 0; i < s.data.points.size(); ++i) {
             const QPointF q(timeToX(s.data.points[i].x()), valueToY(a, s.data, s.data.points[i].y()));
             if (QLineF(q, pp).length() <= kLanePx + 1) {
@@ -333,7 +403,7 @@ MultitrackView::HitResult MultitrackView::laneHit(const QPointF &pp) const {
 void MultitrackView::drawLane(QPainter &p, const ShownLane &s) {
     const QRectF a = laneArea(s.row);
     const MtLane &l = s.data;
-    QColor line = palette().color(QPalette::Highlight).darker(110);
+    QColor line = s.color.isValid() ? s.color : palette().color(QPalette::Highlight).darker(110);
     if (!l.enabled)
         line = palette().color(QPalette::PlaceholderText);
     p.setPen(QPen(line, 1.5));
@@ -377,9 +447,90 @@ void MultitrackView::drawLane(QPainter &p, const ShownLane &s) {
         p.setBrush(Qt::NoBrush);
         p.drawPath(d);
     }
+    if (s.keyframes) {
+        // One label under another, in the line's colour, where there is room.
+        if (s.row.width() > 60 && (s.stack + 1) * 11 < s.row.height()) {
+            QFont f = p.font();
+            f.setPointSizeF(f.pointSizeF() * 0.8);
+            p.setFont(f);
+            p.setPen(line);
+            p.drawText(QPointF(s.row.left() + 4, s.row.top() + 10 + 11 * s.stack), l.label);
+        }
+        return;
+    }
     p.setPen(palette().color(QPalette::PlaceholderText));
     p.drawText(a.adjusted(4, 0, 0, 0), Qt::AlignLeft | Qt::AlignTop, l.label + (l.enabled ? QString() : tr(" (off)")));
 }
+
+// --- MIDI velocity on clips ----------------------------------------------------------
+
+QRectF MultitrackView::velBody(const MtClip &c) const {
+    // Under the clip's name, clear of its bottom edge (upstream: 21 and 7).
+    const QRectF r = clipRect(c);
+    return QRectF(r.left(), r.top() + kNameH + 4, r.width(), r.height() - kNameH - 11);
+}
+
+QPair<quint64, int> MultitrackView::velHit(const QPointF &pp) const {
+    if (m_velDots.isEmpty())
+        return {0, -1};
+    for (const MtClip &c : m_clips) {
+        const auto it = m_velDots.constFind(c.id);
+        if (it == m_velDots.constEnd())
+            continue;
+        const QRectF b = velBody(c);
+        if (b.width() < 10 || b.height() < 12 || !b.adjusted(-5, -5, 5, 5).contains(pp))
+            continue;
+        for (int k = 0; k < it->size(); ++k) {
+            const VelDot &d = (*it)[k];
+            const QPointF q(timeToX(d.t), b.bottom() - d.velocity / 127.0 * b.height());
+            if (std::abs(q.x() - pp.x()) <= 5 && std::abs(q.y() - pp.y()) <= 5)
+                return {c.id, k};
+        }
+    }
+    return {0, -1};
+}
+
+void MultitrackView::drawVelocity(QPainter &p) {
+    if (m_velDots.isEmpty())
+        return;
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    for (const MtClip &c : std::as_const(m_clips)) {
+        const auto it = m_velDots.constFind(c.id);
+        if (it == m_velDots.constEnd())
+            continue;
+        const QRectF b = velBody(c);
+        if (b.width() < 10 || b.height() < 12 || b.bottom() < 0 || b.top() > height())
+            continue;
+        p.setClipRect(b.adjusted(0, -5, 0, 5));
+        const QColor col = c.color.isValid() ? c.color.lighter(160) : palette().color(QPalette::Highlight);
+        QColor stem = col;
+        stem.setAlphaF(0.75);
+        for (const VelDot &d : *it) {
+            const double x = timeToX(d.t);
+            if (x < -6 || x > width() + 6)
+                continue;
+            const QPointF at(x, b.bottom() - d.velocity / 127.0 * b.height());
+            p.setPen(QPen(stem, 1.5));
+            p.drawLine(QPointF(x, b.bottom()), at);
+            p.setPen(Qt::NoPen);
+            p.setBrush(col);
+            p.drawEllipse(at, 2.5, 2.5);
+        }
+        if (m_gesture == Gesture::Velocity && c.id == m_velClip) {
+            const QPointF at(timeToX(m_velX), b.bottom() - m_velNow / 127.0 * b.height());
+            p.setClipping(false);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(col, 1.5));
+            p.drawEllipse(at, 5, 5);
+            p.setPen(palette().color(QPalette::Text));
+            p.drawText(at + QPointF(8, -6), tr("Velocity %1").arg(m_velNow));
+        }
+    }
+    p.restore();
+}
+
+// --- end MIDI velocity
 
 double MultitrackView::snapTol() const {
     // Upstream's ruler::reach: the strength scales the 8 px.
@@ -661,6 +812,7 @@ void MultitrackView::paintEvent(QPaintEvent *e) {
         }
     }
 
+    drawVelocity(p); // --- MIDI velocity
     drawPrerender(p);
     drawGhosts(p); // --- drop-ghost
 
@@ -949,15 +1101,36 @@ void MultitrackView::mousePressEvent(QMouseEvent *e) {
             m_project->split(m_clips[h.clip].id, t);
         return;
     }
+    // --- MIDI velocity: a dot drags its notes' velocity.
+    if (m_tool == Move) {
+        if (const auto [clip, k] = velHit(e->position()); clip) {
+            m_velClip = clip;
+            m_velNotes = m_velDots[clip][k].notes;
+            m_velNow = m_velDots[clip][k].velocity;
+            m_velX = m_velDots[clip][k].t;
+            m_project->selectClip(static_cast<qint64>(clip));
+            m_project->beginLive();
+            m_gesture = Gesture::Velocity;
+            return;
+        }
+    }
+    // --- end MIDI velocity
     if (h.hit == Hit::LanePoint || h.hit == Hit::LaneLine) {
         // A click on the line adds a point there; either way it drags.
         int point = h.point;
-        if (h.hit == Hit::LaneLine)
+        int lane = h.lane;
+        if (h.hit == Hit::LaneLine && lane < 0 && h.owner <= -2) {
+            // A keyframe line with no lane yet: the point makes it.
+            const auto [l, pt] = m_project->addClipPoint(static_cast<quint64>(-2 - h.owner), h.target, t, h.value);
+            lane = l;
+            point = pt;
+        } else if (h.hit == Hit::LaneLine) {
             point = m_project->addPoint(h.owner, h.lane, t, h.value);
-        if (point < 0)
+        }
+        if (point < 0 || lane < 0)
             return;
         m_laneOwner = h.owner;
-        m_laneIndex = h.lane;
+        m_laneIndex = lane;
         m_pointIndex = point;
         m_project->beginLive();
         m_gesture = Gesture::Point;
@@ -988,9 +1161,29 @@ void MultitrackView::mouseMoveEvent(QMouseEvent *e) {
     const QPointF pp = e->position();
     m_hoverX = pp.x();
     if (m_gesture == Gesture::None) {
-        setCursor(cursorFor(hitTest(pp)));
+        if (m_tool == Move && velHit(pp).first)
+            setCursor(Qt::SizeVerCursor);
+        else
+            setCursor(cursorFor(hitTest(pp)));
         if (m_tool == Razor)
             update();
+        return;
+    }
+    if (m_gesture == Gesture::Velocity) {
+        for (const MtClip &c : std::as_const(m_clips)) {
+            if (c.id != m_velClip)
+                continue;
+            const QRectF b = velBody(c);
+            const double f = std::clamp((b.bottom() - pp.y()) / std::max(1.0, b.height()), 0.0, 1.0);
+            const int v = static_cast<int>(std::lround(1.0 + f * 126.0)); // upstream's velocity_of
+            if (v != m_velNow) {
+                m_velNow = v;
+                m_project->session()->editor().mt_set_note_velocity(
+                    m_velClip, rust::Slice<const uint32_t>(m_velNotes.data(), m_velNotes.size()), static_cast<uint8_t>(v));
+                m_project->notifyLive();
+            }
+            break;
+        }
         return;
     }
     const double t = std::max(0.0, xToTime(pp.x()));
@@ -1117,6 +1310,9 @@ void MultitrackView::mouseReleaseEvent(QMouseEvent *e) {
     m_gesture = Gesture::None;
     if (g == Gesture::Marquee) {
         m_box = QRectF();
+    } else if (g == Gesture::Velocity) {
+        m_project->endGesture(QStringLiteral("Set Velocity"));
+        m_velClip = 0;
     } else if (g == Gesture::Point) {
         m_project->endGesture(m_laneOwner <= -2 ? QStringLiteral("Move Clip Automation Point") : QStringLiteral("Move Automation Point"));
     } else if (g == Gesture::Clip) {
@@ -1167,7 +1363,8 @@ void MultitrackView::mouseDoubleClickEvent(QMouseEvent *e) {
 }
 
 void MultitrackView::keyPressEvent(QKeyEvent *e) {
-    if (e->key() == Qt::Key_Escape && m_gesture == Gesture::Clip) {
+    if (e->key() == Qt::Key_Escape && (m_gesture == Gesture::Clip || m_gesture == Gesture::Velocity)) {
+        m_velClip = 0;
         m_gesture = Gesture::None;
         m_project->cancelGesture();
         return;
@@ -1286,6 +1483,7 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
                     return;
                 p->setShownLane(owner, lane);
                 p->showClipLanes(c.id, true);
+                p->hideClipLines(c.id, false);
                 reload();
             };
             autom->addAction(tr("Volume"), this, [p, owner, show] { show(p->addLane(owner, 0)); });
@@ -1314,9 +1512,15 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
                     a->setChecked(p->clipLanesShown(c.id) && p->shownLane(owner) == i);
                 }
             }
-            if (p->clipLanesShown(c.id))
+            if (p->clipLanesShown(c.id) || m_clipLines.contains(c.id))
                 autom->addAction(tr("Hide Clip Automation"), this, [this, p, c] {
                     p->showClipLanes(c.id, false);
+                    p->hideClipLines(c.id, true);
+                    reload();
+                });
+            else if (Prefs::clipKeyframes() && p->clipLinesHidden(c.id))
+                autom->addAction(tr("Show Volume and Pan Lines"), this, [this, p, c] {
+                    p->hideClipLines(c.id, false);
                     reload();
                 });
         }

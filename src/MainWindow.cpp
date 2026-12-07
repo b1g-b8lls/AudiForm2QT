@@ -596,7 +596,9 @@ bool MainWindow::openSession(const QString &given) {
 bool MainWindow::saveSession(bool askPath) {
     if (!m_project->hasSession())
         return false;
-    QString path = m_project->path();
+    // Session Properties may have switched how it keeps its audio: then
+    // it saves beside its file under the other extension.
+    QString path = m_project->savePath();
     if (askPath || path.isEmpty()) {
         // --- p2-sess: Save Session As's dialog, with the .otio copy among its
         // formats as upstream's Save As has it (SessionFiles); the copy

@@ -8,6 +8,8 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <vector>
+
 #include "Project.h"
 
 class QMimeData;
@@ -139,6 +141,7 @@ private:
         qint64 owner = 0;
         int lane = -1, point = -1;
         double value = 0; // the lane's value under the pointer
+        int target = 0;   // the line's kind (a lane not made yet: lane -1)
     };
     // The lane shown in a row (track or master) and its rectangle.
     struct ShownLane {
@@ -147,6 +150,12 @@ private:
         MtLane data;
         QRectF row;
         double fallback = 0; // the control's value when it has no points
+        // Enable Clip Keyframe Editing: a clip's line among several (lane
+        // -1 until its first point), drawn in its own colour; `stack` is
+        // its place in the clip's list (the labels go one under another).
+        bool keyframes = false;
+        QColor color;
+        int stack = 0;
     };
     QList<ShownLane> shownLanes() const;
     HitResult laneHit(const QPointF &p) const;
@@ -181,13 +190,14 @@ private:
     QList<MtClip> m_clips;
     QHash<quint64, QList<MtLane>> m_trackLanes; // tracks showing lanes
     QHash<quint64, QList<MtLane>> m_clipLanes;  // clips showing their own
+    QHash<quint64, QList<Project::ClipLine>> m_clipLines; // keyframe editing
     QList<MtLane> m_masterLanes;
     double m_playhead = -1;
     // A lane point being dragged.
     qint64 m_laneOwner = 0;
     int m_laneIndex = -1, m_pointIndex = -1;
 
-    enum class Gesture { None, Pending, Clip, Select, Point, Marquee };
+    enum class Gesture { None, Pending, Clip, Select, Point, Marquee, Velocity };
     // The Move tool's box: where it began (time, and y in the rows) and
     // the clips selected before it (Ctrl/Shift add to them).
     double m_boxT0 = 0, m_boxY0 = 0;
@@ -209,6 +219,25 @@ private:
     // Redraws the pre-render labels while a track renders (their light runs).
     QTimer m_prerenderTick;
     void drawPrerender(QPainter &p);
+
+    // --- MIDI velocity on clips (upstream's midi_lanes.rs velocity):
+    // each note a stem from the clip's foot with a dot at its velocity;
+    // notes starting together at one velocity are one dot and move as one.
+    struct VelDot {
+        double t = 0; // timeline seconds
+        int velocity = 0, pitch = 0;
+        std::vector<uint32_t> notes;
+    };
+    QHash<quint64, QList<VelDot>> m_velDots;
+    // The dot under `p`: its clip and index, or clip 0.
+    QPair<quint64, int> velHit(const QPointF &p) const;
+    QRectF velBody(const MtClip &c) const;
+    void drawVelocity(QPainter &p);
+    quint64 m_velClip = 0;
+    std::vector<uint32_t> m_velNotes;
+    int m_velNow = -1;
+    double m_velX = 0;
+    // --- end MIDI velocity
 
     // --- drop-ghost: what is being dragged over the lanes, and where.
     struct DragItem {

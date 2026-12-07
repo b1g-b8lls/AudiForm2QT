@@ -3,7 +3,9 @@
 #include "Project.h"
 
 #include <QColor>
+#include <QDir>
 #include <QFileInfo>
+#include <QSettings>
 #include <cmath>
 
 namespace {
@@ -30,6 +32,52 @@ Project::Project(Session *session, QObject *parent) : QObject(parent), m_s(sessi
         Q_EMIT selectionChanged();
         Q_EMIT cursorChanged(cursor());
     });
+    // Opened, made or saved: the storage is its file's again.
+    connect(this, &Project::loaded, this, [this] { m_wantStorage.clear(); });
+}
+
+QString Project::storage() const {
+    if (!m_wantStorage.isEmpty())
+        return m_wantStorage;
+    const QString p = path();
+    if (p.isEmpty())
+        return QSettings().value("prefs/onefile", false).toBool() ? QStringLiteral("audpack") : QStringLiteral("audfrm");
+    return p.endsWith(QLatin1String(".audpack"), Qt::CaseInsensitive) ? QStringLiteral("audpack") : QStringLiteral("audfrm");
+}
+
+void Project::setStorage(const QString &ext) {
+    const QString was = storage();
+    const QString p = path();
+    const QString file = p.isEmpty() ? QString()
+                         : p.endsWith(QLatin1String(".audpack"), Qt::CaseInsensitive) ? QStringLiteral("audpack")
+                         : p.endsWith(QLatin1String(".audfrm"), Qt::CaseInsensitive) ? QStringLiteral("audfrm")
+                                                                                       : QString();
+    m_wantStorage = ext == file ? QString() : ext;
+    if (!p.isEmpty() && was != ext) {
+        m_s->editor().mt_mark_dirty();
+        Q_EMIT historyChanged(); // the title and Save follow
+    }
+}
+
+QString Project::switchedPath(const QString &path, const QString &ext) {
+    const QFileInfo fi(path);
+    const QString kind = fi.suffix().toLower();
+    if ((kind != QLatin1String("audfrm") && kind != QLatin1String("audpack")) || kind == ext)
+        return path;
+    const QString stem = fi.completeBaseName().isEmpty() ? QStringLiteral("Session") : fi.completeBaseName();
+    const QDir dir = fi.absoluteDir();
+    for (int n = 1; n < 10000; ++n) {
+        const QString c = dir.filePath(n == 1 ? QStringLiteral("%1.%2").arg(stem, ext)
+                                              : QStringLiteral("%1 (%2).%3").arg(stem).arg(n).arg(ext));
+        if (!QFileInfo::exists(c))
+            return c;
+    }
+    return dir.filePath(stem + QLatin1Char('.') + ext);
+}
+
+QString Project::savePath() const {
+    const QString p = path();
+    return p.isEmpty() || m_wantStorage.isEmpty() ? p : switchedPath(p, m_wantStorage);
 }
 
 bool Project::hasSession() const { return m_s->editor().has_session(); }
@@ -500,10 +548,33 @@ void Project::setSend(quint64 track, int index, const MtSend &s) {
 
 // --- Automation, options, properties ------------------------------------------------
 
+static MtLane toLane(const af2::LaneInfo &l);
+
 QList<MtLane> Project::lanes(qint64 owner) const {
     QList<MtLane> out;
-    for (const af2::LaneInfo &l : m_s->editor().mt_lanes(owner)) {
-        MtLane m;
+    for (const af2::LaneInfo &l : m_s->editor().mt_lanes(owner))
+        out << toLane(l);
+    return out;
+}
+
+QList<Project::ClipLine> Project::clipLines(quint64 clip) const {
+    QList<ClipLine> out;
+    for (const af2::ClipLine &l : m_s->editor().mt_clip_lines(clip))
+        out << ClipLine{l.lane, toLane(l.info)};
+    return out;
+}
+
+QPair<int, int> Project::addClipPoint(quint64 clip, int target, double t, double v) {
+    const rust::Vec<int32_t> r = m_s->editor().mt_add_clip_point(clip, static_cast<uint8_t>(target), t, v);
+    edited(r.size() == 2);
+    if (r.size() != 2)
+        return {-1, -1};
+    return {r[0], r[1]};
+}
+
+static MtLane toLane(const af2::LaneInfo &l) {
+    MtLane m;
+    {
         m.target = l.target;
         m.label = qs(l.label);
         m.enabled = l.enabled;
@@ -516,9 +587,8 @@ QList<MtLane> Project::lanes(qint64 owner) const {
         }
         for (size_t i = 0; i + 1 < l.draft.size(); i += 2)
             m.draft << QPointF(l.draft[i], l.draft[i + 1]);
-        out << m;
     }
-    return out;
+    return m;
 }
 
 af2::TrackOptions Project::trackOptions(quint64 track) const { return m_s->editor().mt_track_options(track); }

@@ -90,6 +90,16 @@ bool Prefs::hoverTime() { return flag("hoverTime", true); }
 bool Prefs::hoverFreq() { return flag("hoverFreq", true); }
 bool Prefs::exclusiveSolo() { return flag("exclusiveSolo", false); }
 bool Prefs::clipTails() { return flag("clipTails", true); }
+bool Prefs::clipKeyframes() { return flag("clipKeyframes", true); }
+void Prefs::setClipKeyframes(bool on) {
+    QSettings().setValue("prefs/clipKeyframes", on);
+    instance()->notify();
+}
+bool Prefs::midiVelocityLines() { return flag("midiVelocityLines", false); }
+void Prefs::setMidiVelocityLines(bool on) {
+    QSettings().setValue("prefs/midiVelocityLines", on);
+    instance()->notify();
+}
 bool Prefs::autoCrossfade() { return flag("autoCrossfade", true); }
 bool Prefs::linkCrossfades() { return flag("linkCrossfades", true); }
 bool Prefs::askBeforeSave() { return flag("askBeforeSave", false); }

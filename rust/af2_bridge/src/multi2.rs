@@ -21,7 +21,7 @@ use af2_core::session::{ChannelSend, StretchKind, StretchMode};
 use af2_core::{AudioBuffer, ClipId, MediaId, Session, TrackId};
 use af2_engine::mix::LaneKind;
 
-use crate::ffi::{ClipProps, LaneInfo, MasterOpts, TrackOptions};
+use crate::ffi::{ClipLine, ClipProps, LaneInfo, MasterOpts, TrackOptions};
 use crate::Editor;
 
 /// Automation being written while the session plays.
@@ -369,36 +369,104 @@ impl Editor {
         let Some(lanes) = lanes_of(&p.session, o) else {
             return Vec::new();
         };
+        lanes.iter().map(|l| self.lane_info(&p.session, o, l)).collect()
+    }
+
+    /// One lane as the UI draws it.
+    fn lane_info(&self, s: &Session, o: LaneOwner, l: &af2_core::automation::Lane) -> LaneInfo {
         let off = self.lane_offset(o);
-        lanes
-            .iter()
-            .map(|l| {
-                let ((lo, hi), label) = self.lane_view(o, &l.target);
-                let value = control_value(&p.session, o, &l.target);
-                // While written, the lane shows what is being written.
-                let draft = self
-                    .multi
-                    .writing
-                    .writer
-                    .drafts()
-                    .find(|(ow, t, _)| LaneOwner::from(*ow) == o && **t == l.target)
-                    .map(|(_, _, pts)| pts.to_vec());
-                LaneInfo {
-                    target: target_code(&l.target),
-                    label,
-                    enabled: l.enabled,
-                    min: lo,
-                    max: hi,
-                    points: l.points.iter().flat_map(|q| [q.time + off, q.value, curve_code(q.curve)]).collect(),
-                    draft: draft
-                        .unwrap_or_default()
-                        .iter()
-                        .flat_map(|q| [q.time, q.value])
-                        .collect(),
-                    value,
+        let ((lo, hi), label) = self.lane_view(o, &l.target);
+        let value = control_value(s, o, &l.target);
+        // While written, the lane shows what is being written.
+        let draft = self
+            .multi
+            .writing
+            .writer
+            .drafts()
+            .find(|(ow, t, _)| LaneOwner::from(*ow) == o && **t == l.target)
+            .map(|(_, _, pts)| pts.to_vec());
+        LaneInfo {
+            target: target_code(&l.target),
+            label,
+            enabled: l.enabled,
+            min: lo,
+            max: hi,
+            points: l.points.iter().flat_map(|q| [q.time + off, q.value, curve_code(q.curve)]).collect(),
+            draft: draft.unwrap_or_default().iter().flat_map(|q| [q.time, q.value]).collect(),
+            value,
+        }
+    }
+
+    /// The lines an audio clip shows with Enable Clip Keyframe Editing on
+    /// (upstream's clip_lanes.rs clip_lines_shown, by default): its volume
+    /// and pan, made or not yet (lane -1: the first point makes it), then
+    /// any other lane it has points on. No pan in a 3D Space session.
+    pub(crate) fn mt_clip_lines(&self, clip: u64) -> Vec<ClipLine> {
+        let Some(p) = self.proj() else { return Vec::new() };
+        let o = LaneOwner::Clip(clip as ClipId);
+        let Some(lanes) = lanes_of(&p.session, o) else { return Vec::new() };
+        let mut want = vec![LaneTarget::Volume];
+        if p.session.space.is_none() {
+            want.push(LaneTarget::Pan);
+        }
+        for l in lanes {
+            if !l.points.is_empty() && !want.contains(&l.target) {
+                want.push(l.target.clone());
+            }
+        }
+        want.iter()
+            .map(|t| match lanes.iter().position(|l| l.target == *t) {
+                Some(i) => ClipLine { lane: i as i32, info: self.lane_info(&p.session, o, &lanes[i]) },
+                None => {
+                    let ((lo, hi), label) = self.lane_view(o, t);
+                    ClipLine {
+                        lane: -1,
+                        info: LaneInfo {
+                            target: target_code(t),
+                            label,
+                            enabled: true,
+                            min: lo,
+                            max: hi,
+                            points: Vec::new(),
+                            draft: Vec::new(),
+                            value: control_value(&p.session, o, t),
+                        },
+                    }
                 }
             })
             .collect()
+    }
+
+    /// A point on clip `clip`'s `target` line (0 volume, 1 pan), its lane
+    /// made first when it has none: one undo step. [lane, point], or
+    /// empty when nothing was added.
+    pub(crate) fn mt_add_clip_point(&mut self, clip: u64, target: u8, t: f64, v: f64) -> Vec<i32> {
+        let Some(target) = target_of(target) else { return Vec::new() };
+        let o = LaneOwner::Clip(clip as ClipId);
+        let t = (t - self.lane_offset(o)).max(0.0);
+        let Some(p) = self.proj_mut() else { return Vec::new() };
+        if lanes_of(&p.session, o).is_none() {
+            return Vec::new();
+        }
+        let (lo, hi) = af2_appcore::project_ops::lane_range(&p.session, o, &target);
+        let mut out = Vec::new();
+        p.edit("Add Clip Automation Point", |s| {
+            let Some(ls) = af2_appcore::project_ops::lanes_of_mut(s, o) else { return };
+            let li = match ls.iter().position(|l| l.target == target) {
+                Some(i) => i,
+                None => {
+                    ls.push(af2_core::automation::Lane::new(target.clone()));
+                    ls.len() - 1
+                }
+            };
+            let l = &mut ls[li];
+            let q = af2_core::automation::LanePoint { time: t, value: v.clamp(lo, hi), curve: Curve::Linear };
+            let i = l.points.partition_point(|x| x.time <= q.time);
+            l.points.insert(i, q);
+            out = vec![li as i32, i as i32];
+        });
+        self.edited_mt(!out.is_empty());
+        out
     }
 
     pub(crate) fn mt_add_lane(&mut self, owner: i64, target: u8) -> i32 {

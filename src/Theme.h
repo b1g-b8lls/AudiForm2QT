@@ -59,6 +59,12 @@ public:
     // liteEffects): the theme's motion and glow follow them, and
     // everything drawing the chrome hears `changed`.
     void refreshEffects();
+    // View > Theme Colors (upstream's hues): the current theme's main
+    // light, second light and base tint (0..360), `own` true when they
+    // are the user's own; setHues saves them for this theme and shows
+    // them, an empty list going back to the theme's own colours.
+    QList<double> hues(bool *own = nullptr) const;
+    void setHues(const QList<double> &hues);
 
 Q_SIGNALS:
     void changed();
