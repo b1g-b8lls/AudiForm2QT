@@ -12,7 +12,10 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QFrame>
+#include <QApplication> // --- hdr
 #include <QGuiApplication>
+#include <QLineEdit>    // --- hdr
+#include <QMouseEvent>  // --- hdr
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
@@ -20,9 +23,11 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QTimer> // --- hdr
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <cmath>
+#include <utility> // --- hdr
 
 namespace {
 constexpr int kStripW = 104;
@@ -139,6 +144,14 @@ public:
         v->addLayout(fr, 1);
         m_level = new QLabel(this);
         m_level->setAlignment(Qt::AlignCenter);
+        // --- hdr: click to type a level (double-click: 0 dB, as before)
+        m_level->setObjectName(QStringLiteral("MixerLevel"));
+        m_level->setCursor(Qt::IBeamCursor);
+        m_level->setToolTip(tr("Volume (dB)") + QStringLiteral(". ") + tr("Click to type a value."));
+        m_typeTimer = new QTimer(this);
+        m_typeTimer->setSingleShot(true);
+        connect(m_typeTimer, &QTimer::timeout, this, [this] { editLevel(); });
+        // --- end hdr
         v->addWidget(m_level);
         m_output = new QComboBox(this);
         m_output->setToolTip(tr("Where this plays: the master or a bus"));
@@ -278,6 +291,28 @@ public:
         m_level->setText(dbText(db) + tr(" dB"));
     }
 
+    // --- hdr: the level typed in, as the track headers' readouts
+    void editLevel() {
+        const float db = m_isMaster ? m_project->masterDb() : m_track.volumeDb;
+        const QString cur = db <= -89.9f ? QStringLiteral("-inf") : QString::number(db, 'f', 1);
+        Project *p = m_project;
+        const bool master = m_isMaster;
+        const quint64 id = m_track.id;
+        editInline(m_level, cur, [p, master, id](const QString &t) {
+            double v = 0;
+            if (!parseDb(t, &v))
+                return;
+            // The fader's range, -90 dB and below being off.
+            const float set = v <= -90 ? -120.0f : static_cast<float>(std::min(v, 12.0));
+            p->beginLive();
+            if (master)
+                p->setMasterDb(set);
+            else
+                p->setVolume(id, set);
+            p->endGesture(QStringLiteral("Mixer"));
+        });
+    }
+    // --- end hdr
     void setPeak(float lin) { m_meter->setPeak(lin); }
     QSlider *fader() const { return m_fader; }
     QComboBox *output() const { return m_output; }
@@ -305,8 +340,18 @@ protected:
     }
 
     bool eventFilter(QObject *o, QEvent *e) override {
+        // --- hdr: a single click types a level, once it is not a double-click
+        if (o == m_level && e->type() == QEvent::MouseButtonRelease &&
+            static_cast<QMouseEvent *>(e)->button() == Qt::LeftButton) {
+            if (!std::exchange(m_afterDouble, false))
+                m_typeTimer->start(QApplication::doubleClickInterval());
+            return true;
+        }
+        // --- end hdr
         if (e->type() == QEvent::MouseButtonDblClick) {
             if (o == m_level) {
+                m_typeTimer->stop(); // --- hdr
+                m_afterDouble = true; // --- hdr: and not the release after it
                 m_fader->setValue(static_cast<int>(std::lround(MixerPanel::faderPos(0.0) * kFaderSteps)));
                 return true;
             }
@@ -384,6 +429,8 @@ private:
     QComboBox *m_output;
     QVBoxLayout *m_sendsBox;
     QString m_sendSig;
+    QTimer *m_typeTimer = nullptr; // --- hdr
+    bool m_afterDouble = false;    // --- hdr
 };
 
 MixerPanel::MixerPanel(Project *project, QWidget *parent) : QWidget(parent), m_project(project) {

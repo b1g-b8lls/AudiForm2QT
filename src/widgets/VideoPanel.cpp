@@ -146,7 +146,12 @@ void VideoPanel::paintEvent(QPaintEvent *) {
     QPainterPath back;
     back.addRoundedRect(r, 3, 3);
     p.fillPath(back, Qt::black);
-    const QColor dim = palette().color(QPalette::PlaceholderText);
+    QColor dim = palette().color(QPalette::PlaceholderText);
+    // --- legible: the box is black on every theme; a light theme's dim
+    // text (dark) gives way to a light grey there.
+    if (dim.lightness() < 110)
+        dim = QColor(170, 170, 180);
+    // --- end legible
     auto noteText = [&](const QString &text) {
         QFont f = font();
         f.setPixelSize(12);

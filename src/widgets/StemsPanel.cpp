@@ -5,10 +5,13 @@
 // GPL-3.0-or-later.
 #include "widgets/StemsPanel.h"
 
+#include "widgets/Chrome.h" // --- legible: readable
 #include "Session.h"
+#include "Theme.h" // --- legible
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -74,6 +77,13 @@ QString timeLeft(double secs) {
 } // namespace
 
 StemsPanel::StemsPanel(Session *session, QWidget *parent) : QWidget(parent), m_session(session) {
+    // --- legible: the list's headings and states are coloured from the
+    // palette when it is filled, so fill it again in a new theme's colours.
+    connect(Theme::instance(), &Theme::changed, this, [this] {
+        footerInk();
+        refresh();
+    });
+    // --- end legible
     const QByteArray fallback =
         (QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/Separated").toUtf8();
     session->editor().sep_set_fallback_dir(rust::Str(fallback.constData(), static_cast<size_t>(fallback.size())));
@@ -372,6 +382,7 @@ StemsPanel::StemsPanel(Session *session, QWidget *parent) : QWidget(parent), m_s
     m_separate->setFont(sb);
     connect(m_separate, &QPushButton::clicked, this, &StemsPanel::separate);
     m_runNote = dimLabel(QString(), m_footer);
+    footerInk(); // --- legible
     m_runNote->setObjectName("StemsRunNote");
     run->addWidget(m_separate, 0, Qt::AlignTop);
     run->addWidget(m_runNote, 1);
@@ -677,3 +688,25 @@ void StemsPanel::poll() {
     if (!st.busy)
         updateButtons();
 }
+
+// --- legible: the footer's words in colours that read on its ground (on
+// Grey Desktop '95 the ground is near black and the text black).
+void StemsPanel::footerInk() {
+    if (!m_footer)
+        return;
+    const QPalette app = QApplication::palette();
+    const QColor ground = app.color(QPalette::AlternateBase);
+    const QColor text = Chrome::readable(app.color(QPalette::WindowText), ground);
+    const QColor dim = Chrome::readable(app.color(QPalette::PlaceholderText), ground, 0.35);
+    QPalette p = m_footer->palette();
+    p.setColor(QPalette::WindowText, text);
+    p.setColor(QPalette::PlaceholderText, dim);
+    m_footer->setPalette(p);
+    // A theme's style sheet may colour labels outright; the footer's own
+    // rules come before it.
+    for (QLabel *l : m_footer->findChildren<QLabel *>()) {
+        const bool faint = l->foregroundRole() == QPalette::PlaceholderText || l->objectName() == QLatin1String("Hint");
+        l->setStyleSheet(QStringLiteral("color: %1;").arg((faint ? dim : text).name()));
+    }
+}
+// --- end legible

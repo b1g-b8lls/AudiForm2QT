@@ -544,6 +544,32 @@ private:
 
 QIcon icon(Glyph g) { return QIcon(new GlyphEngine(g)); }
 
+QColor inkOn(const QColor &ground) {
+    auto lin = [](double v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    const double l = 0.2126 * lin(ground.redF()) + 0.7152 * lin(ground.greenF()) + 0.0722 * lin(ground.blueF());
+    // Contrast with white (1.05 / (l + 0.05)) against with near-black (#141418, l ~ 0.007).
+    const double withWhite = 1.05 / (l + 0.05), withDark = (l + 0.05) / 0.057;
+    return withWhite >= withDark ? QColor(255, 255, 255) : QColor(20, 20, 24);
+}
+
+namespace {
+double luminance(const QColor &c) {
+    auto lin = [](double v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * lin(c.redF()) + 0.7152 * lin(c.greenF()) + 0.0722 * lin(c.blueF());
+}
+} // namespace
+
+QColor readable(const QColor &want, const QColor &ground, double soften) {
+    double a = luminance(want), b = luminance(ground);
+    if (a < b)
+        std::swap(a, b);
+    if ((a + 0.05) / (b + 0.05) >= 3.0)
+        return want;
+    const QColor ink = inkOn(ground);
+    return QColor::fromRgbF(ink.redF() + (ground.redF() - ink.redF()) * soften, ink.greenF() + (ground.greenF() - ink.greenF()) * soften,
+                            ink.blueF() + (ground.blueF() - ink.blueF()) * soften);
+}
+
 QFont tabFont(const QFont &base) {
     QFont f = base;
     f.setCapitalization(QFont::AllUppercase);

@@ -16,6 +16,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
+#include <QToolBar>
 #include <QWindow>
 
 #include <algorithm>
@@ -146,29 +147,27 @@ class Frame : public QObject {
 public:
     explicit Frame(QMainWindow *w) : QObject(w), m_w(w), m_bar(w->menuBar()) {
         // The menu bar's right end: what was there (the Discord button),
-        // then the window buttons.
-        QWidget *old = m_bar->cornerWidget(Qt::TopRightCorner);
+        // then the window buttons. With the drawn title bar on, the window
+        // buttons have that end to themselves and the Discord button moves
+        // down to the tools bar's slot for it (DiscordSlot), when there is one.
+        m_discord = m_bar->cornerWidget(Qt::TopRightCorner);
         m_corner = new QWidget(m_bar);
         m_corner->setObjectName("TitleBarCorner");
-        auto *h = new QHBoxLayout(m_corner);
-        h->setContentsMargins(0, 0, 0, 0);
-        h->setSpacing(0);
-        if (old)
-            h->addWidget(old, 0, Qt::AlignVCenter);
+        m_cornerLayout = new QHBoxLayout(m_corner);
+        m_cornerLayout->setContentsMargins(0, 0, 0, 0);
+        m_cornerLayout->setSpacing(0);
         m_buttons = new QWidget(m_corner);
         m_buttons->setObjectName("TitleBarButtons");
-        auto *bh = new QHBoxLayout(m_buttons);
-        bh->setContentsMargins(old ? 6 : 0, 0, 0, 0);
-        bh->setSpacing(0);
+        m_buttonsLayout = new QHBoxLayout(m_buttons);
+        m_buttonsLayout->setContentsMargins(0, 0, 0, 0);
+        m_buttonsLayout->setSpacing(0);
         m_min = new WindowButton(WindowButton::Minimize, m_buttons);
         m_max = new WindowButton(WindowButton::Maximize, m_buttons);
         m_close = new WindowButton(WindowButton::Close, m_buttons);
         for (QWidget *b : {static_cast<QWidget *>(m_min), static_cast<QWidget *>(m_max), static_cast<QWidget *>(m_close)})
-            bh->addWidget(b);
-        h->addWidget(m_buttons);
+            m_buttonsLayout->addWidget(b);
+        m_cornerLayout->addWidget(m_buttons);
         m_bar->setCornerWidget(m_corner, Qt::TopRightCorner);
-        if (old)
-            old->show();
         m_title = new TitleText(m_bar);
         m_title->hide();
 
@@ -225,6 +224,7 @@ private:
     void apply() {
         const bool want = wanted();
         m_buttons->setVisible(want);
+        placeDiscord(want);
         if (want != m_on) {
             m_on = want;
             setFrameless(want);
@@ -236,6 +236,40 @@ private:
         m_close->update();
         m_title->update();
         placeTitle();
+    }
+
+    // The Discord button: in the tools bar's slot under the window buttons
+    // while the title bar is drawn, else at the menu bar's right end.
+    void placeDiscord(bool down) {
+        if (!m_discord)
+            return;
+        QWidget *slot = m_w->findChild<QWidget *>("DiscordSlot");
+        if (!slot || !slot->layout())
+            down = false;
+        QWidget *home = down ? slot : m_corner;
+        if (m_discord->parentWidget() != home) {
+            if (down) {
+                m_cornerLayout->removeWidget(m_discord);
+                slot->layout()->addWidget(m_discord);
+            } else {
+                if (slot && slot->layout())
+                    slot->layout()->removeWidget(m_discord);
+                m_discord->setParent(m_corner);
+                m_cornerLayout->insertWidget(0, m_discord, 0, Qt::AlignVCenter);
+            }
+        }
+        m_discord->show();
+        if (slot) {
+            // A tools bar shows its widgets through their actions.
+            if (auto *bar = qobject_cast<QToolBar *>(slot->parentWidget())) {
+                for (QAction *a : bar->actions())
+                    if (bar->widgetForAction(a) == slot)
+                        a->setVisible(down);
+            } else {
+                slot->setVisible(down);
+            }
+        }
+        m_buttonsLayout->setContentsMargins(down ? 0 : 6, 0, 0, 0);
     }
 
     // The one costly step (the window is made again): only when going
@@ -416,6 +450,8 @@ private:
     QMainWindow *m_w;
     QMenuBar *m_bar;
     QWidget *m_corner, *m_buttons;
+    QPointer<QWidget> m_discord;
+    QHBoxLayout *m_cornerLayout, *m_buttonsLayout;
     WindowButton *m_min, *m_max, *m_close;
     TitleText *m_title;
     QPointer<QWindow> m_win;

@@ -333,6 +333,16 @@ Roughly by how much they'd matter to a user.
   are translated (`scripts/upstream-sync strings` lists the rest)
 - ✅ **Pan readouts** say C, L50 or R50 everywhere (track headers and their
   mini dials too, where upstream writes a plain number; the mixer's tooltip)
+<!-- --- p2-hdr -->
+- ✅ **Track headers move by dragging**: a header's name or empty part
+  dragged up or down moves the track (a line where it lands, the header
+  following, scrolling near the edges, Escape drops it; one "Move track"
+  step, upstream's op; upstream drags the colour tab)
+- ✅ **Typed volume and pan**: a click on a header's level or pan readout,
+  or on a mixer strip's level, opens an edit: "-6", "+3.5", "-inf"; "50",
+  "R50", "L20", "-20", "C" (clamped; Enter or clicking away sets it,
+  Escape leaves it; one "Track settings" / "Mixer" step)
+<!-- --- end p2-hdr -->
 
 ## The rest of upstream (ported 2026-12-05)
 

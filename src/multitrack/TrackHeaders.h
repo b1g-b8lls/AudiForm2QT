@@ -13,6 +13,7 @@ class QLabel;
 class QLineEdit;
 class QMenu;
 class QPushButton;
+class QTimer;
 class QToolButton;
 class TrackHeader;
 
@@ -20,7 +21,9 @@ class TrackHeader;
 // per track its name (double-click to rename), Mute and Solo (Ctrl+click
 // Solo: this one only), volume and pan, and on right-click its output,
 // sends, colour, order and Delete. Drag a header's bottom edge to resize
-// the track (double-click it: the usual height).
+// the track (double-click it: the usual height). Drag a header by its
+// name or an empty part up or down to move the track (upstream drags the
+// colour tab; "Move track").
 class TrackHeaders : public QWidget {
     Q_OBJECT
 public:
@@ -35,11 +38,24 @@ public:
     QSize sizeHint() const override { return {kWidth, 200}; }
     void setScroll(int px);
     TrackHeader *header(int row) const;
+    // --- hdr: moving a track by dragging its header
+    void beginMove(TrackHeader *h, const QPoint &global);
+    void dragMove(const QPoint &global);
+    void endMove(bool drop);
+    bool moving() const { return m_moving != nullptr; }
+    // The gap the dragged track would land in, 0 (above all) .. n (below all).
+    int dropGap() const { return m_gap; }
+
+Q_SIGNALS:
+    // Near the top or bottom edge while moving a track: scroll by `dy`.
+    void scrollBy(int dy);
+    // --- end hdr
 
 protected:
     void paintEvent(QPaintEvent *) override;
     void contextMenuEvent(QContextMenuEvent *) override;
     void resizeEvent(QResizeEvent *) override;
+    bool eventFilter(QObject *watched, QEvent *e) override; // --- hdr
 
 private:
     void reload();
@@ -48,6 +64,17 @@ private:
     Project *m_project;
     QList<TrackHeader *> m_headers;
     int m_scroll = 0;
+    // --- hdr
+    void updateGap();
+    int gapY(int gap) const;
+    TrackHeader *m_moving = nullptr;
+    QWidget *m_overlay = nullptr;
+    QTimer *m_edgeScroll = nullptr;
+    QPoint m_dragAt;  // the pointer, in this widget
+    int m_grabDy = 0; // where on the header it was held
+    int m_gap = -1;
+    friend class MoveOverlay;
+    // --- end hdr
 };
 
 // One track's header. Its top row: the name (cut short with "…" to fit),
@@ -79,6 +106,12 @@ public:
     Knob *volume() const { return m_volume; }
     Knob *pan() const { return m_pan; }
     QComboBox *outputBox() const { return m_output; }
+    // --- hdr: the readouts beside the dials, click to type a value
+    QLabel *volumeReadout() const { return m_volumeText; }
+    QLabel *panReadout() const { return m_panText; }
+    void editVolume();
+    void editPan();
+    // --- end hdr
 
     // The track's menu (also from the lanes' header area).
     static void fillMenu(QMenu &menu, Project *project, const MtTrack &t, int row, QWidget *parent);
@@ -116,4 +149,11 @@ private:
     QWidget *m_mixRow, *m_instRow, *m_inRow, *m_outRow, *m_optRow, *m_sendRow, *m_fxRow;
     bool m_resizing = false;
     double m_pressY = 0, m_pressH = 0;
+    // --- hdr: a press that may become a move of the track
+    bool dragPress(QMouseEvent *e);
+    bool dragMove(QMouseEvent *e);
+    bool dragRelease(QMouseEvent *e);
+    bool m_dragArmed = false, m_dragging = false;
+    QPoint m_dragFrom; // global
+    // --- end hdr
 };

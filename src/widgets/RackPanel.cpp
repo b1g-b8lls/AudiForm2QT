@@ -20,6 +20,7 @@
 #include <QPainterPath>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QApplication>
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -175,7 +176,14 @@ RackSlots::Cell RackSlots::cellAt(const QPoint &p) const {
 void RackSlots::paintEvent(QPaintEvent *) {
     QPainter p(this);
     const QPalette &pal = palette();
-    const QColor raised = pal.color(QPalette::Button), border = pal.color(QPalette::Mid);
+    // --- legible: a "background: transparent" style sheet over the panel
+    // leaves its grounds transparent black; the rows tint from the
+    // theme's own (black over a light theme reads as grey bands).
+    QColor raised = pal.color(QPalette::Button);
+    if (raised.alpha() == 0)
+        raised = QApplication::palette().color(QPalette::Button);
+    const QColor border = pal.color(QPalette::Mid);
+    // --- end legible
     const QColor accent = pal.color(QPalette::Highlight), text = pal.color(QPalette::WindowText);
     const QColor dim = dimColor(pal);
     const int w = width() - 1;

@@ -5,6 +5,7 @@
 // © The Audiform2 contributors, GPL-3.0-or-later.
 #include "widgets/AnalysisPanels.h"
 
+#include "widgets/Chrome.h" // --- legible: readable
 #include "Project.h"
 #include "Session.h"
 #include "Theme.h"
@@ -111,7 +112,7 @@ void SpectrumPanel::paintEvent(QPaintEvent *) {
         const double x = xOf(f);
         p.setPen(QPen(Theme::instance()->colors().grid, 0));
         p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
-        p.setPen(pal.color(QPalette::PlaceholderText));
+        p.setPen(Chrome::readable(pal.color(QPalette::PlaceholderText), pal.color(QPalette::Base), 0.35)); // --- legible
         p.drawText(QPointF(x + 2, r.bottom() - 3), f >= 1000 ? QStringLiteral("%1k").arg(f / 1000) : QString::number(f));
     }
     if (m_bins.size() < 2)
@@ -311,6 +312,7 @@ PhaseWheelPanel::PhaseWheelPanel(Session *session, QWidget *parent) : LivePanel(
     row->addWidget(m_a);
     row->addWidget(new QLabel(tr("Compare to"), this));
     row->addWidget(m_b);
+    row->setSpacing(6);
     auto *v = new QVBoxLayout(this);
     v->setContentsMargins(4, 4, 4, 4);
     v->addStretch();
@@ -324,12 +326,28 @@ void PhaseWheelPanel::refresh() {
     m_bins.assign(info.bins.begin(), info.bins.end());
 }
 
+namespace {
+constexpr double kBarH = 18, kBarGap = 8;
+}
+
+QRectF PhaseWheelPanel::wheelRect() const {
+    // Under the wheel: a gap, the correlation bar, a gap, then the Signal /
+    // Compare to row (its real height, plus the layout's bottom margin).
+    const double rowH = std::max(m_a->sizeHint().height(), m_b->sizeHint().height());
+    const double bottomRoom = kBarGap + kBarH + kBarGap + 4 + rowH + 4;
+    const double side = std::max(40.0, std::min<double>(width(), height() - bottomRoom));
+    return QRectF((width() - side) / 2, 0, side, side);
+}
+
+QRectF PhaseWheelPanel::correlationBar() const {
+    return QRectF(8, wheelRect().bottom() + kBarGap, width() - 16, kBarH);
+}
+
 void PhaseWheelPanel::paintEvent(QPaintEvent *) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    const double barH = 18, bottomRoom = 34 + barH;
-    const double side = std::max(40.0, std::min<double>(width(), height() - bottomRoom));
-    const QRectF wheel((width() - side) / 2, 0, side, side);
+    const QRectF wheel = wheelRect();
+    const double side = wheel.width();
     // Retro: a `pixel` theme draws the wheel coarse, like a low-res screen,
     // three screen pixels to a drawn one (upstream's phasewheel.rs).
     const bool pixel = Theme::instance()->lookFlag("pixel");
@@ -416,7 +434,7 @@ void PhaseWheelPanel::paintEvent(QPaintEvent *) {
         p.restore();
     }
     // Correlation: -1 .. +1.
-    const QRectF bar(8, side + 6, width() - 16, barH);
+    const QRectF bar = correlationBar();
     p.fillRect(bar, QColor(40, 40, 46));
     const double mid = bar.center().x();
     const double x = mid + std::clamp<double>(m_correlation, -1, 1) * bar.width() / 2;

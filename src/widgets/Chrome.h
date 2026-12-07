@@ -37,6 +37,15 @@ bool isWide(Glyph g);
 // when disabled), so it follows theme changes.
 QIcon icon(Glyph g);
 
+// Text that reads on `ground`: near-black or white, whichever contrasts
+// more (WCAG relative luminance).
+QColor inkOn(const QColor &ground);
+
+// `want` when it reads on `ground` (contrast 3:1 or more), else text that
+// does: inkOn(ground) eased toward the ground by `soften` (0..1), so dim
+// text stays dimmer than full text.
+QColor readable(const QColor &want, const QColor &ground, double soften = 0.0);
+
 // The tab font: upper case, letter-spaced.
 QFont tabFont(const QFont &base);
 

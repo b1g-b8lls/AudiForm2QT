@@ -7,6 +7,7 @@
 #include "chrome/ChromeFx.h"
 #include "chrome/Hud.h"
 #include "chrome/Skin.h"
+#include "widgets/Chrome.h" // --- legible: inkOn
 
 #include <QDateTime>
 #include <QContextMenuEvent>
@@ -482,7 +483,16 @@ void MultitrackView::drawClip(QPainter &p, const MtClip &c, const QRectF &r) {
         QColor bar = base;
         bar.setAlpha(c.selected ? 230 : 170);
         p.fillRect(QRectF(r.left(), r.top(), r.width(), kNameH), bar);
-        p.setPen(pal.color(QPalette::HighlightedText));
+        // --- legible: the name in black or white, whichever reads on the
+        // strip as it shows (the track colour over the lane).
+        {
+            const QColor under = pal.color(QPalette::Base);
+            const double a = bar.alphaF();
+            const QColor shown = QColor::fromRgbF(bar.redF() * a + under.redF() * (1 - a), bar.greenF() * a + under.greenF() * (1 - a),
+                                                  bar.blueF() * a + under.blueF() * (1 - a));
+            p.setPen(Chrome::inkOn(shown));
+        }
+        // --- end legible
         QString label = c.name;
         if (c.locked)
             label = QStringLiteral("\U0001F512 ") + label;

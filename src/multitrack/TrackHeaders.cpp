@@ -8,6 +8,9 @@
 #include "dialogs/PluginControlsDialog.h" // --- p2-plug: native instruments' windows
 
 #include <QActionGroup>
+#include <QApplication> // --- hdr
+#include <QKeyEvent>    // --- hdr
+#include <QTimer>       // --- hdr
 #include <QJsonArray>
 #include <QPointer> // --- p2-plug
 #include <QJsonObject>
@@ -75,9 +78,34 @@ QToolButton *key(QWidget *parent, Chrome::Glyph g, const QString &tip, bool chec
     return b;
 }
 
+// --- legible: a glyph drawn again in the theme's colours whenever they
+// change (a pixmap made once keeps the theme it was made under, pale on
+// a light theme after a dark one).
+class GlyphLabel : public QLabel {
+public:
+    GlyphLabel(QWidget *parent, Chrome::Glyph g, int size) : QLabel(parent), m_glyph(g), m_size(size) { render(); }
+    void setGlyph(Chrome::Glyph g, int size) {
+        m_glyph = g;
+        m_size = size;
+        render();
+    }
+
+protected:
+    void changeEvent(QEvent *e) override {
+        QLabel::changeEvent(e);
+        if (e->type() == QEvent::PaletteChange || e->type() == QEvent::StyleChange)
+            render();
+    }
+
+private:
+    void render() { setPixmap(Chrome::icon(m_glyph).pixmap(QSize(m_size, m_size), devicePixelRatioF())); }
+    Chrome::Glyph m_glyph;
+    int m_size;
+};
+// --- end legible
+
 QLabel *glyphLabel(QWidget *parent, Chrome::Glyph g, const QString &tip = {}) {
-    auto *l = new QLabel(parent);
-    l->setPixmap(Chrome::icon(g).pixmap(QSize(13, 13), parent->devicePixelRatioF()));
+    auto *l = new GlyphLabel(parent, g, 13); // --- legible
     l->setFixedWidth(16);
     l->setAlignment(Qt::AlignCenter);
     l->setToolTip(tip);
@@ -356,7 +384,7 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     // The name and the keys, at every height.
     QHBoxLayout *h = nullptr;
     QWidget *top = row(this, &h);
-    m_kindIcon = new QLabel(top);
+    m_kindIcon = new GlyphLabel(top, Chrome::Glyph::Wave, 14); // --- legible
     m_kindIcon->setFixedWidth(16);
     m_name = new QLineEdit(top);
     m_name->setFrame(false);
@@ -411,6 +439,14 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
     m_panText->setObjectName("Accent");
     m_panText->setFont(small);
     m_pan->setValueLabel(m_panText, panText);
+    // --- hdr: a click on a readout types a value
+    for (QLabel *l : {m_volumeText, m_panText}) {
+        l->installEventFilter(this);
+        l->setCursor(Qt::IBeamCursor);
+    }
+    m_volumeText->setToolTip(tr("Volume (dB)") + QStringLiteral(". ") + tr("Click to type a value."));
+    m_panText->setToolTip(tr("Pan") + QStringLiteral(". ") + tr("Click to type a value (L20, R50, C)."));
+    // --- end hdr
     h->addWidget(glyphLabel(m_mixRow, Chrome::Glyph::Volume, tr("Volume")));
     h->addWidget(m_volume);
     h->addWidget(m_volumeText);
@@ -673,8 +709,10 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
     af2::Editor &ed = m_project->session()->editor();
     const QSignalBlocker b1(m_mute), b2(m_solo), b3(m_volume), b4(m_pan), b5(m_arm), b6(m_mono), b7(m_polarity),
         b8(m_lanes), b9(m_auto), b10(m_input), b11(m_output);
-    m_kindIcon->setPixmap(Chrome::icon(t.isBus() ? Chrome::Glyph::Bus : t.isMidi() ? Chrome::Glyph::Midi : Chrome::Glyph::Wave)
-                              .pixmap(QSize(14, 14), devicePixelRatioF()));
+    // --- legible
+    static_cast<GlyphLabel *>(m_kindIcon)->setGlyph(
+        t.isBus() ? Chrome::Glyph::Bus : t.isMidi() ? Chrome::Glyph::Midi : Chrome::Glyph::Wave, 14);
+    // --- end legible
     m_kindIcon->setToolTip(t.isBus() ? tr("Bus") : t.isMidi() ? tr("MIDI track") : tr("Audio track"));
     m_arm->setVisible(!t.isBus());
     m_arm->setChecked(ed.mt_armed(t.id));
@@ -689,6 +727,10 @@ void TrackHeader::setTrack(const MtTrack &t, int row) {
         m_volume->setValue(t.volumeDb <= -60 ? -600 : static_cast<int>(std::lround(t.volumeDb * 10)));
     if (!m_pan->isSliderDown())
         m_pan->setValue(static_cast<int>(std::lround(t.pan * 100)));
+    // --- hdr: the readouts follow (set with the dials' signals blocked)
+    m_volume->syncLabel();
+    m_pan->syncLabel();
+    // --- end hdr
     {
         const QSignalBlocker b12(m_miniVolume), b13(m_miniPan);
         m_miniVolume->setValue(m_volume->value());
@@ -850,6 +892,33 @@ void TrackHeader::fitRows() {
 }
 
 bool TrackHeader::eventFilter(QObject *watched, QEvent *e) {
+    // --- hdr: the readouts open an edit on a click; the name, read only,
+    // also moves the track when dragged.
+    if (watched == m_volumeText || watched == m_panText) {
+        if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseButtonDblClick) {
+            if (static_cast<QMouseEvent *>(e)->button() == Qt::LeftButton) {
+                m_project->selectTrack(static_cast<qint64>(m_track.id));
+                return true;
+            }
+        } else if (e->type() == QEvent::MouseButtonRelease) {
+            auto *me = static_cast<QMouseEvent *>(e);
+            if (me->button() == Qt::LeftButton && static_cast<QWidget *>(watched)->rect().contains(me->position().toPoint())) {
+                watched == m_volumeText ? editVolume() : editPan();
+                return true;
+            }
+        }
+    }
+    if (watched == m_name && m_name->isReadOnly()) {
+        if (e->type() == QEvent::MouseMove && (static_cast<QMouseEvent *>(e)->buttons() & Qt::LeftButton)) {
+            dragMove(static_cast<QMouseEvent *>(e));
+            return true; // no selecting in the read-only name
+        }
+        if (e->type() == QEvent::MouseButtonRelease && dragRelease(static_cast<QMouseEvent *>(e)))
+            return true;
+        if (e->type() == QEvent::MouseButtonPress)
+            dragPress(static_cast<QMouseEvent *>(e));
+    }
+    // --- end hdr
     if (watched == m_name && m_name->isReadOnly()) {
         if (e->type() == QEvent::MouseButtonDblClick) {
             m_name->setReadOnly(false);
@@ -883,6 +952,8 @@ void TrackHeader::mousePressEvent(QMouseEvent *e) {
         m_pressY = e->globalPosition().y();
         m_pressH = m_track.height;
         m_project->beginLive();
+    } else {
+        dragPress(e); // --- hdr
     }
 }
 
@@ -891,15 +962,87 @@ void TrackHeader::mouseMoveEvent(QMouseEvent *e) {
         m_project->setHeight(m_track.id, std::clamp(m_pressH + e->globalPosition().y() - m_pressY, 30.0, 600.0));
         return;
     }
+    if (dragMove(e)) // --- hdr
+        return;
     setCursor(e->position().y() >= height() - kGrip - 1 ? Qt::SizeVerCursor : Qt::ArrowCursor);
 }
 
-void TrackHeader::mouseReleaseEvent(QMouseEvent *) {
+void TrackHeader::mouseReleaseEvent(QMouseEvent *e) {
+    dragRelease(e); // --- hdr
     if (m_resizing) {
         m_resizing = false;
         m_project->endGesture(QStringLiteral("Track height"));
     }
 }
+
+// --- hdr: moving the track. A left press arms it; past the usual drag
+// distance the column takes over: a line where it would land, the header
+// following the pointer, scrolling near the edges; the release moves it
+// (one undo step, upstream's "Move track").
+bool TrackHeader::dragPress(QMouseEvent *e) {
+    m_dragArmed = e->button() == Qt::LeftButton;
+    m_dragging = false;
+    m_dragFrom = e->globalPosition().toPoint();
+    return false;
+}
+
+bool TrackHeader::dragMove(QMouseEvent *e) {
+    if (!m_dragArmed || !(e->buttons() & Qt::LeftButton))
+        return false;
+    auto *column = qobject_cast<TrackHeaders *>(parentWidget());
+    if (!column)
+        return false;
+    const QPoint at = e->globalPosition().toPoint();
+    if (!m_dragging && (at - m_dragFrom).manhattanLength() >= QApplication::startDragDistance()) {
+        m_dragging = true;
+        column->beginMove(this, m_dragFrom);
+    }
+    if (m_dragging)
+        column->dragMove(at);
+    return true;
+}
+
+bool TrackHeader::dragRelease(QMouseEvent *) {
+    const bool was = m_dragging;
+    m_dragArmed = m_dragging = false;
+    if (was)
+        if (auto *column = qobject_cast<TrackHeaders *>(parentWidget()))
+            column->endMove(true);
+    return was;
+}
+
+// The readouts, typed: Enter or clicking away sets it (one undo step,
+// "Track settings" as the dials), Escape leaves it.
+void TrackHeader::editVolume() {
+    Project *p = m_project;
+    const quint64 id = m_track.id;
+    const float db = m_track.volumeDb;
+    const QString cur = db <= -60 ? QStringLiteral("-inf") : QStringLiteral("%1%2").arg(db > 0 ? "+" : "").arg(db, 0, 'f', 1);
+    editInline(m_volumeText, cur, [p, id](const QString &t) {
+        double v = 0;
+        if (!parseDb(t, &v))
+            return;
+        // The dial's range, -60 dB and below being off (-inf).
+        const float set = v <= -60 ? -120.0f : static_cast<float>(std::min(v, 12.0));
+        p->beginLive();
+        p->setVolume(id, set);
+        p->endGesture(QStringLiteral("Track settings"));
+    });
+}
+
+void TrackHeader::editPan() {
+    Project *p = m_project;
+    const quint64 id = m_track.id;
+    editInline(m_panText, panText(static_cast<int>(std::lround(m_track.pan * 100))), [p, id](const QString &t) {
+        int v = 0;
+        if (!parsePan(t, &v))
+            return;
+        p->beginLive();
+        p->setPan(id, v / 100.0f);
+        p->endGesture(QStringLiteral("Track settings"));
+    });
+}
+// --- end hdr
 
 void TrackHeader::mouseDoubleClickEvent(QMouseEvent *e) {
     if (e->position().y() >= height() - kGrip - 1) {
@@ -1395,7 +1538,160 @@ void TrackHeaders::place() {
     update();
 }
 
-void TrackHeaders::resizeEvent(QResizeEvent *) { place(); }
+void TrackHeaders::resizeEvent(QResizeEvent *) {
+    place();
+    if (m_overlay) // --- hdr
+        m_overlay->setGeometry(rect());
+}
+
+// --- hdr: moving a track by its header
+// Over the column while a track moves: the slot it leaves dimmed, a line
+// in the accent where it would land, and the header itself following the
+// pointer.
+class MoveOverlay : public QWidget {
+public:
+    explicit MoveOverlay(TrackHeaders *column) : QWidget(column), m_column(column) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setObjectName(QStringLiteral("TrackMoveIndicator"));
+    }
+    QPixmap ghost;
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        TrackHeaders *c = m_column;
+        if (!c->m_moving)
+            return;
+        QPainter p(this);
+        const QPalette &pal = palette();
+        QColor dim = pal.color(QPalette::Window).darker(140);
+        dim.setAlpha(150);
+        p.fillRect(c->m_moving->geometry(), dim);
+        const QColor accent = pal.color(QPalette::Highlight);
+        if (!ghost.isNull()) {
+            const QSizeF sz = QSizeF(ghost.size()) / ghost.devicePixelRatio();
+            const QRectF r(0, c->m_dragAt.y() - c->m_grabDy, sz.width(), sz.height());
+            p.setOpacity(0.6);
+            p.drawPixmap(r.topLeft(), ghost);
+            p.setOpacity(1);
+            p.setPen(QPen(pal.color(QPalette::Mid), 1));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
+        }
+        if (c->m_gap >= 0) {
+            const int y = std::clamp(c->gapY(c->m_gap), 1, std::max(1, height() - 2));
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(QPen(accent, 3, Qt::SolidLine, Qt::FlatCap));
+            p.drawLine(QPointF(0, y), QPointF(width(), y));
+            // A small arrow at the left, pointing in.
+            p.setPen(Qt::NoPen);
+            p.setBrush(accent);
+            p.drawPolygon(QPolygonF({QPointF(0, y - 6), QPointF(8, y), QPointF(0, y + 6)}));
+        }
+    }
+
+private:
+    TrackHeaders *m_column;
+};
+
+int TrackHeaders::gapY(int gap) const {
+    const QList<MtTrack> ts = m_project->tracks();
+    double y = -m_scroll;
+    for (int k = 0; k < gap && k < ts.size(); ++k)
+        y += ts[k].height;
+    return static_cast<int>(std::lround(y));
+}
+
+void TrackHeaders::updateGap() {
+    // The gap nearest the pointer, as upstream's: past a track's middle
+    // is below it.
+    const QList<MtTrack> ts = m_project->tracks();
+    double y = -m_scroll;
+    int gap = 0;
+    for (int k = 0; k < ts.size(); ++k) {
+        if (m_dragAt.y() > y + ts[k].height / 2.0)
+            gap = k + 1;
+        y += ts[k].height;
+    }
+    m_gap = gap;
+    if (m_overlay)
+        m_overlay->update();
+}
+
+void TrackHeaders::beginMove(TrackHeader *h, const QPoint &global) {
+    m_moving = h;
+    m_dragAt = mapFromGlobal(global);
+    m_grabDy = h->mapFromGlobal(global).y();
+    if (!m_overlay) {
+        m_overlay = new MoveOverlay(this);
+        m_edgeScroll = new QTimer(this);
+        m_edgeScroll->setInterval(30);
+        connect(m_edgeScroll, &QTimer::timeout, this, [this] {
+            // Faster the nearer the edge (or past it).
+            constexpr int kEdge = 28;
+            const int y = m_dragAt.y();
+            int dy = 0;
+            if (y < kEdge)
+                dy = -std::clamp((kEdge - y) / 2, 2, 40);
+            else if (y > height() - kEdge)
+                dy = std::clamp((y - height() + kEdge) / 2, 2, 40);
+            if (dy != 0) {
+                Q_EMIT scrollBy(dy);
+                updateGap();
+            }
+        });
+    }
+    static_cast<MoveOverlay *>(m_overlay)->ghost = h->grab();
+    m_overlay->setGeometry(rect());
+    m_overlay->show();
+    m_overlay->raise();
+    m_edgeScroll->start();
+    qApp->installEventFilter(this);
+    updateGap();
+}
+
+void TrackHeaders::dragMove(const QPoint &global) {
+    if (!m_moving)
+        return;
+    m_dragAt = mapFromGlobal(global);
+    updateGap();
+}
+
+void TrackHeaders::endMove(bool drop) {
+    if (!m_moving)
+        return;
+    qApp->removeEventFilter(this);
+    m_edgeScroll->stop();
+    m_overlay->hide();
+    static_cast<MoveOverlay *>(m_overlay)->ghost = QPixmap();
+    const quint64 id = m_moving->trackId();
+    const int gap = m_gap;
+    m_moving = nullptr;
+    m_gap = -1;
+    int from = -1;
+    const QList<MtTrack> ts = m_project->tracks();
+    for (int i = 0; i < ts.size(); ++i)
+        if (ts[i].id == id)
+            from = i;
+    if (!drop || from < 0 || gap < 0)
+        return;
+    const int to = gap > from ? gap - 1 : gap;
+    if (to != from)
+        m_project->moveTrack(id, to);
+}
+
+bool TrackHeaders::eventFilter(QObject *watched, QEvent *e) {
+    // Escape drops a move in progress.
+    if (m_moving && (e->type() == QEvent::ShortcutOverride || e->type() == QEvent::KeyPress) &&
+        static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape) {
+        // Not a window shortcut's: taken here, then the press drops it.
+        e->accept();
+        if (e->type() == QEvent::KeyPress)
+            endMove(false);
+        return true;
+    }
+    return QWidget::eventFilter(watched, e);
+}
+// --- end hdr
 
 void TrackHeaders::paintEvent(QPaintEvent *) {
     QPainter p(this);

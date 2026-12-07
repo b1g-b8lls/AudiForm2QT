@@ -39,6 +39,7 @@ public:
 
     QString selectedModel() const;
     void refresh();  // the model list and engine state
+    void footerInk(); // --- legible: the footer's text readable on its ground
     void separate(); // the Separate (Enhance) button
 
 private:
@@ -79,7 +80,7 @@ private:
     QWidget *m_stepsBox;
     QComboBox *m_steps;
     // The footer.
-    QFrame *m_footer;
+    QFrame *m_footer = nullptr;
     QLabel *m_source, *m_runNote, *m_title, *m_status;
     QPushButton *m_separate, *m_cancel;
     QProgressBar *m_progress;

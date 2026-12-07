@@ -25,6 +25,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDockWidget>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QKeySequenceEdit>
@@ -39,6 +40,7 @@
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <QComboBox>
+#include <QHBoxLayout>
 #include <QPainter>
 #include <QSignalBlocker>
 #include <QTabWidget>
@@ -291,6 +293,14 @@ void MainWindow::buildWorkspaceMenu() {
     connect(m_workspaceBox, &QComboBox::activated, this,
             [this](int i) { applyWorkspace(m_workspaceBox->itemData(i).toString()); });
     m_toolsBar->addWidget(m_workspaceBox);
+    // Where the Discord button goes while a drawn title bar has the menu
+    // bar's right end for the window buttons (src/chrome/TitleBar).
+    auto *discordSlot = new QWidget(m_toolsBar);
+    discordSlot->setObjectName("DiscordSlot");
+    auto *slotLayout = new QHBoxLayout(discordSlot);
+    slotLayout->setContentsMargins(8, 0, 0, 0);
+    slotLayout->setSpacing(0);
+    m_toolsBar->addWidget(discordSlot);
     auto *gap = new QWidget(m_toolsBar);
     gap->setFixedWidth(16);
     m_toolsBar->addWidget(gap);

@@ -271,6 +271,9 @@ MultitrackEditor::MultitrackEditor(Project *project, QWidget *parent)
         m_view->setRange(v * m_view->length() / kScrollUnitsPerView, m_view->length());
     });
     connect(m_vscroll, &QScrollBar::valueChanged, m_lanes, &MultitrackView::setScroll);
+    // --- hdr: a track moved by its header scrolls the column near its edges
+    connect(m_headers, &TrackHeaders::scrollBy, this, [this](int dy) { m_vscroll->setValue(m_vscroll->value() + dy); });
+    // --- end hdr
     // Page along with playback.
     connect(project->session(), &Session::positionChanged, this, [this](double t) {
         if (Prefs::followPlayhead() && m_project->session()->isMultitrack() && !m_view->contains(t))

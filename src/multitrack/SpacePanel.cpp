@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "multitrack/SpacePanel.h"
 
+#include "widgets/Chrome.h" // --- legible: readable
 #include "Project.h"
 #include "Session.h"
 #include "rust/cxx.h"
@@ -204,7 +205,12 @@ void RoomView::paintEvent(QPaintEvent *) {
     p.drawRect(room);
     p.drawLine(QPointF(room.center().x(), room.top()), QPointF(room.center().x(), room.bottom()));
     p.drawLine(QPointF(room.left(), room.center().y()), QPointF(room.right(), room.center().y()));
-    p.setPen(pal.color(QPalette::PlaceholderText));
+    // --- legible: dim words that read on the room's ground (a theme
+    // whose view ground is as dark as its text, as Grey Desktop '95's).
+    const QColor dimInk = Chrome::readable(pal.color(QPalette::PlaceholderText), pal.color(QPalette::Base), 0.35);
+    const QColor textInk = Chrome::readable(pal.color(QPalette::Text), pal.color(QPalette::Base));
+    // --- end legible
+    p.setPen(dimInk);
     p.drawText(QRectF(room.left(), room.bottom() + 1, room.width(), 12), Qt::AlignCenter, tr("Back"));
     if (info.layout.empty()) {
         p.drawText(room, Qt::AlignCenter | Qt::TextWordWrap, tr("A stereo session: pick a layout to place its tracks in a room."));
@@ -215,10 +221,10 @@ void RoomView::paintEvent(QPaintEvent *) {
         if (!s.placed)
             continue;
         const QPointF c = toScreen(s.x, s.y);
-        p.setPen(QPen(pal.color(QPalette::Text), 1));
+        p.setPen(QPen(textInk, 1)); // --- legible
         p.setBrush(s.z > 0.1f ? Qt::transparent : pal.color(QPalette::Mid));
         p.drawRect(QRectF(c.x() - 6, c.y() - 6, 12, 12));
-        p.setPen(pal.color(QPalette::PlaceholderText));
+        p.setPen(dimInk); // --- legible
         p.drawText(QPointF(c.x() + 8, c.y() + 4), qs(s.name));
     }
     // Tracks: the picked one last (on top), kept to the room.

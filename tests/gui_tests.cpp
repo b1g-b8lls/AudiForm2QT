@@ -2122,6 +2122,73 @@ private Q_SLOTS:
         QVERIFY(Theme::instance()->apply(before));
     }
 
+    // The Phase panel: the correlation bar clear of the wheel above it and
+    // of the Signal / Compare to row below, at any size.
+    void phaseCorrelationBarSpacing() {
+        auto *dock = m_win->findChild<QDockWidget *>("PhaseDock");
+        auto *panel = m_win->findChild<PhaseWheelPanel *>();
+        QVERIFY(dock && panel);
+        dock->show();
+        dock->raise();
+        const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS");
+        for (const QSize size : {QSize(260, 200), QSize(260, 300), QSize(420, 330), QSize(300, 700), QSize(600, 260)}) {
+            panel->resize(size);
+            QApplication::processEvents();
+            int rowTop = panel->height();
+            for (QComboBox *c : panel->findChildren<QComboBox *>())
+                rowTop = std::min(rowTop, c->geometry().top());
+            const QRectF bar = panel->correlationBar(), wheel = panel->wheelRect();
+            QVERIFY2(bar.top() - wheel.bottom() >= 6 && rowTop - bar.bottom() >= 6,
+                     qPrintable(QStringLiteral("%1x%2: wheel to %3, bar %4..%5, row at %6")
+                                    .arg(size.width()).arg(size.height()).arg(wheel.bottom()).arg(bar.top()).arg(bar.bottom()).arg(rowTop)));
+            if (!dir.isEmpty())
+                panel->grab().save(QStringLiteral("%1/phase-%2x%3.png").arg(dir).arg(size.width()).arg(size.height()));
+        }
+    }
+
+    // --- legible: text and small icons stay readable on light themes,
+    // also after switching from a dark one.
+    void legibleOnLightThemes() {
+        const QString before = Theme::instance()->current();
+        // The helpers: black or white by the ground; dim text kept when it
+        // reads, replaced when it doesn't.
+        QCOMPARE(Chrome::inkOn(QColor(250, 245, 255)).lightness() < 60, true);
+        QCOMPARE(Chrome::inkOn(QColor(20, 20, 30)), QColor(255, 255, 255));
+        QCOMPARE(Chrome::readable(QColor(90, 90, 90), QColor(255, 255, 255)), QColor(90, 90, 90));
+        QVERIFY(Chrome::readable(QColor(40, 40, 40), QColor(0, 0, 0)).lightness() > 120);
+        QVERIFY(Theme::instance()->apply("Analog"));
+        multitrackWithClip();
+        QVERIFY(Theme::instance()->apply(QString::fromUtf8("Mall Pastel '95 (モール・パステル '95)")));
+        QApplication::processEvents();
+        const QColor panel = QApplication::palette().color(QPalette::Window);
+        // The headers' small icons are drawn again in the light theme's ink.
+        int icons = 0;
+        for (QLabel *l : m_win->multitrack()->findChildren<QLabel *>()) {
+            const QPixmap pm = l->pixmap();
+            if (pm.isNull() || !l->isVisible())
+                continue;
+            const QImage img = pm.toImage();
+            int darkest = 255;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x)
+                    if (const QColor c = img.pixelColor(x, y); c.alpha() > 200)
+                        darkest = std::min(darkest, c.lightness());
+            if (darkest == 255)
+                continue;
+            ++icons;
+            QVERIFY2(darkest < panel.lightness() - 90, qPrintable(QStringLiteral("icon at %1 on %2").arg(darkest).arg(panel.lightness())));
+        }
+        QVERIFY(icons > 2);
+        // The effects rack's rows: tinted from the theme, not grey bands.
+        auto *rack = m_win->findChild<QWidget *>("RackSlots");
+        QVERIFY(rack);
+        const QImage rows = rack->grab().toImage();
+        const QColor row = rows.pixelColor(rows.width() / 2, rows.height() / 8);
+        QVERIFY2(row.lightness() > 180, qPrintable(row.name()));
+        QVERIFY(Theme::instance()->apply(before));
+    }
+    // --- end legible
+
     void titleBarFollowsTheTheme() {
         // A drawn theme draws the title bar: no desktop frame, the window
         // buttons and title in the menu bar; System keeps the desktop's.
@@ -2135,13 +2202,22 @@ private Q_SLOTS:
         QVERIFY(!(m_win->windowFlags() & Qt::FramelessWindowHint));
         QVERIFY(!close->isVisible());
         QVERIFY(!title->isVisible());
+        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(m_win->findChild<QPushButton *>("DiscordButton")));
         QVERIFY(Theme::instance()->apply("Analog"));
         QApplication::processEvents();
         QVERIFY(m_win->isVisible());
         QVERIFY(m_win->windowFlags() & Qt::FramelessWindowHint);
         QVERIFY(close->isVisible());
         QVERIFY(title->isVisible());
-        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(m_win->findChild<QPushButton *>("DiscordButton")));
+        // The window buttons have the menu bar's right end to themselves;
+        // the Discord button sits under them, in the tools bar.
+        auto *discord = m_win->findChild<QPushButton *>("DiscordButton");
+        auto *discordSlot = m_win->findChild<QWidget *>("DiscordSlot");
+        QVERIFY(discord && discordSlot);
+        QVERIFY(discordSlot->isAncestorOf(discord));
+        QVERIFY(discord->isVisible());
+        QVERIFY(!m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
+        QVERIFY(discord->mapTo(m_win, QPoint(0, 0)).y() >= close->mapTo(m_win, QPoint(0, close->height())).y());
         // One drawn theme to another: the window stays as it is.
         QWindow *handle = m_win->windowHandle();
         QString other;
@@ -2174,6 +2250,10 @@ private Q_SLOTS:
         QVERIFY(!(m_win->windowFlags() & Qt::FramelessWindowHint));
         QVERIFY(!close->isVisible());
         QVERIFY(m_win->isVisible());
+        // With the desktop's frame the Discord button is back in the menu bar.
+        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
+        QVERIFY(discord->isVisible());
+        QVERIFY(!discordSlot->isVisible());
         QSettings().setValue("prefs/customTitleBar", true);
         Prefs::instance()->notify();
         QVERIFY(m_win->windowFlags() & Qt::FramelessWindowHint);
@@ -2865,7 +2945,12 @@ private Q_SLOTS:
         auto *discord = m_win->findChild<QPushButton *>("DiscordButton");
         QVERIFY(discord);
         QCOMPARE(discord->text(), QStringLiteral("Discord"));
-        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
+        // At the menu bar's right end, or under the window buttons in the
+        // tools bar while a drawn theme draws the title bar.
+        if (m_win->windowFlags() & Qt::FramelessWindowHint)
+            QVERIFY(m_win->findChild<QWidget *>("DiscordSlot")->isAncestorOf(discord));
+        else
+            QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
         for (const char *n : {"GettingStarted", "ReportProblem", "JoinDiscord", "About"})
             QVERIFY2(m_win->findChild<QAction *>(n), n);
         auto *prefs = m_win->findChild<QAction *>("Preferences");
@@ -6931,6 +7016,189 @@ private Q_SLOTS:
         QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
     }
     // --- end p2-motion
+
+    // --- hdr: tracks moved by dragging their headers; volume and pan typed
+    // into the headers' readouts (and the mixer's level)
+    void hdrDragHeaderMovesTrack() {
+        multitrackWithClip();
+        pr()->addTrack(true);
+        QApplication::processEvents();
+        TrackHeaders *heads = m_win->multitrack()->headers();
+        auto ids = [this] {
+            QList<quint64> v;
+            for (const MtTrack &t : pr()->tracks())
+                v << t.id;
+            return v;
+        };
+        const QList<quint64> start = ids();
+        QVERIFY(start.size() >= 3);
+        const int h0 = int(pr()->tracks()[0].height), h1 = int(pr()->tracks()[1].height);
+        // A press and a move short of the drag distance: nothing moves.
+        TrackHeader *first = heads->header(0);
+        const QPoint grab(7, 20); // the empty strip between the colour tab and the name
+        QTest::mousePress(first, Qt::LeftButton, {}, grab);
+        QTest::mouseMove(first, grab + QPoint(0, 2));
+        QVERIFY(!heads->moving());
+        QTest::mouseRelease(first, Qt::LeftButton, {}, grab + QPoint(0, 2));
+        QCOMPARE(ids(), start);
+        // Dragged below the second track's middle: it lands after it.
+        const QPoint drop(7, h0 + h1 * 3 / 4);
+        QTest::mousePress(first, Qt::LeftButton, {}, grab);
+        for (int i = 1; i <= 8; ++i)
+            QTest::mouseMove(first, grab + (drop - grab) * i / 8);
+        QVERIFY(heads->moving());
+        QCOMPARE(heads->dropGap(), 2);
+        auto *indicator = heads->findChild<QWidget *>("TrackMoveIndicator");
+        QVERIFY(indicator && indicator->isVisible());
+        shot("hdr-drag-indicator");
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+            heads->grab().save(dir + "/hdr-drag-indicator-column.png");
+        QTest::mouseRelease(first, Qt::LeftButton, {}, drop);
+        QVERIFY(!heads->moving());
+        QVERIFY(!indicator->isVisible());
+        QList<quint64> swapped = start;
+        swapped.swapItemsAt(0, 1);
+        QCOMPARE(ids(), swapped);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Move track"));
+        s()->undo();
+        QCOMPARE(ids(), start);
+        // By the name, the bus (last) to the top.
+        TrackHeader *last = heads->header(int(start.size()) - 1);
+        QLineEdit *name = last->findChildren<QLineEdit *>().value(0);
+        QVERIFY(name && name->isReadOnly());
+        const QPoint n0 = name->rect().center();
+        const QPoint up = name->mapFromGlobal(heads->mapToGlobal(QPoint(20, 3)));
+        QTest::mousePress(name, Qt::LeftButton, {}, n0);
+        for (int i = 1; i <= 8; ++i)
+            QTest::mouseMove(name, n0 + (up - n0) * i / 8);
+        QCOMPARE(heads->dropGap(), 0);
+        QTest::mouseRelease(name, Qt::LeftButton, {}, up);
+        QCOMPARE(ids().first(), start.last());
+        QCOMPARE(name->selectedText(), QString());
+        s()->undo();
+        QCOMPARE(ids(), start);
+        // Escape drops a move.
+        first = heads->header(0);
+        QTest::mousePress(first, Qt::LeftButton, {}, grab);
+        for (int i = 1; i <= 8; ++i)
+            QTest::mouseMove(first, grab + (drop - grab) * i / 8);
+        QVERIFY(heads->moving());
+        QTest::keyClick(heads, Qt::Key_Escape);
+        QVERIFY(!heads->moving());
+        QTest::mouseRelease(first, Qt::LeftButton, {}, drop);
+        QCOMPARE(ids(), start);
+        // The keys still click.
+        QTest::mouseClick(first->muteButton(), Qt::LeftButton);
+        QVERIFY(pr()->tracks()[0].mute);
+        QTest::mouseClick(first->soloButton(), Qt::LeftButton);
+        QVERIFY(pr()->tracks()[0].solo);
+        QCOMPARE(ids(), start);
+    }
+
+    void hdrTypeVolumeAndPan() {
+        multitrackWithClip();
+        TrackHeader *h = m_win->multitrack()->headers()->header(0);
+        const quint64 id = pr()->tracks()[0].id;
+        auto track = [this, id] {
+            for (const MtTrack &t : pr()->tracks())
+                if (t.id == id)
+                    return t;
+            return MtTrack{};
+        };
+        auto open = [](QWidget *host) {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            return host->findChild<QLineEdit *>("ValueEdit");
+        };
+        // Types `text` into the readout's edit and ends it with `end`.
+        auto type = [&](QLabel *l, const QString &text, Qt::Key end = Qt::Key_Return) {
+            QTest::mouseClick(l, Qt::LeftButton, {}, l->rect().center());
+            QLineEdit *e = open(h);
+            QVERIFY(e && e->isVisible());
+            e->selectAll();
+            QTest::keyClicks(e, text);
+            QTest::keyClick(e, end);
+            QApplication::processEvents();
+            QVERIFY(!open(h));
+        };
+        QLabel *pan = h->panReadout(), *vol = h->volumeReadout();
+        QVERIFY(pan->isVisible() && vol->isVisible());
+        type(pan, "50");
+        QCOMPARE(track().pan, 0.5f);
+        QCOMPARE(pan->text(), QStringLiteral("R50"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Track settings"));
+        type(pan, "L20");
+        QCOMPARE(track().pan, -0.2f);
+        QCOMPARE(pan->text(), QStringLiteral("L20"));
+        type(pan, "C");
+        QCOMPARE(track().pan, 0.0f);
+        QCOMPARE(pan->text(), QStringLiteral("C"));
+        type(pan, "R50");
+        QCOMPARE(track().pan, 0.5f);
+        type(pan, "-20");
+        QCOMPARE(track().pan, -0.2f);
+        type(pan, "R250"); // clamped
+        QCOMPARE(track().pan, 1.0f);
+        QCOMPARE(pan->text(), QStringLiteral("R100"));
+        type(pan, "0");
+        QCOMPARE(pan->text(), QStringLiteral("C"));
+        // One undo step each.
+        s()->undo();
+        QCOMPARE(track().pan, 1.0f);
+        s()->redo();
+        // Escape leaves it; nonsense changes nothing.
+        type(pan, "L40", Qt::Key_Escape);
+        QCOMPARE(track().pan, 0.0f);
+        type(pan, "left-ish");
+        QCOMPARE(track().pan, 0.0f);
+        type(vol, "-6");
+        QCOMPARE(track().volumeDb, -6.0f);
+        QCOMPARE(vol->text(), QStringLiteral("-6"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Track settings"));
+        type(vol, "+3.5 dB");
+        QCOMPARE(track().volumeDb, 3.5f);
+        type(vol, "40"); // clamped to the dial's top
+        QCOMPARE(track().volumeDb, 12.0f);
+        type(vol, "-inf");
+        QVERIFY(track().volumeDb <= -60.0f);
+        QCOMPARE(vol->text(), QStringLiteral("-inf"));
+        s()->undo();
+        QCOMPARE(track().volumeDb, 12.0f);
+        // Clicking elsewhere sets what was typed.
+        QTest::mouseClick(vol, Qt::LeftButton, {}, vol->rect().center());
+        QLineEdit *e = open(h);
+        QVERIFY(e);
+        e->setFocus();
+        e->selectAll();
+        QTest::keyClicks(e, "-3");
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            m_win->multitrack()->headers()->grab().save(dir + "/hdr-inline-edit.png");
+            shot("hdr-inline-edit-window");
+        }
+        e->clearFocus();
+        QApplication::processEvents();
+        QCOMPARE(track().volumeDb, -3.0f);
+        // The mixer's level: a click types (a double-click is still 0 dB).
+        auto *mixer = m_win->findChild<MixerPanel *>();
+        m_win->centerTabs()->setCurrentWidget(mixer);
+        QApplication::processEvents();
+        QWidget *strip = mixer->strip(0);
+        auto *level = strip->findChild<QLabel *>("MixerLevel");
+        QVERIFY(level && level->isVisible());
+        QTest::mouseClick(level, Qt::LeftButton, {}, level->rect().center());
+        QTRY_VERIFY(open(strip));
+        e = open(strip);
+        e->selectAll();
+        QTest::keyClicks(e, "-6");
+        QTest::keyClick(e, Qt::Key_Return);
+        QApplication::processEvents();
+        QCOMPARE(track().volumeDb, -6.0f);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Mixer"));
+        QTest::mouseDClick(level, Qt::LeftButton, {}, level->rect().center());
+        QTest::qWait(QApplication::doubleClickInterval() + 100);
+        QVERIFY(!open(strip));
+        QVERIFY(std::abs(track().volumeDb) < 0.2f);
+    }
+    // --- end hdr
 };
 
 QTEST_MAIN(GuiTests)

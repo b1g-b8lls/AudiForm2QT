@@ -82,6 +82,9 @@ class PhaseWheelPanel : public LivePanel {
 public:
     explicit PhaseWheelPanel(Session *session, QWidget *parent = nullptr);
     float correlation() const { return m_correlation; }
+    // The wheel's square and the correlation bar under it, for this size.
+    QRectF wheelRect() const;
+    QRectF correlationBar() const;
 
 protected:
     void refresh() override;
