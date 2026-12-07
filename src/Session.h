@@ -145,6 +145,11 @@ public:
     bool isPlaying() const;
     double position() const;
     bool isLooping() const { return m_loop; }
+    // --- menus: Skip Selection (upstream PlayMode::Skip): playback jumps
+    // over the time selection. Loop and Skip are one or the other.
+    bool isSkipping() const { return m_skip; }
+    void setSkipping(bool on);
+    // --- end menus
     bool isRecording() const { return m_editor->is_recording(); }
     // --- p2-trans: where playback began (upstream's start marker; NaN when
     // stopped), and Pause holding it.
@@ -212,6 +217,12 @@ public Q_SLOTS:
     // previewed without touching the file.
     // `data`: a capture or impulse response loaded for the effect ("" none).
     bool applyEffect(const QString &id, const QList<float> &values, const QString &data = QString());
+    // --- menus: Effects > Repeat Last Effect (upstream's last_effect): the
+    // effect last applied, with its values.
+    QString lastEffect() const { return m_lastEffect; }
+    QList<float> lastEffectValues() const { return m_lastValues; }
+    bool repeatLastEffect() { return !m_lastEffect.isEmpty() && applyEffect(m_lastEffect, m_lastValues, m_lastData); }
+    // --- end menus
     void previewEffect(const QString &id, const QList<float> &values, const QString &data = QString());
     // An export was started (ExportDialog): its progress is reported.
     void exportStarted() {
@@ -240,6 +251,7 @@ public Q_SLOTS:
     void setLooping(bool on);
 
 Q_SIGNALS:
+    void playModeChanged(); // --- menus: Loop or Skip went on or off
     void documentsChanged(); // opened, closed, renamed, dirty flag
     void currentChanged();   // another file came to the front (or none)
     void loaded();           // a file was opened, or saved under a new name
@@ -291,6 +303,9 @@ private:
     QTimer m_timer;
     QString m_notice;
     bool m_loop = false;
+    bool m_skip = false; // --- menus
+    QString m_lastEffect, m_lastData; // --- menus
+    QList<float> m_lastValues;
     bool m_wasPlaying = false;
     bool m_playingFile = false; // --- bugs-transport: what last played was the file or the session
     bool m_wasBusy = false;

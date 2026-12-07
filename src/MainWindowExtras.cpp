@@ -289,8 +289,34 @@ void MainWindow::buildWorkspaceMenu() {
     m_workspaceBox->setObjectName("WorkspaceBox");
     m_workspaceBox->setMinimumWidth(150);
     m_workspaceBox->setFont(Chrome::tabFont(m_workspaceBox->font()));
-    connect(m_workspaceBox, &QComboBox::activated, this,
-            [this](int i) { applyWorkspace(m_workspaceBox->itemData(i).toString()); });
+    connect(m_workspaceBox, &QComboBox::activated, this, [this](int i) {
+        const QString what = m_workspaceBox->itemData(i).toString();
+        // --- menus: upstream's drop-down ends with Reset to Saved Layout;
+        // this program's own workspaces are saved and deleted here too.
+        if (what == QLatin1String("\x01reset")) {
+            applyWorkspace(QSettings().value("workspace/current", QStringLiteral("Music")).toString(), true);
+        } else if (what == QLatin1String("\x01save")) {
+            bool ok = false;
+            const QString n =
+                QInputDialog::getText(this, tr("Save Workspace"), tr("Name:"), QLineEdit::Normal, QString(), &ok).trimmed();
+            if (ok && !n.isEmpty())
+                saveWorkspace(n);
+        } else if (what == QLatin1String("\x01delete")) {
+            QStringList own = QSettings().value("workspace/names").toStringList();
+            bool ok = false;
+            const QString n = QInputDialog::getItem(this, tr("Delete Workspace"), tr("Workspace:"), own, 0, false, &ok);
+            if (ok && !n.isEmpty()) {
+                QSettings st;
+                own.removeAll(n);
+                st.setValue("workspace/names", own);
+                st.remove("workspace/state/" + n);
+            }
+        } else {
+            applyWorkspace(what);
+        }
+        syncWorkspaceBox();
+        // --- end menus
+    });
     m_toolsBar->addWidget(m_workspaceBox);
     auto *gap = new QWidget(m_toolsBar);
     gap->setFixedWidth(16);
@@ -298,46 +324,6 @@ void MainWindow::buildWorkspaceMenu() {
     m_toolsBar->addWidget(new Logo(m_session, m_toolsBar));
     syncWorkspaceBox();
 
-    QMenu *m = m_viewMenu->addMenu(tr("&Workspace"));
-    m->setObjectName("WorkspaceMenu");
-    connect(m, &QMenu::aboutToShow, this, [this, m] {
-        m->clear();
-        const QString current = QSettings().value("workspace/current", QStringLiteral("Music")).toString();
-        for (const Layout &l : workspaces()) {
-            QAction *a = m->addAction(tr(l.name), this, [this, name = QString::fromLatin1(l.name)] { applyWorkspace(name); });
-            a->setToolTip(tr(l.about));
-            a->setCheckable(true);
-            a->setChecked(current == QLatin1String(l.name));
-        }
-        const QStringList own = QSettings().value("workspace/names").toStringList();
-        if (!own.isEmpty())
-            m->addSection(tr("Your Workspaces"));
-        for (const QString &n : own) {
-            QAction *a = m->addAction(n, this, [this, n] { applyWorkspace(n); });
-            a->setCheckable(true);
-            a->setChecked(current == n);
-        }
-        m->addSeparator();
-        m->addAction(tr("Save Workspace As…"), this, [this] {
-            bool ok = false;
-            const QString n = QInputDialog::getText(this, tr("Save Workspace"), tr("Name:"), QLineEdit::Normal, QString(), &ok).trimmed();
-            if (ok && !n.isEmpty())
-                saveWorkspace(n);
-        });
-        QMenu *del = m->addMenu(tr("Delete Workspace"));
-        del->setEnabled(!own.isEmpty());
-        for (const QString &n : own)
-            del->addAction(n, this, [n] {
-                QSettings s;
-                QStringList names = s.value("workspace/names").toStringList();
-                names.removeAll(n);
-                s.setValue("workspace/names", names);
-                s.remove("workspace/state/" + n);
-            });
-        m->addAction(tr("Reset Workspace"), this, [this] {
-            applyWorkspace(QSettings().value("workspace/current", QStringLiteral("Music")).toString(), true);
-        });
-    });
 }
 
 void MainWindow::saveWorkspace(const QString &name) {
@@ -439,8 +425,16 @@ void MainWindow::syncWorkspaceBox() {
     m_workspaceBox->clear();
     for (const Layout &l : workspaces())
         m_workspaceBox->addItem(tr(l.name), QString::fromLatin1(l.name));
-    for (const QString &n : QSettings().value("workspace/names").toStringList())
+    const QStringList own = QSettings().value("workspace/names").toStringList();
+    for (const QString &n : own)
         m_workspaceBox->addItem(n, n);
+    // --- menus: upstream's Reset to Saved Layout, then this program's own.
+    m_workspaceBox->insertSeparator(m_workspaceBox->count());
+    m_workspaceBox->addItem(tr("Reset to Saved Layout"), QStringLiteral("\x01reset"));
+    m_workspaceBox->addItem(tr("Save Workspace As..."), QStringLiteral("\x01save"));
+    if (!own.isEmpty())
+        m_workspaceBox->addItem(tr("Delete Workspace..."), QStringLiteral("\x01delete"));
+    // --- end menus
     const QString current = QSettings().value("workspace/current", QStringLiteral("Music")).toString();
     m_workspaceBox->setCurrentIndex(std::max(0, m_workspaceBox->findData(current)));
 }
@@ -458,17 +452,6 @@ void MainWindow::setFavorite(const QString &effect, bool on) {
     rebuildFavorites();
 }
 
-void MainWindow::buildFavorites(QMenu *effectsMenu) {
-    m_favoritesMenu = effectsMenu->addMenu(tr("F&avorites"));
-    m_favoritesMenu->setObjectName("FavoritesMenu");
-    m_favoritesBar = addToolBar(tr("Favorites"));
-    m_favoritesBar->setObjectName("FavoritesBar");
-    m_favoritesBar->setToolTip(tr("Favorite effects: add one with ☆ in its window"));
-    m_favoritesBar->hide();
-    m_viewMenu->addAction(m_favoritesBar->toggleViewAction());
-    rebuildFavorites();
-}
-
 void MainWindow::rebuildFavorites() {
     if (!m_favoritesMenu)
         return;
@@ -479,11 +462,16 @@ void MainWindow::rebuildFavorites() {
         const QByteArray b = id.toUtf8();
         const QString name = qs(af2::fx_name(rust::Str(b.constData(), static_cast<size_t>(b.size()))));
         auto run = [this, id] { runEffect(id); };
-        m_favoritesMenu->addAction(name + QStringLiteral("…"), this, run);
+        m_favoritesMenu->addAction(name, this, run);
         m_favoritesBar->addAction(name, this, run)->setObjectName("Favorite:" + id);
     }
+    // --- menus: upstream's favorites.rs menu
     if (f.isEmpty())
-        m_favoritesMenu->addAction(tr("None yet: ☆ in an effect's window adds it"))->setEnabled(false);
+        m_favoritesMenu->addAction(tr("No favorites yet"))->setEnabled(false);
+    m_favoritesMenu->addSeparator();
+    m_favoritesMenu->addAction(tr("Show Favorites Bar"), this, [this] { m_favoritesBar->show(); })
+        ->setToolTip(tr("Add and remove favorites there"));
+    // --- end menus
 }
 
 // --- Keyboard shortcuts ---------------------------------------------------------------
@@ -508,6 +496,12 @@ QList<QPair<QString, QAction *>> MainWindow::commandActions() const {
     for (QAction *top : menuBar()->actions())
         if (top->menu())
             walk(top->menu(), top->text().remove('&') + '/');
+    // --- menus: and the window's own keys with no menu item (the
+    // transport's buttons, upstream's key-only commands), by their path.
+    for (QAction *a : actions())
+        if (const QString path = a->property("af2Path").toString(); !path.isEmpty())
+            out << QPair<QString, QAction *>{path, a};
+    // --- end menus
     return out;
 }
 

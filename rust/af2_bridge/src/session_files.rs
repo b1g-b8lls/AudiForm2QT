@@ -466,6 +466,14 @@ impl Editor {
     /// notes, so clips whose audio has no file yet are written as WAV
     /// files and each MIDI track is rendered with its instrument and
     /// effects, into a folder named after the .otio beside it.
+    // --- menus: upstream export::export_sesx.
+    pub(crate) fn sess_export_sesx(&mut self, path: &str) -> Result<String, String> {
+        let s = self.session_now().ok_or("No session is open.")?;
+        let r = af2_interop::sesx_out::export(&s, &PathBuf::from(path))?;
+        Ok(r.notice().unwrap_or_default())
+    }
+    // --- end menus
+
     pub(crate) fn sess_export_otio(&mut self, path: &str, markers: bool) -> Result<OtioCounts, String> {
         let path = PathBuf::from(path);
         let mut s = self.session_now().ok_or("No session is open.")?;

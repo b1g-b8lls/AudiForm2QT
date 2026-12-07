@@ -89,12 +89,46 @@ protected:
     void closeEvent(QCloseEvent *) override;
 
 private:
+    // --- menus: the menu bar laid out as upstream's ui.rs menus()
+    // (src/MainWindowMenus.cpp): File, Edit, Multitrack, Effects,
+    // Favorites, View, Window, Help.
     void buildFileMenu();
     void buildEditMenu();
-    void buildViewMenu();
-    void buildEffectsMenu();
-    void buildTransportMenu();
     void buildMultitrackMenu();
+    void buildEffectsMenu();
+    void buildFavoritesMenu();
+    void buildViewMenu();
+    void buildWindowMenu();
+    void buildTransportActions(); // the transport's actions (no menu: the bar under the editor)
+    void updateMenuStates();      // enabled and ticked, as upstream works them out each frame
+    bool needSession();           // a session to work on (made by showing the Multitrack)
+    void saveFront(bool as);      // File > Save / Save As: the file, or the session in the Multitrack
+    void saveAll();
+    void closeAllFiles(bool ask);
+    void closeAllSessions();
+    void showInFileManager();
+    void adjustSelection(bool end, double px);
+    void insertFilesAt(bool asTracks);
+    void addRecentSession(const QString &path);
+    void showPanel(const char *dock);
+    // A window-level action (no menu item): its keys work anywhere, and
+    // Keyboard Shortcuts lists it under `path` ("Transport/Stop").
+    QAction *keyAction(const QString &path, const QString &text, const QKeySequence &key, std::function<void()> run);
+    QAction *m_repeatAction = nullptr, *m_repeatAdjustAction = nullptr;
+    QAction *m_pauseItem = nullptr, *m_normalItem = nullptr, *m_skipItem = nullptr;
+    QAction *m_stopAtSelItem = nullptr, *m_returnItem = nullptr;
+    QAction *m_waveViewItem = nullptr, *m_multiViewItem = nullptr;
+    QAction *m_closeFileAction = nullptr, *m_closeAllFilesAction = nullptr, *m_closeSessionAction = nullptr;
+    QAction *m_collectAction = nullptr, *m_showInFmAction = nullptr, *m_pasteNewAction = nullptr;
+    QAction *m_dupClipsAction = nullptr, *m_insertSelFilesAction = nullptr, *m_insertFilesAction = nullptr;
+    QAction *m_tallerAction = nullptr, *m_shorterAction = nullptr, *m_lanesAction = nullptr, *m_allLanesAction = nullptr;
+    QAction *m_followAction = nullptr, *m_bedAction = nullptr;
+    QList<QAction *> m_docActions;    // need a file in the Waveform editor (upstream has_doc)
+    QList<QAction *> m_clipActions;   // need selected clips (Nudge)
+    QList<QAction *> m_trackActions;  // need a selected track
+    QList<QAction *> m_sessionSelActions; // need a time selection in the session
+    QMenu *m_clipboardMenu = nullptr;
+    // --- end menus
     void modeChanged(bool multitrack);
     bool saveSession(bool askPath);
     void exportMixdown();
@@ -215,7 +249,6 @@ private:
     class QTabWidget *m_center = nullptr;
     QWidget *m_editorPage = nullptr;
     MixerPanel *m_mixer = nullptr;
-    QAction *m_mixerTabAction = nullptr, *m_pianoTabAction = nullptr;
     QAction *m_stopAction = nullptr, *m_pauseAction = nullptr, *m_toStartAction = nullptr, *m_toEndAction = nullptr;
     QAction *m_rewindAction = nullptr, *m_forwardAction = nullptr;
     QAction *m_zoomInAction = nullptr, *m_zoomOutAction = nullptr, *m_zoomFullAction = nullptr;

@@ -184,9 +184,13 @@ bool FilesPanel::eventFilter(QObject *watched, QEvent *event) {
             }
         }
     }
-    // Ctrl+A in the list picks every file (not the audio's Select All).
+    // Ctrl+A in the list picks every file (not the audio's Select All);
+    // Delete closes the picked files (not Edit > Delete), as upstream's.
     if (watched == m_list && event->type() == QEvent::ShortcutOverride &&
-        static_cast<QKeyEvent *>(event)->matches(QKeySequence::SelectAll)) {
+        (static_cast<QKeyEvent *>(event)->matches(QKeySequence::SelectAll) ||
+         ((static_cast<QKeyEvent *>(event)->key() == Qt::Key_Delete ||
+           static_cast<QKeyEvent *>(event)->key() == Qt::Key_Backspace) &&
+          static_cast<QKeyEvent *>(event)->modifiers() == Qt::NoModifier && m_list->currentRow() >= 0))) {
         event->accept();
         return true;
     }

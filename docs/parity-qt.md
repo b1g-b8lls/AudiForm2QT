@@ -70,7 +70,7 @@ Roughly by how much they'd matter to a user.
 
 ### Analysis and metering
 - ✅ Loudness, Level Statistics, Phase Wheel, Spectrum, Range and Levels
-  panels (View menu); while stopped in the Multitrack they show the mix
+  panels (Window menu); while stopped in the Multitrack they show the mix
   just before the cursor (made in the background, without plug-ins)
 
 ### Repair and spoken word

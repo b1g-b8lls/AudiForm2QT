@@ -39,7 +39,9 @@ public:
     // File menu: Restore From Backup (after Save Session As).
     QAction *addRestore(QMenu *m);
     // File menu: Export Session Audio and the .otio copy (after Export Mixdown).
-    void addExports(QMenu *m);
+    // --- menus: File > Export Session Audio, File > Export > Timeline for Video Editors (.otio)
+    QAction *addExportAudio(QMenu *m);
+    QAction *addExportOtio(QMenu *m, const QString &text);
     // File menu: New Session from Template (after New Multitrack Session):
     // the templates, each opening the New Session dialog with it chosen,
     // and Open Templates Folder.

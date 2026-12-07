@@ -46,14 +46,20 @@ void MainWindow::buildHelpMenu() {
                                       [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kIssuesUrl))); });
     report->setObjectName("ReportProblem");
     report->setProperty("af2Cmd", "ReportProblem");
+    // Upstream's updater (Check for Updates) is left out of this program.
+    QAction *updates = help->addAction(tr("Check for Updates..."));
+    updates->setObjectName("CheckForUpdates");
+    updates->setEnabled(false);
+    updates->setToolTip(tr("Not in this version yet"));
     QAction *discord = help->addAction(tr("Join the Discord..."), this,
                                        [] { QDesktopServices::openUrl(QUrl(QString::fromLatin1(kDiscordUrl))); });
     discord->setObjectName("JoinDiscord");
     discord->setToolTip(tr("AudiForm's Discord server: help, ideas and news"));
-    QAction *about = help->addAction(tr("&About AudiForm2QT"), this, &MainWindow::showAbout);
+    // (Upstream's Add to / Remove from Applications Menu shows only when it
+    // runs as an AppImage, which this program is not.)
+    QAction *about = help->addAction(tr("About AudiForm2QT"), this, &MainWindow::showAbout);
     about->setObjectName("About");
     about->setProperty("af2Cmd", "About");
-    help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
     help->setToolTipsVisible(true);
 
     // The community, a click away at the right end of the top row, in
@@ -108,9 +114,6 @@ void MainWindow::buildCommands() {
     command("ShowStatistics", tr("Level Statistics Panel"), dock("StatisticsDock"));
     command("ToggleEditors", tr("Switch Waveform / Multitrack"),
             [this] { m_session->setMultitrack(!m_session->isMultitrack()); });
-    command("ResetLayout", tr("Reset Layout"), [this] {
-        applyWorkspace(QSettings().value("workspace/current", QStringLiteral("Music")).toString(), true);
-    });
     // The playhead to the marker before or after it (or nowhere).
     auto step = [this](bool next) {
         const double now = m_session->isMultitrack() ? m_project->cursor() : m_session->cursor();
@@ -138,8 +141,6 @@ void MainWindow::buildCommands() {
     };
     command("PlayheadToSelStart", tr("Move Playhead to Selection Start"), [toSel] { toSel(false); });
     command("PlayheadToSelEnd", tr("Move Playhead to Selection End"), [toSel] { toSel(true); });
-    command("ZoomInVertical", tr("Taller Tracks"), [this] { m_multi->scaleTrackHeights(1.25); });
-    command("ZoomOutVertical", tr("Shorter Tracks"), [this] { m_multi->scaleTrackHeights(0.8); });
     command("MuteClip", tr("Mute/Unmute Selected Clip"), [this] {
         for (const MtClip &c : m_project->clips())
             if (c.selected) {
@@ -151,50 +152,17 @@ void MainWindow::buildCommands() {
 
 void MainWindow::tagCommands() {
     buildCommands();
-    // An action by its text as built here (tr() gives the same in any language).
-    const auto actions = commandActions();
-    auto byText = [&actions](const QString &text) -> QAction * {
-        for (const auto &[path, a] : actions)
-            if (a->text() == text)
-                return a;
-        return nullptr;
-    };
     auto byName = [this](const QString &name) { return findChild<QAction *>(name); };
+    // --- menus: most items are tagged where they are made
+    // (src/MainWindowMenus.cpp); these are the ones made elsewhere.
     const QList<QPair<const char *, QAction *>> tags = {
-        {"NewFile", byText(tr("&New Audio File…"))},
-        {"Open", byText(tr("&Open…"))},
         {"Save", m_saveAction},
         {"SaveAs", m_saveAsAction},
         {"SaveSelectionAs", m_saveSelectionAction},
         {"Close", m_closeAction},
-        {"NewSession", byText(tr("New Multitrack Sessio&n…"))}, // --- sessions: (also tagged where it is made)
-        {"Exit", byText(tr("&Quit"))},
         {"Undo", m_undoAction},
         {"Redo", m_redoAction},
-        {"Cut", m_cutAction},
-        {"Copy", m_copyAction},
-        {"Paste", m_pasteAction},
-        {"Crop", m_cropAction},
-        {"Delete", m_deleteAction},
-        {"Silence", m_silenceAction},
-        {"AddMarker", m_addMarkerAction},
-        {"SelectAll", byText(tr("Select &All"))},
-        {"ClearSelection", byText(tr("Clear Selectio&n"))},
-        {"KeyboardShortcuts", byName(QStringLiteral("KeyboardShortcuts"))},
-        {"Preferences", byName(QStringLiteral("Preferences"))},
-        {"ZoomIn", m_zoomInAction},
-        {"ZoomOut", m_zoomOutAction},
-        {"ZoomFull", m_zoomFullAction},
-        {"ZoomSelection", m_zoomSelAction},
         {"ToggleSpectral", m_spectralViewAction},
-        {"PlayStop", m_playAction},
-        {"Pause", m_pauseAction},
-        {"Record", m_recordAction},
-        {"Loop", m_loopAction},
-        {"ToStart", m_toStartAction},
-        {"ToEnd", m_toEndAction},
-        {"WaveformView", byName(QStringLiteral("ModeWaveform"))},
-        {"MultitrackView", byName(QStringLiteral("ModeMultitrack"))},
         {"MoveTool", byName(QStringLiteral("MtTool%1").arg(int(MultitrackView::Move)))},
         {"RazorTool", byName(QStringLiteral("MtTool%1").arg(int(MultitrackView::Razor)))},
         {"TimeSelectTool", byName(QStringLiteral("MtTool%1").arg(int(MultitrackView::TimeSelect)))},
@@ -202,29 +170,9 @@ void MainWindow::tagCommands() {
         {"LassoTool", byName(QStringLiteral("Tool%1").arg(int(SpectralTools::LassoSelect)))},
         {"BrushTool", byName(QStringLiteral("Tool%1").arg(int(SpectralTools::BrushSelect)))},
         {"SpotHealTool", byName(QStringLiteral("Tool%1").arg(int(SpectralTools::SpotRepair)))},
-        {"SplitAtPlayhead", byText(tr("&Split at Playhead"))},
-        {"DuplicateClips", byText(tr("&Duplicate Clips"))},
-        {"NudgeLeft", byText(tr("Nudge Clips Left"))},
-        {"NudgeRight", byText(tr("Nudge Clips Right"))},
-        {"NudgeLeft5", byText(tr("Nudge Clips Left (Big Step)"))},
-        {"NudgeRight5", byText(tr("Nudge Clips Right (Big Step)"))},
-        {"RippleDeleteClips", byText(tr("Selected Clips"))},
-        {"RippleDeleteTime", byText(tr("Time Selection on Every Track"))},
-        {"BounceTrack", byText(tr("Bounce Selected Track to New Track"))},
-        {"ExportMixdown", byText(tr("Export &Mixdown…"))},
-        {"ExportStems", byText(tr("Export Track &Stems…"))},
-        {"CloseSession", byText(tr("Close Session"))},
-        {"AddAudioTrack", byText(tr("Add &Track"))},
-        {"AddBusTrack", byText(tr("Add &Bus"))},
-        {"AddMidiTrack", byText(tr("Add M&IDI Track"))}, // upstream's once PR #23 is in
-        {"ImportMidi", byText(tr("Import MIDI File…"))},
-        {"ExportMidi", byText(tr("Export MIDI File…"))},
-        {"CaptureNoisePrint", byText(tr("Capture &Noise Print"))},
-        {"ReduceNoise", byText(tr("Reduce Noise with Print…"))},
-        {"GenerateNoise", byText(tr("&Noise…"))},
-        {"GenerateTones", byText(tr("&Tones…"))},
         {"PluginManager", byName(QStringLiteral("PluginManager"))},
     };
+    // --- end menus
     for (const auto &[id, a] : tags)
         if (a && a->property("af2Cmd").toString().isEmpty())
             a->setProperty("af2Cmd", QString::fromLatin1(id));

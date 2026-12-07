@@ -72,29 +72,35 @@ SessionFiles *SessionFiles::forWidget(QWidget *w) {
 }
 
 QAction *SessionFiles::addRestore(QMenu *m) {
-    QAction *a = m->addAction(tr("Restore From Backup…"), this, [this] { restoreFromBackup(); });
+    QAction *a = m->addAction(tr("Restore From Backup..."), this, [this] { restoreFromBackup(); });
     a->setObjectName("RestoreBackup");
     a->setProperty("af2Cmd", QStringLiteral("RestoreBackup"));
-    a->setToolTip(tr("Open one of the session's backups as a new session"));
     // Only a saved session has backups (upstream: "Save the session first").
-    connect(m, &QMenu::aboutToShow, a, [this, a] { a->setEnabled(!m_project->path().isEmpty()); });
+    auto sync = [this, a] {
+        a->setEnabled(!m_project->path().isEmpty());
+        a->setToolTip(a->isEnabled() ? tr("Open one of the session's backups as a new session") : tr("Save the session first"));
+    };
+    sync();
+    connect(m, &QMenu::aboutToShow, a, sync);
+    connect(m_project, &Project::loaded, a, sync); // (its key too)
     return a;
 }
 
-void SessionFiles::addExports(QMenu *m) {
-    QAction *audio = m->addAction(tr("Export Session Audio…"), this, [this] { exportSessionAudio(); });
+QAction *SessionFiles::addExportAudio(QMenu *m) {
+    QAction *audio = m->addAction(tr("Export Session Audio..."), this, [this] { exportSessionAudio(); });
     audio->setObjectName("ExportSessionAudio");
     audio->setProperty("af2Cmd", QStringLiteral("ExportSessionAudio"));
     audio->setToolTip(tr("The recordings and imported files, and each track with or without effects, as files; or a "
                          "small one-file copy to send"));
-    QAction *otio = m->addAction(tr("Export Timeline for Video Editors (.otio)…"), this, [this] { exportOtio(); });
+    return audio;
+}
+
+QAction *SessionFiles::addExportOtio(QMenu *m, const QString &text) {
+    QAction *otio = m->addAction(text, this, [this] { exportOtio(); });
     otio->setObjectName("ExportOtio");
     otio->setProperty("af2Cmd", QStringLiteral("ExportOtio"));
     otio->setToolTip(tr("A copy of the session for Kdenlive, Resolve and other video editors: clips, gaps and markers"));
-    connect(m, &QMenu::aboutToShow, this, [this, audio, otio] {
-        audio->setEnabled(m_project->hasSession());
-        otio->setEnabled(m_project->hasSession());
-    });
+    return otio;
 }
 
 QMenu *SessionFiles::addTemplatesMenu(QMenu *m) {
@@ -120,11 +126,8 @@ QMenu *SessionFiles::addTemplatesMenu(QMenu *m) {
 }
 
 QAction *SessionFiles::addSaveTemplate(QMenu *m) {
-    QAction *a = m->addAction(tr("Save as Session Template…"), this, [this] { saveTemplate(); });
+    QAction *a = m->addAction(tr("Save as Session Template..."), this, [this] { saveTemplate(); });
     a->setObjectName("SaveSessionTemplate");
-    // Upstream always has a session to save; here there is none until one
-    // is made or opened.
-    connect(m, &QMenu::aboutToShow, a, [this, a] { a->setEnabled(m_project->hasSession()); });
     return a;
 }
 
@@ -214,12 +217,14 @@ void SessionFiles::newSession(const QString &templ) {
 // --- Save as Session Template (sessions.rs) -------------------------------------
 
 void SessionFiles::saveTemplate() {
+    if (!m_project->hasSession()) // --- menus: upstream always has one; made by showing the Multitrack
+        m_session->setMultitrack(true);
     if (!m_project->hasSession())
         return;
     // As upstream asks: a save dialog in the templates folder, the
     // session's name given; saving over a template asks first.
     const QString dir = qs(m_session->editor().sess_templates_dir());
-    QFileDialog dlg(m_window, tr("Save as Session Template…"), dir, tr("Session template") + QStringLiteral(" (*.audfrm)"));
+    QFileDialog dlg(m_window, tr("Save as Session Template..."), dir, tr("Session template") + QStringLiteral(" (*.audfrm)"));
     dlg.setObjectName("SaveTemplateDialog");
     dlg.setAcceptMode(QFileDialog::AcceptSave);
     dlg.setDefaultSuffix(QStringLiteral("audfrm"));
@@ -270,6 +275,8 @@ void SessionFiles::restoreFromBackup() {
 // --- Export Session Audio and archives (archive.rs) -----------------------------
 
 void SessionFiles::exportSessionAudio() {
+    if (!m_project->hasSession()) // --- menus: upstream always has one; made by showing the Multitrack
+        m_session->setMultitrack(true);
     if (!m_project->hasSession())
         return;
     af2::Editor &ed = m_session->editor();
@@ -394,6 +401,8 @@ QString SessionFiles::unpackArchive(const QString &path) {
 // with it picked (session_save.rs open_as).
 
 QString SessionFiles::askSaveSessionPath(bool otio) {
+    if (!m_project->hasSession()) // --- menus: upstream always has one; made by showing the Multitrack
+        m_session->setMultitrack(true);
     if (!m_project->hasSession())
         return {};
     const QString dir =
@@ -463,6 +472,8 @@ void SessionFiles::writeOtio(const QString &path) {
 // --- Session clips (linked.rs) -----------------------------------------------------
 
 void SessionFiles::insertSessionClipDialog() {
+    if (!m_project->hasSession()) // --- menus
+        m_session->setMultitrack(true);
     if (!m_project->hasSession())
         return;
     const QString dir = m_project->path().isEmpty() ? QString() : QFileInfo(m_project->path()).absolutePath();

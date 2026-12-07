@@ -1258,6 +1258,15 @@ mod ffi {
         fn cut(&mut self) -> bool;
         fn paste(&mut self) -> bool;
         fn has_clipboard(&self) -> bool;
+        /// --- menus: Edit > Paste to New File (upstream State::paste_to_new):
+        /// the clipboard's audio as a new, unsaved file in front.
+        fn paste_to_new(&mut self) -> bool;
+        /// Edit > Set Current Clipboard (upstream's five clipboards): the
+        /// one Copy and Paste use, and each one's length (-1: empty).
+        fn clip_slot(&self) -> u32;
+        fn set_clip_slot(&mut self, n: u32);
+        fn clip_slot_secs(&self) -> Vec<f64>;
+        // --- end menus
         fn delete_selection(&mut self) -> bool;
         fn crop(&mut self) -> bool;
         fn silence(&mut self) -> bool;
@@ -2003,6 +2012,10 @@ mod ffi {
         /// With a spectral selection only its sounds play (once they are
         /// rendered: `poll_jobs` then reports the start).
         fn play_range(&mut self, from: f64, to: f64, looping: bool);
+        /// --- menus: Skip Selection (upstream PlayMode::Skip): plays from
+        /// `from` to the end, jumping over `start..end` (starting inside
+        /// it starts at its end).
+        fn play_skip(&mut self, from: f64, start: f64, end: f64);
         fn stop(&mut self);
         fn is_playing(&self) -> bool;
         /// --- wave: what plays is a preview (an effect's, a generator's),
@@ -2421,6 +2434,9 @@ mod ffi {
         /// An .audarc unpacked: the session file to open.
         fn sess_archive_unpack(self: &Editor, path: &str) -> Result<String>;
         fn sess_export_otio(self: &mut Editor, path: &str, markers: bool) -> Result<OtioCounts>;
+        /// --- menus: File > Export > Multitrack Session (.sesx) (upstream
+        /// export::export_sesx): what was left out, or "".
+        fn sess_export_sesx(self: &mut Editor, path: &str) -> Result<String>;
         fn sess_is_session_file(self: &Editor, path: &str) -> bool;
         /// A session's mix as a clip on `track` (0: a new track) at `at`.
         fn sess_linked_insert(self: &mut Editor, path: &str, track: u64, at: f64) -> Result<String>;
@@ -2671,6 +2687,9 @@ pub struct Editor {
     docs: Vec<Doc>,
     current: Option<usize>,
     clipboard: Option<AudioBuffer>,
+    /// --- menus: the five clipboards (the current one lives in `clipboard`).
+    clip_slots: [Option<AudioBuffer>; 5],
+    clip_slot: usize,
     /// The next "Untitled n".
     untitled: usize,
     /// Last program sent (None: something else is playing, a preview).
@@ -2713,6 +2732,8 @@ fn new_editor() -> Box<Editor> {
         docs: Vec::new(),
         current: None,
         clipboard: None,
+        clip_slots: Default::default(),
+        clip_slot: 0,
         untitled: 1,
         program: None,
         spec: SpecState::default(),
@@ -3152,6 +3173,44 @@ impl Editor {
         self.clipboard.is_some()
     }
 
+    // --- menus: upstream State::paste_to_new and the five clipboards.
+    fn paste_to_new(&mut self) -> bool {
+        let Some(c) = self.clipboard.clone() else {
+            return false;
+        };
+        let mut d = Doc::new(None, c);
+        d.name = format!("Untitled {}", self.untitled);
+        self.untitled += 1;
+        d.dirty = true;
+        self.docs.push(d);
+        self.switch_to(self.docs.len() - 1);
+        true
+    }
+
+    fn clip_slot(&self) -> u32 {
+        self.clip_slot as u32
+    }
+
+    fn set_clip_slot(&mut self, n: u32) {
+        let n = (n as usize).min(4);
+        if n == self.clip_slot {
+            return;
+        }
+        self.clip_slots[self.clip_slot] = self.clipboard.take();
+        self.clip_slot = n;
+        self.clipboard = self.clip_slots[n].take();
+    }
+
+    fn clip_slot_secs(&self) -> Vec<f64> {
+        (0..5)
+            .map(|i| {
+                let b = if i == self.clip_slot { self.clipboard.as_ref() } else { self.clip_slots[i].as_ref() };
+                b.map_or(-1.0, |b| b.frames() as f64 / f64::from(b.rate.max(1)))
+            })
+            .collect()
+    }
+    // --- end menus
+
     fn delete_selection(&mut self) -> bool {
         let changed = self.doc_mut().is_some_and(|d| d.delete("Delete"));
         self.edited(changed)
@@ -3233,6 +3292,31 @@ impl Editor {
         }
     }
 
+    // --- menus: upstream transport::plan_for's Skip.
+    fn play_skip(&mut self, from: f64, start: f64, end: f64) {
+        let len = if self.multitrack { self.mt_duration() } else { self.duration() };
+        if self.engine.is_none() || (!self.multitrack && self.doc().is_none()) {
+            return;
+        }
+        self.stop_sent = false;
+        let from = from.clamp(0.0, len);
+        if !self.refresh_program() {
+            self.spec.pending_play = Some((from, None, false));
+            return;
+        }
+        self.spec.pending_play = None;
+        let plan = af2_engine::transport::Plan::new(len, af2_engine::transport::Region::Skip { start, end });
+        if let Some(e) = &mut self.engine {
+            e.play_plan(from, plan);
+        }
+        self.wave_play_end = (!self.multitrack).then_some(len);
+        if self.multitrack {
+            self.auto_stop();
+            self.auto_start(plan.start_at(from));
+        }
+    }
+    // --- end menus
+
     fn stop(&mut self) {
         self.spec.pending_play = None;
         self.auto_stop();
@@ -3285,6 +3369,8 @@ pub(crate) fn new_editor_for_tests() -> Editor {
         docs: Vec::new(),
         current: None,
         clipboard: None,
+        clip_slots: Default::default(),
+        clip_slot: 0,
         untitled: 1,
         program: None,
         spec: SpecState::default(),

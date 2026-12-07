@@ -99,4 +99,16 @@ void HistoryPanel::setActions(QAction *undo, QAction *redo) {
         connect(a, &QAction::changed, b, sync);
         sync();
     }
+    // --- menus: Edit > Redo is always there to pick (upstream's); the
+    // panel's button still says whether there is a step to redo.
+    auto redoState = [this] {
+        const QString l = m_session->redoLabel();
+        m_redo->setEnabled(!l.isEmpty());
+        m_redo->setToolTip(l.isEmpty() ? tr("Redo") : tr("Redo %1").arg(tr(l.toUtf8().constData())));
+    };
+    disconnect(redo, &QAction::changed, m_redo, nullptr);
+    connect(m_session, &Session::historyChanged, m_redo, redoState);
+    connect(m_session, &Session::currentChanged, m_redo, redoState);
+    connect(m_session, &Session::modeChanged, m_redo, redoState);
+    redoState();
 }

@@ -299,6 +299,161 @@ private:
     }
 
 private Q_SLOTS:
+    // --- menus: the menu bar is upstream's (ui.rs menus(), 2.5.2), as it
+    // stands in the Waveform editor with no file open: the same menus in
+    // the same order, each item's text, key, separators and greyed-out
+    // ones; the Multitrack menu shows in the Waveform editor too.
+    void menuBarIsUpstreams() {
+        QVERIFY(m_win->closeDocument(s()->currentIndex()));
+        QVERIFY(!s()->isLoaded());
+        QVERIFY(!s()->isMultitrack());
+        auto items = [](QMenu *m) {
+            Q_EMIT m->aboutToShow();
+            QStringList out;
+            for (QAction *a : m->actions()) {
+                if (a->isSeparator()) {
+                    out << QStringLiteral("-");
+                } else if (a->isVisible()) {
+                    QString t = a->text().isEmpty() ? QStringLiteral("[search]") : a->text().remove('&');
+                    if (!a->shortcut().isEmpty())
+                        t += '\t' + a->shortcut().toString();
+                    if (!a->isEnabled())
+                        t += QStringLiteral(" (off)");
+                    if (a->menu())
+                        t += QStringLiteral(" >");
+                    out << t;
+                }
+            }
+            return out;
+        };
+        QStringList tops;
+        QHash<QString, QMenu *> menus;
+        for (QAction *top : m_win->menuBar()->actions())
+            if (top->menu() && top->isVisible()) {
+                tops << top->text().remove('&');
+                menus.insert(tops.last(), top->menu());
+            }
+        QCOMPARE(tops, QStringList({"File", "Edit", "Multitrack", "Effects", "Favorites", "View", "Window", "Help"}));
+        const QHash<QString, QStringList> want = {
+            {"File",
+             {"New Audio File\tCtrl+N", "New Multitrack Session...\tCtrl+Shift+N", "New Session from Template >",
+              "Open...\tCtrl+O", "Open Recent >", "Import >", "-", "Save\tCtrl+S", "Save As...\tCtrl+Shift+S (off)",
+              "Save Selection As...\tCtrl+Alt+S (off)", "Save All", "Save as Session Template...",
+              "Restore From Backup... (off)", "-", "Close\tCtrl+W", "Close File (off)",
+              "Close All Files\tCtrl+Shift+W (off)", "Close Session (off)", "Close All Sessions", "-",
+              "Remove Unused Files", "Collect Session Media (off)", "Export Session Audio...",
+              "Session Properties... (off)", "Show in File Manager (off)", "-", "Export >", "-", "Exit\tCtrl+Q"}},
+            {"Edit",
+             {"Undo\tCtrl+Z (off)", "Redo\tCtrl+Shift+Z", "-", "Cut\tCtrl+X", "Copy\tCtrl+C", "Paste\tCtrl+V",
+              "Paste to New File\tCtrl+Shift+V", "Crop\tCtrl+T", "Delete\tDel", "Select All\tCtrl+A", "Add Marker\tM",
+              "Set Current Clipboard >", "Adjust Selection >", "-", "Keyboard Shortcuts...\tAlt+K", "Settings..."}},
+            {"Multitrack",
+             {"Tracks >", "Insert Files...", "-", "Mixdown Session to New File >", "Bounce to New Track >", "-",
+              "Metronome >", "-", "Enable Clip Keyframe Editing (off)", "-", "Track Visibility >",
+              "Insert Session as Clip...", "Nudge >", "-", "Pause (off)", "Normal Playback", "Loop Playback\tCtrl+L",
+              "Skip Selection", "Stop at End of Selection\tShift+V", "Return to Start on Stop\tShift+X",
+              "Spoken Word >", "Export >", "-", "Split at Playhead\tCtrl+K", "Duplicate Selected Clips\tCtrl+D (off)",
+              "Delete Selected Clip", "-", "Insert Files as Tracks...", "Insert Selected Files as Tracks (off)",
+              "Insert Current File at Playhead", "-", "Session Properties... (off)"}},
+            {"Effects",
+             {"Repeat Last Effect\tShift+R (off)", "Repeat Last Effect with Changes...\tCtrl+R (off)", "-",
+              "Edit Clip Effects in Effects Rack (off)", "Edit Track Effects in Effects Rack (off)", "-",
+              "Invert (off)", "Reverse (off)", "Silence (off)", "Generate >", "Spectrum >", "-", "Match Loudness",
+              "Capture Noise Print\tShift+P (off)", "Reduce Noise with Print...\tCtrl+Shift+P (off)",
+              "Auto Heal Selection\tCtrl+U (off)", "-", "[search]", "-", "Amplitude and Compression >",
+              "Delay and Echo >", "Diagnostics >", "Filter and EQ >", "Modulation >",
+              "Noise Reduction / Restoration >", "Reverb >", "Special >", "Stereo Imagery >", "Time and Pitch >", "-",
+              "CLAP, VST3 and VST2 >", "Native (Rust) >", "Audio Plug-In Manager..."}},
+            {"Favorites", {"No favorites yet (off)", "-", "Show Favorites Bar"}},
+            {"View",
+             {"Waveform Editor\t9", "Multitrack Editor\t0", "-", "Show HUD", "Zoom In\t=", "Zoom Out\t-",
+              "Zoom to Session\t\\", "Zoom to Selection (off)", "Zoom Out Full\t|", "Taller Tracks\tAlt+= (off)",
+              "Shorter Tracks\tAlt+- (off)", "-", "Show/Hide Lanes (Selected Track)\tL (off)",
+              "Show/Hide Lanes (All Tracks)\tAlt+L (off)", "MIDI Velocity on Clips (off)", "Time Display >",
+              "Follow Playhead", "-", "Visual Effects >", "Theme Pointers", "Theme Colors (off) >", "Theme >"}},
+            {"Window",
+             {"Properties", "Visualizer", "Inspector", "3D Space", "Piano Roll", "Editor", "Mixer", "Files", "Markers",
+              "Effects", "AI Stems", "History", "Levels", "Phase Wheel", "Level Statistics", "Spectrum", "Range",
+              "Diagnostics", "Loudness", "Video", "Favorites", "-", "Reset Layout"}},
+            {"Help",
+             {"Getting Started...", "-", "Report a Problem...", "Check for Updates... (off)", "Join the Discord...",
+              "About AudiForm2QT"}},
+        };
+        for (const QString &t : tops)
+            QCOMPARE(items(menus.value(t)), want.value(t));
+        // Their submenus, as upstream's.
+        auto sub = [&](const QString &top, const QString &name) {
+            for (QAction *a : menus.value(top)->actions())
+                if (a->menu() && a->text().remove('&') == name)
+                    return items(a->menu());
+            return QStringList();
+        };
+        QCOMPARE(sub("File", "Import"), QStringList({"Files as Tracks...\tCtrl+I", "MIDI File..."}));
+        QCOMPARE(sub("File", "Export"),
+                 QStringList({"Multitrack Mixdown...", "Track Stems...", "Multitrack Session (.sesx)...",
+                              "Timeline for Video Editors (.otio)...", "MIDI File...", "Chapters..."}));
+        QCOMPARE(sub("Edit", "Adjust Selection"),
+                 QStringList({"Move Selection Start Left\tShift+H", "Move Selection Start Right\tShift+J",
+                              "Move Selection End Left\tShift+K", "Move Selection End Right\tShift+L"}));
+        QCOMPARE(sub("Edit", "Set Current Clipboard").value(0), QStringLiteral("Clipboard 1 (empty)\tCtrl+1"));
+        QCOMPARE(sub("Multitrack", "Tracks"),
+                 QStringList({"Add Mono Audio Track", "Add Stereo Audio Track", "Add MIDI Track", "Add Bus Track", "-",
+                              "Duplicate Selected Track (off)", "Delete Selected Track (off)", "Delete Empty Tracks"}));
+        QCOMPARE(sub("Multitrack", "Mixdown Session to New File"),
+                 QStringList({"Entire Session", "Time Selection (off)"}));
+        QCOMPARE(sub("Multitrack", "Bounce to New Track"),
+                 QStringList({"Selected Track (off)", "Time Selection (off)", "Selected Clips Only (off)"}));
+        QCOMPARE(sub("Multitrack", "Metronome"), QStringList({"Enable Metronome", "Tempo and Time Signature..."}));
+        QCOMPARE(sub("Multitrack", "Spoken Word"),
+                 QStringList({"Add Podcast Tracks", "-", "Auto Duck...", "Strip Silence...", "Speaker Balance..."}));
+        QCOMPARE(sub("Effects", "Generate"), QStringList({"Noise...", "Tones...", "Silence (5 s)", "Insert Silence... (off)"}));
+        QCOMPARE(sub("Effects", "Diagnostics"), QStringList({"Pauses and Dead Air...", "Clicks and Mouth Noise...",
+                                                             "Clipped Peaks...", "Mark Sound..."}));
+        QCOMPARE(sub("View", "Time Display").size(), 5);
+        // With AF2QT_TEST_SHOTS=<dir>: each menu open under the menu bar, in
+        // the Analog theme (to set beside upstream's).
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty()) {
+            Theme::instance()->apply(QStringLiteral("Analog"));
+            m_win->resize(1000, 700);
+            QApplication::processEvents();
+            QMenuBar *bar = m_win->menuBar();
+            for (QAction *top : bar->actions()) {
+                QMenu *menu = top->menu();
+                if (!menu || !top->isVisible())
+                    continue;
+                const QPoint at = bar->mapTo(m_win, bar->actionGeometry(top).bottomLeft());
+                menu->popup(m_win->mapToGlobal(at));
+                QTest::qWait(150);
+                const QPixmap pop = menu->grab();
+                menu->hide();
+                QPixmap img = m_win->grab(QRect(0, 0, std::max(at.x() + pop.width() + 40, 560), at.y() + pop.height() + 20));
+                QPainter painter(&img);
+                painter.drawPixmap(at, pop);
+                painter.end();
+                img.save(QStringLiteral("%1/menu-%2.png").arg(dir, top->text().remove('&')));
+            }
+        }
+
+        // No two live items share a key, in either editor (a clash makes Qt
+        // fire neither).
+        for (bool multi : {false, true}) {
+            s()->setMultitrack(multi);
+            QApplication::processEvents();
+            QHash<QString, QString> seen;
+            for (QAction *a : m_win->findChildren<QAction *>()) {
+                if (!a->isEnabled() || !a->isVisible() || a->shortcutContext() == Qt::WidgetShortcut ||
+                    a->shortcutContext() == Qt::WidgetWithChildrenShortcut || a->associatedObjects().isEmpty())
+                    continue;
+                for (const QKeySequence &k : a->shortcuts()) {
+                    const QString key = k.toString();
+                    QVERIFY2(!seen.contains(key), qPrintable(key + ": " + seen.value(key) + " and " + a->text()));
+                    seen.insert(key, a->text());
+                }
+            }
+        }
+    }
+    // --- end menus
+
     void initTestCase() {
         QStandardPaths::setTestModeEnabled(true); // keep settings out of the user's
         QVERIFY(m_dir.isValid());
@@ -650,7 +805,8 @@ private Q_SLOTS:
         QVERIFY(std::abs(view()->length() - 3.0) < kEps);
 
         s()->setSelection(1.0, 1.5);
-        key(Qt::Key_Backslash);
+        // (\ is Zoom to Session, as upstream's; Zoom to Selection has no key.)
+        m_win->findChild<QAction *>("ZoomSelection")->trigger();
         QVERIFY(std::abs(view()->start() - 1.0) < kEps);
         QVERIFY(std::abs(view()->length() - 0.5) < kEps);
     }
@@ -1814,7 +1970,7 @@ private Q_SLOTS:
         QSettings().setValue("newSession/folder", m_dir.filePath("several"));
         sessionsOnModal("NewSessionDialog", [](QDialog *d) { d->accept(); });
         // --- end sessions
-        key(Qt::Key_N, Qt::ControlModifier | Qt::AltModifier);
+        key(Qt::Key_N, Qt::ControlModifier | Qt::ShiftModifier);
         QCOMPARE(pr()->sessionCount(), 2);
         QVERIFY(pr()->clips().isEmpty());
         auto *list = m_win->findChild<FilesPanel *>()->sessions();
@@ -2066,9 +2222,7 @@ private Q_SLOTS:
                     d->accept();
                 }
         });
-        for (QAction *a : m_win->findChildren<QAction *>())
-            if (a->text() == QStringLiteral("Save &As…"))
-                a->trigger();
+        m_win->findChild<QAction *>("SaveAs")->trigger();
         QTest::qWait(50);
         QVERIFY(waitForExport());
         QVERIFY(s()->path().endsWith("again.flac"));
@@ -2245,7 +2399,7 @@ private Q_SLOTS:
     }
 
     void aiStemsPanelListsModelsAndFollowsTheSource() {
-        m_win->findChild<QAction *>("AiStems")->trigger();
+        m_win->findChild<QAction *>("Effect:af2:stems")->trigger();
         auto *panel = m_win->findChild<StemsPanel *>();
         QVERIFY(panel);
         QVERIFY(m_win->findChild<QDockWidget *>("StemsDock")->isVisible());
@@ -3093,16 +3247,16 @@ private Q_SLOTS:
         QMetaObject::invokeMethod(m_win, "openShortcuts");
         auto *sdlg = qobject_cast<ShortcutsDialog *>(m_win->shortcutsDialog());
         QVERIFY(sdlg);
-        QVERIFY(sdlg->assign(QStringLiteral("qt:Effects/Diagnostics"), 0, QKeySequence("Ctrl+Alt+D")));
+        QVERIFY(sdlg->assign(QStringLiteral("qt:Window:Diagnostics"), 0, QKeySequence("Ctrl+Alt+D")));
         sdlg->close();
         // --- end shell
         QAction *diag = nullptr;
         for (const auto &[path, a] : m_win->commandActions())
-            if (path == QStringLiteral("Effects/Diagnostics"))
+            if (path == QStringLiteral("Window/Diagnostics"))
                 diag = a;
         QVERIFY(diag);
         QCOMPARE(diag->shortcut(), QKeySequence("Ctrl+Alt+D"));
-        QCOMPARE(QSettings().value("shortcuts/Effects/Diagnostics").toString(), QStringLiteral("Ctrl+Alt+D"));
+        QCOMPARE(QSettings().value("shortcuts/Window:Diagnostics").toString(), QStringLiteral("Ctrl+Alt+D"));
     }
 
     // --- shell: keyboard shortcuts (keymap.rs, shortcuts_ui.rs), Help, Settings, zoom buttons, workspaces
@@ -4393,7 +4547,7 @@ private Q_SLOTS:
     }
 
     void fxStemsPanelHasEnhanceModelsAndTheirSettings() {
-        m_win->findChild<QAction *>("AiStems")->trigger();
+        m_win->findChild<QAction *>("Effect:af2:stems")->trigger();
         auto *panel = m_win->findChild<StemsPanel *>();
         QVERIFY(panel);
         auto *tabs = panel->findChild<QTabWidget *>();
@@ -5995,7 +6149,7 @@ private Q_SLOTS:
             if (x->property("af2Cmd").toString() == QLatin1String("Undo"))
                 undo = x;
         QVERIFY(undo);
-        QTRY_COMPARE(undo->text(), QStringLiteral("&Undo Add track"));
+        QTRY_COMPARE(undo->text(), QStringLiteral("Undo Add track"));
     }
     // --- end p2-trans
 
@@ -6110,7 +6264,7 @@ private Q_SLOTS:
     // --- end step2-open
     // --- step2-stems: a step that fails or is cancelled leaves the panel usable
     void stemsPanelRecoversFromAFailedOrCancelledStep() {
-        m_win->findChild<QAction *>("AiStems")->trigger();
+        m_win->findChild<QAction *>("Effect:af2:stems")->trigger();
         auto *panel = m_win->findChild<StemsPanel *>();
         QVERIFY(panel);
         auto *separate = panel->findChild<QPushButton *>("StemsSeparate");
@@ -7064,9 +7218,9 @@ private Q_SLOTS:
         QVERIFY(pr()->isDirty());
         // Save Session As offers it among the session's own formats.
         QAction *saveAs = nullptr;
-        for (QAction *a : m_win->findChildren<QAction *>())
-            if (a->text() == tr("Save Session As…"))
-                saveAs = a;
+        // File > Save As: the session's, in the Multitrack (upstream's).
+        QVERIFY(s()->isMultitrack());
+        saveAs = m_win->findChild<QAction *>("SaveAs");
         QVERIFY(saveAs);
         seen = false;
         sessionsOnModal("SaveSessionAsDialog", [&](QDialog *d) {

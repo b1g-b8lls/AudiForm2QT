@@ -1381,7 +1381,7 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
             if (p->session()->editor().rec_set_track_line(id, rust::Str(b.constData(), static_cast<size_t>(b.size()))))
                 p->notifyEdited();
         };
-        QAction *def = input->addAction(QObject::tr("Default (Transport > Record Source)"), parent, [pick] { pick(QString()); });
+        QAction *def = input->addAction(QObject::tr("Default (the record source beside Record)"), parent, [pick] { pick(QString()); });
         def->setCheckable(true);
         def->setChecked(cur.isEmpty());
         grp->addAction(def);

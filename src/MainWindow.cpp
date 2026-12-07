@@ -114,26 +114,8 @@ const char *kOpenFilter =
     "Audio files (*.wav *.wave *.flac *.mp3 *.ogg *.oga *.opus *.mogg *.m4a *.mp4 *.aac "
     "*.aif *.aiff *.caf *.mkv *.webm *.dts);;All files (*)";
 
-QAction *menuAction(QMenu *menu, const QString &text, const QKeySequence &key, QObject *ctx,
-                    std::function<void()> slot) {
-    QAction *a = menu->addAction(text);
-    if (!key.isEmpty())
-        a->setShortcut(key);
-    QObject::connect(a, &QAction::triggered, ctx, std::move(slot));
-    return a;
-}
-
-// Upstream's spectral edits: (menu and undo name, action).
-const QPair<const char *, int> kSpecEdits[] = {
-    {"Reduce Selected Area 12 dB", 0},
-    {"Reduce Selected Area 24 dB", 1},
-    {"Remove Selected Area", 2},
-    {"Repair", 3},
-};
-
 constexpr quint64 kHarmOff = 1u << 1;
 constexpr int kLayoutVersion = 2;   // window/state from an older arrangement is not restored
-constexpr double kNudgeSecs = 5.0;  // Rewind and Fast Forward
 constexpr quint64 kHarmAll = ~quint64(1);
 
 quint64 oddHarmonics() {
@@ -172,6 +154,9 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent), m_session(new Session(this)), m_project(new Project(m_session, this)),
       m_stack(new QStackedWidget(this)), m_editor(new WaveformEditor(m_session, m_stack)),
       m_multi(new MultitrackEditor(m_project, m_stack)) {
+    // Upstream's menus are text only: icons that toolbar buttons share with
+    // their menu items stay on the buttons.
+    QCoreApplication::setAttribute(Qt::AA_DontShowIconsInMenus);
     Theme::instance()->applySaved();
     PreferencesDialog::applySaved(m_session);
     m_stack->setObjectName("EditorStack");
@@ -199,12 +184,16 @@ MainWindow::MainWindow(QWidget *parent)
     m_toolBar = addToolBar(tr("Main"));
     m_toolBar->setObjectName("MainToolBar");
     m_toolBar->hide(); // upstream has none: the transport sits under the editor
+    // --- menus: upstream's order (src/MainWindowMenus.cpp); Window and
+    // Help come once the panels are made.
+    buildTransportActions();
     buildFileMenu();
     buildEditMenu();
-    buildViewMenu();
-    buildEffectsMenu();
-    buildTransportMenu();
     buildMultitrackMenu();
+    buildEffectsMenu();
+    buildFavoritesMenu();
+    buildViewMenu();
+    // --- end menus
     buildToolsBar();
     buildDocks();
     buildWorkspaceMenu();
@@ -222,6 +211,7 @@ MainWindow::MainWindow(QWidget *parent)
                                   : a == m_playAction || a == m_pauseAction || a == m_loopAction ? "accent"
                                                                                                  : "text");
 
+    buildWindowMenu(); // --- menus
     buildHelpMenu();
     TitleBar::install(this); // a drawn theme's own title bar (src/chrome/TitleBar)
 
@@ -432,287 +422,37 @@ MainWindow::MainWindow(QWidget *parent)
 
 // --- Menus -------------------------------------------------------------------
 
-void MainWindow::buildFileMenu() {
-    QMenu *m = menuBar()->addMenu(tr("&File"));
-    QAction *newA = menuAction(m, tr("&New Audio File…"), QKeySequence::New, this, [this] { newFile(); });
-    newA->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::DocumentNew));
-    QAction *open = menuAction(m, tr("&Open…"), QKeySequence::Open, this, [this] { chooseFile(); });
-    open->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::DocumentOpen));
-    m_closeAction = menuAction(m, tr("&Close"), QKeySequence::Close, this,
-                               [this] { closeDocument(m_session->currentIndex()); });
-    m->addSeparator();
-    m_saveAction = menuAction(m, tr("&Save"), QKeySequence::Save, this, [this] { save(); });
-    m_saveAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::DocumentSave));
-    m_saveAsAction =
-        menuAction(m, tr("Save &As…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), this, [this] { saveAs(); });
-    m_saveAsAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::DocumentSaveAs));
-    m_saveSelectionAction =
-        menuAction(m, tr("Save Se&lection As…"), {}, this, [this] { openExport(ExportDialog::SaveSelection); });
-    m_waveOnly << m_saveSelectionAction;
-    m->addSeparator();
-    // --- sessions: New Multitrack Session's dialog (upstream new_dialogs.rs);
-    // the session open is set aside, not closed (see the Files panel).
-    menuAction(m, tr("New Multitrack Sessio&n…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_N), this,
-               [this] { SessionFiles::of(this)->newSession(); })
-        ->setProperty("af2Cmd", QStringLiteral("NewSession"));
-    // --- end sessions
-    SessionFiles::of(this)->addTemplatesMenu(m); // --- p2-tmpl: New Session from Template // --- end p2-tmpl
-    menuAction(m, tr("Open Session…"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_O), this, [this] { chooseSession(); });
-    m_multiOnly << menuAction(m, tr("Save Session"), QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_S), this,
-                              [this] { saveSession(false); });
-    m_multiOnly << menuAction(m, tr("Save Session As…"), {}, this, [this] { saveSession(true); });
-    SessionFiles::of(this)->addSaveTemplate(m); // --- p2-tmpl: Save as Session Template // --- end p2-tmpl
-    SessionFiles::of(this)->addRestore(m); // --- sessions: Restore From Backup
-    menuAction(m, tr("Export C&hapters…"), {}, this, [this] { exportChapters(); })->setObjectName("ExportChapters");
-    m_multiOnly << menuAction(m, tr("Export &Mixdown…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E), this,
-                              [this] { exportMixdown(); });
-    SessionFiles::of(this)->addExports(m); // --- sessions: Export Session Audio, the .otio copy
-    m->addSeparator();
-    menuAction(m, tr("&Quit"), QKeySequence::Quit, this, [this] { close(); })
-        ->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::ApplicationExit));
-
-    m_toolBar->addAction(newA);
-    m_toolBar->addAction(open);
-    m_toolBar->addAction(m_saveAction);
-    m_toolBar->addSeparator();
-}
-
-void MainWindow::buildEditMenu() {
-    QMenu *m = menuBar()->addMenu(tr("&Edit"));
-    Session *s = m_session;
-    m_undoAction = menuAction(m, tr("&Undo"), QKeySequence(Qt::CTRL | Qt::Key_Z), s, [s] { s->undo(); });
-    m_undoAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditUndo));
-    m_redoAction = menuAction(m, tr("&Redo"), {}, s, [s] { s->redo(); });
-    m_redoAction->setShortcuts({QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), QKeySequence(Qt::CTRL | Qt::Key_Y)});
-    m_redoAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditRedo));
-    // The menu names the step; the toolbar keeps a short label.
-    m_undoAction->setIconText(tr("Undo"));
-    m_redoAction->setIconText(tr("Redo"));
-    m->addSeparator();
-    Project *pr = m_project;
-    m_cutAction = menuAction(m, tr("Cu&t"), QKeySequence::Cut, s, [s, pr] { s->isMultitrack() ? pr->cut() : s->cut(); });
-    m_cutAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditCut));
-    m_copyAction =
-        menuAction(m, tr("&Copy"), QKeySequence::Copy, s, [s, pr] { s->isMultitrack() ? pr->copy() : s->copy(); });
-    m_copyAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditCopy));
-    m_pasteAction =
-        menuAction(m, tr("&Paste"), QKeySequence::Paste, s, [s, pr] { s->isMultitrack() ? pr->paste() : s->paste(); });
-    m_pasteAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditPaste));
-    m_deleteAction = menuAction(m, tr("&Delete"), {}, s,
-                                [s, pr] { s->isMultitrack() ? pr->deleteClips() : s->deleteSelection(); });
-    m_deleteAction->setShortcuts({QKeySequence(Qt::Key_Delete), QKeySequence(Qt::Key_Backspace)});
-    m_deleteAction->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditDelete));
-    m_cropAction = menuAction(m, tr("C&rop"), QKeySequence(Qt::CTRL | Qt::Key_T), s, [s] { s->crop(); });
-    m->addSeparator();
-    m_silenceAction = menuAction(m, tr("&Silence"), {}, s, [s] { s->silence(); });
-    m_insertSilenceAction = menuAction(m, tr("&Insert Silence…"), {}, this, [this] { askInsertSilence(); });
-    m_waveOnly << m_cropAction << m_silenceAction << m_insertSilenceAction;
-    m->addSeparator();
-    m_addMarkerAction = menuAction(m, tr("Add &Marker"), QKeySequence(Qt::Key_M), s, [s] { s->addMarkerAtPlayhead(); });
-    m->addSeparator();
-    menuAction(m, tr("Select &All"), QKeySequence::SelectAll, s, [s, pr] {
-        if (s->isMultitrack())
-            pr->setSelection(0, pr->duration());
-        else
-            s->selectAll();
-    })
-        ->setIcon(QIcon::fromTheme(QIcon::ThemeIcon::EditSelectAll));
-    menuAction(m, tr("Clear Selectio&n"), QKeySequence(Qt::Key_Escape), this, [this] { escape(); });
-
-    m_toolBar->addAction(m_undoAction);
-    m_toolBar->addAction(m_redoAction);
-    m_toolBar->addSeparator();
-    m_toolBar->addAction(m_cutAction);
-    m_toolBar->addAction(m_copyAction);
-    m_toolBar->addAction(m_pasteAction);
-    m_toolBar->addSeparator();
-    m->addSeparator();
-    menuAction(m, tr("&Keyboard Shortcuts…"), QKeySequence(Qt::ALT | Qt::Key_K), this, [this] { openShortcuts(); })->setObjectName("KeyboardShortcuts");
-    QAction *prefs = menuAction(m, tr("Se&ttings…"), QKeySequence(QKeySequence::Preferences), this,
-                                [this] { openPreferences(); });
-    prefs->setObjectName("Preferences");
-    prefs->setMenuRole(QAction::PreferencesRole);
-}
-
-void MainWindow::buildViewMenu() {
-    m_viewMenu = menuBar()->addMenu(tr("&View"));
-    QMenu *m = m_viewMenu;
-    WaveformEditor *e = m_editor;
-    MultitrackEditor *mt = m_multi;
-    Session *s = m_session;
-    QAction *zin = menuAction(m, tr("Zoom &In"), {}, e, [e, mt, s] { s->isMultitrack() ? mt->zoomIn() : e->zoomIn(); });
-    zin->setShortcuts({QKeySequence(Qt::Key_Equal), QKeySequence(Qt::Key_Plus)});
-    zin->setIcon(Chrome::icon(Chrome::Glyph::Plus));
-    m_zoomInAction = zin;
-    QAction *zout = menuAction(m, tr("Zoom &Out"), QKeySequence(Qt::Key_Minus), e,
-                               [e, mt, s] { s->isMultitrack() ? mt->zoomOut() : e->zoomOut(); });
-    zout->setIcon(Chrome::icon(Chrome::Glyph::Minus));
-    m_zoomOutAction = zout;
-    m_zoomSelAction = menuAction(m, tr("Zoom to &Selection"), QKeySequence(Qt::Key_Backslash), e,
-                                 [e, mt, s] { s->isMultitrack() ? mt->zoomToSelection() : e->zoomToSelection(); });
-    QAction *zfull = menuAction(m, tr("Zoom Out &Full"), QKeySequence(Qt::Key_Bar), e,
-                                [e, mt, s] { s->isMultitrack() ? mt->zoomFull() : e->zoomFull(); });
-    zfull->setIcon(Chrome::icon(Chrome::Glyph::ZoomFull));
-    m_zoomFullAction = zfull;
-    m_zoomSelAction->setIcon(Chrome::icon(Chrome::Glyph::ZoomSel));
-    m->addSeparator();
-    m_waveOnly << (m_ampInAction = menuAction(m, tr("Amplitude Zoom In"), QKeySequence(Qt::ALT | Qt::Key_Equal), e,
-                                              [e] { e->ampIn(); }));
-    m_waveOnly << (m_ampOutAction = menuAction(m, tr("Amplitude Zoom Out"), QKeySequence(Qt::ALT | Qt::Key_Minus), e,
-                                               [e] { e->ampOut(); }));
-    m_waveOnly << menuAction(m, tr("Reset Amplitude Zoom"), {}, e, [e] { e->ampReset(); });
-    m->addSeparator();
-    m_spectralViewAction = m->addAction(tr("S&pectral Display"));
-    m_waveOnly << m_spectralViewAction;
-    m_spectralViewAction->setCheckable(true);
-    m_spectralViewAction->setChecked(e->isSpectralVisible());
-    connect(m_spectralViewAction, &QAction::toggled, e, &WaveformEditor::setSpectralVisible);
-    // --- chrome: View > Show HUD, the level knob over the Waveform (U)
-    if (LevelHud *hud = e->levelHud()) {
-        QAction *a = m->addAction(tr("Show HUD"));
-        a->setObjectName("ShowLevelHud");
-        a->setProperty("af2Cmd", QStringLiteral("ToggleLevelHud"));
-        a->setToolTip(tr("The level knob floating over the Waveform editor"));
-        a->setCheckable(true);
-        a->setChecked(hud->isShownPref());
-        m_waveOnly << a;
-        connect(a, &QAction::toggled, hud, &LevelHud::setShownPref);
-        connect(hud, &LevelHud::shownPrefChanged, a, &QAction::setChecked);
-    }
-    // --- end chrome
-    m->addSeparator();
-    // Themes: listed when shown (the user's own files come and go).
-    QMenu *themes = m->addMenu(tr("&Theme"));
-    themes->setObjectName("ThemeMenu");
-    connect(themes, &QMenu::aboutToShow, this, [this, themes] {
-        themes->clear();
-        Theme *th = Theme::instance();
-        auto *group = new QActionGroup(themes);
-        QString last = QStringLiteral("\x01");
-        for (const Theme::Entry &t : th->list()) {
-            if (t.group != last) {
-                if (last != QStringLiteral("\x01"))
-                    themes->addSeparator();
-                if (!t.group.isEmpty())
-                    themes->addSection(t.group);
-                last = t.group;
-            }
-            QAction *a = themes->addAction(t.name, this, [th, name = t.name] { th->apply(name); });
-            a->setObjectName("Theme:" + t.name);
-            a->setToolTip(t.author);
-            a->setCheckable(true);
-            a->setChecked(t.name == th->current());
-            group->addAction(a);
-        }
-        // --- Skin: Mall Pastel '95 held at a phase of the day (src/chrome/LiveTheme).
-        if (LiveTheme::takesPhase(th->current())) {
-            QMenu *phase = themes->addMenu(tr("Phase: %1").arg(LiveTheme::phaseName(LiveTheme::phase())));
-            phase->setObjectName("ThemePhaseMenu");
-            auto *phases = new QActionGroup(phase);
-            for (const auto &[key, name] : LiveTheme::phases()) {
-                QAction *a = phase->addAction(name, this, [key] { LiveTheme::setPhase(key); });
-                a->setObjectName("ThemePhase:" + key);
-                a->setCheckable(true);
-                a->setChecked(key == LiveTheme::phase());
-                phases->addAction(a);
-            }
-        }
-        // --- end skin
-        themes->addSeparator();
-        themes->addAction(tr("Save Current Theme As…"), this, [this, th] {
-            bool ok = false;
-            const QString name = QInputDialog::getText(this, tr("Save Theme"), tr("Name of your theme:"),
-                                                       QLineEdit::Normal, th->current() + tr(" (mine)"), &ok);
-            if (!ok || name.trimmed().isEmpty())
-                return;
-            QString error;
-            const QString path = th->saveCurrentAs(name.trimmed(), &error);
-            if (path.isEmpty())
-                QMessageBox::warning(this, tr("Save Theme"), error);
-            else
-                statusBar()->showMessage(tr("Saved as %1: edit it, then pick it from View > Theme.").arg(path), 8000);
-        });
-        themes->addAction(tr("Import Theme…"), this, [this, th] {
-            const QString path = QFileDialog::getOpenFileName(this, tr("Import Theme"), QString(),
-                                                              tr("AudiForm 2 themes (*.af2theme *.af27theme *.json)"));
-            if (path.isEmpty())
-                return;
-            QString error;
-            if (th->import(path, &error).isEmpty())
-                QMessageBox::warning(this, tr("Import Theme"), error);
-        });
-        themes->addAction(tr("Open Themes Folder"), this, [] {
-            const QString dir = Theme::dataDir() + "/themes";
-            QDir().mkpath(dir);
-            QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
-        });
-    });
-    // The theme chrome's clock hears the output (its beat flash).
-    connect(m_session, &Session::levels, ChromeFx::instance(),
-            [](float l, float r) { ChromeFx::instance()->feed(std::max(l, r)); });
-    connect(Theme::instance(), &Theme::changed, this, [this] {
-        // Views with cached pictures redraw in the new colours.
-        for (QWidget *w : findChildren<QWidget *>())
-            w->update();
-    });
-    // --- Visual effects (upstream's View > Visual Effects): Auto, Full, Lite.
-    {
-        QMenu *fx = m->addMenu(tr("Visual Effects"));
-        fx->setObjectName("VisualEffectsMenu");
-        auto *group = new QActionGroup(fx);
-        const struct {
-            int mode;
-            const char *label, *tip;
-        } modes[] = {
-            {Prefs::VisualsAuto, QT_TR_NOOP("Auto"), QT_TR_NOOP("Full effects, cut back on their own if this device draws slowly")},
-            {Prefs::VisualsFull, QT_TR_NOOP("Full"), QT_TR_NOOP("Every effect, always")},
-            {Prefs::VisualsLite, QT_TR_NOOP("Lite"),
-             QT_TR_NOOP("No moving backdrop, glow or scan lines: lightest on slow or battery-powered devices")},
-        };
-        for (const auto &md : modes) {
-            QAction *a = fx->addAction(tr(md.label));
-            a->setObjectName(QStringLiteral("VisualEffects%1").arg(md.mode));
-            a->setToolTip(tr(md.tip));
-            a->setCheckable(true);
-            a->setData(md.mode);
-            group->addAction(a);
-            connect(a, &QAction::triggered, this, [m = md.mode] { Prefs::setVisualsMode(m); });
-        }
-        fx->setToolTipsVisible(true);
-        QAction *chose = fx->addAction(tr("Auto chose Lite for this device"));
-        chose->setEnabled(false);
-        auto sync = [group, chose] {
-            for (QAction *a : group->actions())
-                a->setChecked(a->data().toInt() == Prefs::visualsMode());
-            chose->setVisible(Prefs::visualsMode() == Prefs::VisualsAuto && Prefs::autoLite());
-        };
-        sync();
-        connect(Prefs::instance(), &Prefs::changed, fx, sync);
-        connect(ChromeFx::instance(), &ChromeFx::autoLiteChosen, this, [this] {
-            statusBar()->showMessage(tr("Visual effects reduced for this device (View > Visual Effects)"), 8000);
-        });
-    }
-    // --- end visual effects
-    // --- Theme pointers (src/chrome/Pointers): the theme's own mouse pointers.
-    QAction *pointers = m->addAction(tr("Theme &Pointers"));
-    pointers->setObjectName("ThemePointers");
-    pointers->setCheckable(true);
-    pointers->setChecked(Pointers::enabled());
-    pointers->setToolTip(tr("Show the theme's own mouse pointers"));
-    connect(pointers, &QAction::toggled, this, [](bool on) { Pointers::setEnabled(on); });
-    // --- end theme pointers
-    m->addSeparator();
-    m->addAction(m_toolBar->toggleViewAction());
-
-    m_toolBar->addAction(zin);
-    m_toolBar->addAction(zout);
-    m_toolBar->addAction(zfull);
-    m_toolBar->addSeparator();
-}
-
 void MainWindow::runEffect(const QString &id) {
     const QByteArray b = id.toUtf8();
     const rust::Str rid(b.constData(), static_cast<size_t>(b.size()));
+    // --- menus: upstream's pick_effect for its own items: AI Stems, Spatialize
+    // and the Diagnostics scans (each in its panel or window).
+    if (id == QLatin1String("af2:stems")) {
+        if (auto *d = findChild<QDockWidget *>("StemsDock")) {
+            d->show();
+            d->raise();
+        }
+        return;
+    }
+    if (id == QLatin1String("af2:spatialize")) {
+        if (!m_session->isLoaded()) {
+            statusBar()->showMessage(tr("Open a file first."), 5000);
+            return;
+        }
+        SpatializeDialog dlg(m_session, this);
+        dlg.exec();
+        return;
+    }
+    if (id.startsWith(QLatin1String("diag:"))) {
+        if (auto *d = findChild<QDockWidget *>("DiagnosticsDock")) {
+            if (auto *panel = d->findChild<DiagnosticsPanel *>())
+                panel->kindBox()->setCurrentIndex(id.mid(5).toInt());
+            d->show();
+            d->raise();
+        }
+        return;
+    }
+    // --- end menus
     // --- fx: a plug-in goes into the rack shown (the selected track's, or
     // the file's in the Waveform editor) and opens (upstream's pick_effect).
     if (id.startsWith(QStringLiteral("vst3:")) || id.startsWith(QStringLiteral("native:"))) {
@@ -762,337 +502,6 @@ void MainWindow::runEffect(const QString &id) {
     }
     EffectDialog dlg(m_session, id, this);
     dlg.exec();
-}
-
-void MainWindow::buildEffectsMenu() {
-    QMenu *m = menuBar()->addMenu(tr("Effe&cts"));
-    auto str = [](const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); };
-    for (const af2::FxEntry &e : af2::fx_top_level()) {
-        const QString id = str(e.id);
-        m->addAction(str(e.name), this, [this, id] { runEffect(id); });
-    }
-    m->addSeparator();
-    // --- fx: upstream's one effect list (fx_menu::effect_list): the search,
-    // the categories, CLAP/VST3/VST2, Native (Rust), the Plug-In Manager.
-    EffectMenu::fill(m, false, [this](const QString &id) { runEffect(id); });
-    // --- end fx
-    m->addSeparator();
-    QMenu *gen = m->addMenu(tr("&Generate"));
-    menuAction(gen, tr("&Noise…"), {}, this, [this] {
-        noiseDialog()->show();
-        noiseDialog()->raise();
-    });
-    menuAction(gen, tr("&Tones…"), {}, this, [this] {
-        tonesDialog()->show();
-        tonesDialog()->raise();
-    });
-    QMenu *spec = m->addMenu(tr("&Spectrum"));
-    Session *s = m_session;
-    m_specActions << menuAction(spec, tr("&Play Selected Area"), {}, s, [s] { s->playSelectedArea(); });
-    spec->addSeparator();
-    for (const auto &[name, action] : kSpecEdits) {
-        const QString label = tr(name);
-        const int a = action;
-        const QString undo = QString::fromLatin1(name); // --- p2-trans: the undo label in English, translated where shown
-        m_specActions << menuAction(spec, label, {}, s, [s, a, undo] { s->runSpectral(a, undo); });
-    }
-    for (QAction *a : std::as_const(m_specActions))
-        a->setToolTip(tr("Make a spectral selection first (Box, Lasso or Brush Select)"));
-    spec->addSeparator();
-    QAction *spot = menuAction(spec, tr("Spot Repair &Tool"), {}, this,
-                               [this] { m_editor->tools()->setTool(SpectralTools::SpotRepair); });
-    spot->setToolTip(tr("Paint over a sound in the spectrum; it is repaired when you let go"));
-    m->addSeparator();
-    // Noise reduction from a print of background noise.
-    m_waveOnly << menuAction(m, tr("Capture &Noise Print"), QKeySequence(Qt::SHIFT | Qt::Key_P), this, [this] {
-        try {
-            const rust::String msg = m_session->editor().noise_capture();
-            statusBar()->showMessage(QString::fromUtf8(msg.data(), static_cast<qsizetype>(msg.size())), 6000);
-        } catch (const rust::Error &e) {
-            QMessageBox::information(this, tr("Capture Noise Print"), QString::fromUtf8(e.what()));
-        }
-    });
-    m_waveOnly << menuAction(m, tr("Reduce Noise with Print…"), {}, this, [this] { reduceNoiseWithPrint(); });
-    m_waveOnly << menuAction(m, tr("Spatialize to S&urround…"), {}, this, [this] {
-        SpatializeDialog dlg(m_session, this);
-        dlg.exec();
-    });
-    m_waveOnly << menuAction(m, tr("&Diagnostics…"), {}, this, [this] {
-        if (auto *d = findChild<QDockWidget *>("DiagnosticsDock")) {
-            d->show();
-            d->raise();
-        }
-    });
-    m->addSeparator();
-    // --- fx: the Plug-In Manager is in the effect list above
-    // --- end fx
-    buildFavorites(m);
-    QAction *stemsAct = m->addAction(tr("AI &Stems (Audio Separation)…"), this, [this] {
-        if (auto *d = findChild<QDockWidget *>("StemsDock")) {
-            d->show();
-            d->raise();
-        }
-    });
-    stemsAct->setObjectName("AiStems");
-}
-
-void MainWindow::buildTransportMenu() {
-    QMenu *m = menuBar()->addMenu(tr("&Transport"));
-    Session *s = m_session;
-    m_playAction = m->addAction(Chrome::icon(Chrome::Glyph::Play), tr("&Play"));
-    m_playAction->setCheckable(true);
-    m_playAction->setShortcut(Qt::Key_Space);
-    m_playAction->setShortcutContext(Qt::ApplicationShortcut);
-    // Checked by the session's state, not by the click itself.
-    connect(m_playAction, &QAction::triggered, this, [this] {
-        m_playAction->setChecked(m_session->isPlaying());
-        m_session->togglePlay();
-    });
-    m_stopAction = m->addAction(Chrome::icon(Chrome::Glyph::Stop), tr("S&top"), this, [this] {
-        if (m_session->isPlaying() || m_session->isRecording() || m_session->isPaused()) // --- p2-trans: paused too
-            m_session->stop();
-    });
-    m_stopAction->setObjectName("Stop");
-    // --- p2-trans: upstream's toggle_pause: the playhead and start marker
-    // stay; Pause or Play continues. Lit while paused.
-    m_pauseAction = m->addAction(Chrome::icon(Chrome::Glyph::Pause), tr("P&ause"), this, [this] {
-        m_session->togglePause();
-        m_pauseAction->setChecked(m_session->isPaused());
-    });
-    m_pauseAction->setCheckable(true);
-    m_pauseAction->setToolTip(tr("Pause: the playhead and start marker stay; Pause or Play continues"));
-    connect(m_session, &Session::playingChanged, m_pauseAction,
-            [this] { m_pauseAction->setChecked(m_session->isPaused()); });
-    // --- end p2-trans
-    m_pauseAction->setObjectName("Pause");
-    m_recordAction = m->addAction(Chrome::icon(Chrome::Glyph::Record), tr("&Record"));
-    m_recordAction->setObjectName("Record");
-    m_recordAction->setCheckable(true);
-    m_recordAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Space));
-    m_recordAction->setShortcutContext(Qt::ApplicationShortcut);
-    m_recordAction->setToolTip(tr("Record into the open file at the cursor, or onto the armed tracks in the Multitrack"));
-    connect(m_recordAction, &QAction::triggered, this, [this] {
-        m_recordAction->setChecked(m_session->isRecording());
-        m_session->toggleRecord();
-    });
-    connect(m_session, &Session::recordingChanged, m_recordAction, &QAction::setChecked);
-    QMenu *source = m->addMenu(tr("Record &Source"));
-    m_recSourceMenu = source;
-    connect(source, &QMenu::aboutToShow, this, [this, source] {
-        // Listed when shown (devices and applications come and go).
-        source->clear();
-        const rust::String cur = m_session->editor().rec_default_line();
-        const QString current = QString::fromUtf8(cur.data(), static_cast<qsizetype>(cur.size()));
-        QHash<QString, QMenu *> groups;
-        auto *group = new QActionGroup(source);
-        for (const af2::RecSource &r : af2::rec_sources()) {
-            auto qs = [](const rust::String &x) { return QString::fromUtf8(x.data(), static_cast<qsizetype>(x.size())); };
-            const QString g = qs(r.group), line = qs(r.line);
-            QMenu *into = source;
-            if (g != tr("Inputs") && g != tr("System audio")) {
-                into = groups.value(g);
-                if (!into)
-                    groups.insert(g, into = source->addMenu(g));
-            }
-            QAction *a = into->addAction(qs(r.label), this, [this, line] {
-                const QByteArray b = line.toUtf8();
-                m_session->editor().rec_set_default(rust::Str(b.constData(), static_cast<size_t>(b.size())));
-                QSettings().setValue("record/source", line);
-            });
-            a->setCheckable(true);
-            a->setChecked(line == current);
-            group->addAction(a);
-        }
-    });
-    {
-        const QByteArray saved = QSettings().value("record/source").toString().toUtf8();
-        if (!saved.isEmpty())
-            m_session->editor().rec_set_default(rust::Str(saved.constData(), static_cast<size_t>(saved.size())));
-    }
-    m_loopAction = m->addAction(Chrome::icon(Chrome::Glyph::Loop), tr("&Loop Playback"));
-    m_loopAction->setCheckable(true);
-    m_loopAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_L));
-    connect(m_loopAction, &QAction::toggled, s, &Session::setLooping);
-    m->addSeparator();
-    Project *pr = m_project;
-    QAction *toStart = menuAction(m, tr("Go to &Start"), QKeySequence(Qt::Key_Home), s,
-                                  [s, pr] { s->isMultitrack() ? pr->setCursor(0.0) : s->setCursor(0.0); });
-    toStart->setIcon(Chrome::icon(Chrome::Glyph::ToStart));
-    m_toStartAction = toStart;
-    // Rewind and Fast Forward: the cursor a few seconds back or on.
-    auto nudge = [s, pr](double dt) {
-        if (s->isMultitrack()) {
-            pr->setCursor(std::clamp(pr->cursor() + dt, 0.0, std::max(0.0, pr->duration())));
-        } else if (s->isLoaded()) {
-            s->setCursor(std::clamp(s->cursor() + dt, 0.0, s->duration()));
-        }
-    };
-    m_rewindAction = menuAction(m, tr("Re&wind"), {}, s, [nudge] { nudge(-kNudgeSecs); });
-    m_rewindAction->setIcon(Chrome::icon(Chrome::Glyph::Rewind));
-    m_forwardAction = menuAction(m, tr("&Fast Forward"), {}, s, [nudge] { nudge(kNudgeSecs); });
-    m_forwardAction->setIcon(Chrome::icon(Chrome::Glyph::Forward));
-    QAction *toEnd = menuAction(m, tr("Go to &End"), QKeySequence(Qt::Key_End), s, [s, pr] {
-        s->isMultitrack() ? pr->setCursor(pr->duration()) : s->setCursor(s->duration());
-    });
-    toEnd->setIcon(Chrome::icon(Chrome::Glyph::ToEnd));
-    m_toEndAction = toEnd;
-
-    m_toolBar->addAction(toStart);
-    m_toolBar->addAction(m_playAction);
-    m_toolBar->addAction(m_recordAction);
-    m_toolBar->addAction(toEnd);
-    m_toolBar->addAction(m_loopAction);
-}
-
-void MainWindow::buildMultitrackMenu() {
-    QMenu *m = menuBar()->addMenu(tr("&Multitrack"));
-    Project *p = m_project;
-    m_multiOnly << menuAction(m, tr("Add &Track"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), p,
-                              [p] { p->addTrack(false); });
-    // The keys AudiForm 2 gives each kind of track (upstream PR #23).
-    m_multiOnly << menuAction(m, tr("Add M&IDI Track"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M), p,
-                              [p] { p->addMidiTrack(); });
-    m_multiOnly << menuAction(m, tr("Add &Bus"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_B), p,
-                              [p] { p->addTrack(true); });
-    m_multiOnly << menuAction(m, tr("T&empo and Time Signature…"), {}, this, [this] { editTempo(); });
-    m_multiOnly << SessionFiles::of(this)->addInsertSessionClip(m); // --- sessions: session clips
-    {
-        QMenu *spoken = m->addMenu(tr("Spoken &Word"));
-        spoken->setObjectName("SpokenWordMenu");
-        auto open = [this](SpokenWordDialog::Tool t) {
-            SpokenWordDialog dlg(m_project, t, this);
-            dlg.exec();
-        };
-        spoken->addAction(tr("Auto Duck…"), this, [open] { open(SpokenWordDialog::AutoDuck); });
-        spoken->addAction(tr("Speaker Balance…"), this, [open] { open(SpokenWordDialog::SpeakerBalance); });
-        spoken->addAction(tr("Strip Silence…"), this, [open] { open(SpokenWordDialog::StripSilence); });
-        spoken->addSeparator();
-        spoken->addAction(tr("Add Podcast Tracks"), this, [this] {
-            m_session->editor().mt_add_podcast_tracks();
-            m_project->notifyEdited();
-        });
-        m_multiOnly << spoken->menuAction();
-    }
-    {
-        QAction *metro = m->addAction(tr("&Metronome"));
-        connect(metro, &QAction::triggered, this, [this](bool on) {
-            if (m_session->editor().mt_set_metronome(on))
-                m_project->notifyEdited();
-        });
-        metro->setObjectName("Metronome");
-        metro->setCheckable(true);
-        connect(m, &QMenu::aboutToShow, metro, [this, metro] { metro->setChecked(m_session->editor().mt_tempo().metronome); });
-        m_multiOnly << metro;
-    }
-    m_multiOnly << menuAction(m, tr("3D &Space…"), {}, this, [this] {
-        if (auto *d = findChild<QDockWidget *>("SpaceDock")) {
-            d->show();
-            d->raise();
-        }
-    });
-    m_multiOnly << menuAction(m, tr("Export 3D Mix…"), {}, this, [this] { exportBed(); });
-    m_multiOnly << menuAction(m, tr("Import MIDI File…"), {}, this, [this] {
-        const QString path = QFileDialog::getOpenFileName(this, tr("Import MIDI File"), QString(),
-                                                          tr("MIDI files (*.mid *.midi *.smf)"));
-        if (path.isEmpty())
-            return;
-        const QByteArray b = path.toUtf8();
-        try {
-            const uint32_t n = m_session->editor().mt_import_midi(rust::Str(b.constData(), static_cast<size_t>(b.size())));
-            m_project->notifyEdited();
-            statusBar()->showMessage(tr("%n MIDI track(s) added.", nullptr, static_cast<int>(n)), 6000);
-        } catch (const rust::Error &e) {
-            QMessageBox::warning(this, tr("Import MIDI File"), QString::fromUtf8(e.what()));
-        }
-    });
-    m_multiOnly << menuAction(m, tr("Export MIDI File…"), {}, this, [this] {
-        QString path = QFileDialog::getSaveFileName(this, tr("Export MIDI File"), m_project->name() + ".mid",
-                                                    tr("MIDI files (*.mid)"));
-        if (path.isEmpty())
-            return;
-        if (!path.endsWith(".mid", Qt::CaseInsensitive) && !path.endsWith(".midi", Qt::CaseInsensitive))
-            path += ".mid";
-        const QByteArray b = path.toUtf8();
-        try {
-            m_session->editor().mt_export_midi(rust::Str(b.constData(), static_cast<size_t>(b.size())));
-        } catch (const rust::Error &e) {
-            QMessageBox::warning(this, tr("Export MIDI File"), QString::fromUtf8(e.what()));
-        }
-    });
-    m->addSeparator();
-    m_multiOnly << menuAction(m, tr("&Split at Playhead"), QKeySequence(Qt::CTRL | Qt::Key_K), p,
-                              [p] { p->splitAtCursor(); });
-    m_multiOnly << menuAction(m, tr("&Duplicate Clips"), QKeySequence(Qt::CTRL | Qt::Key_D), p,
-                              [p] { p->duplicate(); });
-    m_multiOnly << menuAction(m, tr("Clip &Properties…"), QKeySequence(Qt::ALT | Qt::Key_Return), this, [this] {
-        const QList<quint64> sel = m_project->selectedClips();
-        if (sel.isEmpty()) {
-            statusBar()->showMessage(tr("Select a clip first."), 5000);
-            return;
-        }
-        ClipPropertiesDialog dlg(m_project, sel.first(), this);
-        dlg.exec();
-    });
-    // Nudge: one pixel at the zoom shown (Shift: five), as upstream.
-    auto nudge = [this](double px) {
-        const double perPx = m_multi->timeView()->length() / std::max(1, m_multi->lanes()->width());
-        m_project->nudge(px * perPx);
-    };
-    m_multiOnly << menuAction(m, tr("Nudge Clips Left"), QKeySequence(Qt::ALT | Qt::Key_Comma), this,
-                              [nudge] { nudge(-1); });
-    m_multiOnly << menuAction(m, tr("Nudge Clips Right"), QKeySequence(Qt::ALT | Qt::Key_Period), this,
-                              [nudge] { nudge(1); });
-    m_multiOnly << menuAction(m, tr("Nudge Clips Left (Big Step)"), QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Comma),
-                              this, [nudge] { nudge(-5); });
-    m_multiOnly << menuAction(m, tr("Nudge Clips Right (Big Step)"),
-                              QKeySequence(Qt::ALT | Qt::SHIFT | Qt::Key_Period), this, [nudge] { nudge(5); });
-    QMenu *ripple = m->addMenu(tr("&Ripple Delete"));
-    m_multiOnly << ripple->menuAction();
-    ripple->addAction(tr("Selected Clips"), p, &Project::rippleDeleteClips);
-    ripple->addAction(tr("Time Selection on Every Track"), p, [p] { p->rippleDeleteTime(-1); });
-    ripple->addAction(tr("Time Selection on the Selected Track"), p, [p] {
-        for (const MtTrack &t : p->tracks())
-            if (t.selected)
-                p->rippleDeleteTime(static_cast<qint64>(t.id));
-    });
-    m->addSeparator();
-    m_multiOnly << menuAction(m, tr("Bounce Selected Track to New Track"), {}, this, [this] {
-        for (const MtTrack &t : m_project->tracks()) {
-            if (!t.selected)
-                continue;
-            const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/bounces";
-            QDir().mkpath(dir);
-            const QString path =
-                QStringLiteral("%1/Bounce %2.wav").arg(dir).arg(QDateTime::currentMSecsSinceEpoch());
-            QString error;
-            if (!m_project->bounceTrack(t.id, path, &error))
-                QMessageBox::warning(this, tr("Could not bounce"), error);
-            return;
-        }
-        statusBar()->showMessage(tr("Select a track to bounce (click its header)."), 6000);
-    });
-    m_multiOnly << menuAction(m, tr("Export Track &Stems…"), {}, this, [this] { exportStems(); });
-    m_multiOnly << menuAction(m, tr("Mixdown Session to New File"), {}, this, [this] {
-        QString error;
-        if (!m_project->mixdownToFile(m_project->hasSelection(), &error))
-            QMessageBox::warning(this, tr("Could not mix down"), error);
-    });
-    m_multiOnly << menuAction(m, tr("Export &Mixdown…"), {}, this, [this] { exportMixdown(); });
-    m->addSeparator();
-    m_multiOnly << menuAction(m, tr("Collect Session &Media"), {}, this, [this] {
-        try {
-            const rust::Vec<uint32_t> r = m_session->editor().mt_collect_media();
-            m_project->notifyEdited();
-            QString msg = r[0] == 0 ? tr("Every file is already in the session folder.")
-                                    : tr("Copied %n file(s) into the session folder.", nullptr, static_cast<int>(r[0]));
-            if (r[1])
-                msg += tr(" %n could not be copied.", nullptr, static_cast<int>(r[1]));
-            statusBar()->showMessage(msg, 8000);
-        } catch (const rust::Error &e) {
-            QMessageBox::information(this, tr("Collect Session Media"), QString::fromUtf8(e.what()));
-        }
-    });
-    m_multiOnly << menuAction(m, tr("Close Session"), {}, this, [this] { closeSession(0); });
 }
 
 void MainWindow::exportStems() { openExport(ExportDialog::Stems); }
@@ -1180,6 +589,7 @@ bool MainWindow::openSession(const QString &given) {
         return false;
     }
     QSettings().setValue("files/lastSessionDir", QFileInfo(path).absolutePath());
+    addRecentSession(path); // --- menus: File > Open Recent
     return true;
 }
 
@@ -1226,7 +636,6 @@ void MainWindow::buildToolsBar() {
     m_toolsBar->setMovable(false);
     m_toolsBar->setIconSize(QSize(18, 18));
     m_toolsBar->setToolButtonStyle(Qt::ToolButtonIconOnly); // text where there is no icon
-    m_viewMenu->addAction(m_toolsBar->toggleViewAction());
 
     // Waveform editor | Multitrack.
     m_modes = new QActionGroup(this);
@@ -1404,27 +813,20 @@ void MainWindow::buildDocks() {
         w->setParent(dock);
         dock->setWidget(w);
         addDockWidget(area, dock);
-        m_viewMenu->addAction(dock->toggleViewAction());
         return dock;
     };
     setCorner(Qt::TopLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
     setCorner(Qt::TopRightCorner, Qt::RightDockWidgetArea);
     setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea); // Levels under the Editor only (upstream 2.5)
-    m_viewMenu->addSeparator();
 
     // The Mixer and the Piano Roll: tabs beside the editor.
     m_mixer = new MixerPanel(m_project);
     m_pianoRoll = new PianoRoll(m_project);
-    m_mixerTabAction = m_viewMenu->addAction(tr("Mixer"));
-    m_pianoTabAction = m_viewMenu->addAction(tr("Piano Roll"));
-    for (auto [a, page, obj] : {std::tuple{m_mixerTabAction, static_cast<QWidget *>(m_mixer), "ShowMixer"},
-                                std::tuple{m_pianoTabAction, static_cast<QWidget *>(m_pianoRoll), "ShowPianoRoll"}}) {
-        a->setObjectName(QString::fromLatin1(obj));
-        a->setCheckable(true);
+    // (Window > Mixer and Window > Piano Roll bring them back when closed.)
+    for (QWidget *page : {static_cast<QWidget *>(m_mixer), static_cast<QWidget *>(m_pianoRoll)}) {
         page->setParent(m_center);
         page->hide();
-        connect(a, &QAction::triggered, this, [this, page](bool on) { showCenterTab(page, on, on); });
     }
     // The tab font once the style sheet has had its say.
     QTimer::singleShot(0, m_center, [this] { m_center->tabBar()->setFont(Chrome::tabFont(font())); });
@@ -1464,7 +866,6 @@ void MainWindow::buildDocks() {
     addDock(tr("Video"), "VideoDock", new VideoPanel(m_session), Qt::LeftDockWidgetArea);
     // --- end media
     // The analysis panels.
-    m_viewMenu->addSeparator();
     auto *range = new RangePanel(m_session, m_project);
     range->viewRange = [this] {
         TimeView *v = m_session->isMultitrack() ? m_multi->timeView() : m_editor->timeView();
@@ -1519,8 +920,6 @@ void MainWindow::showCenterTab(QWidget *page, bool show, bool raise) {
     }
     if (show && raise)
         m_center->setCurrentWidget(page);
-    m_mixerTabAction->setChecked(m_center->indexOf(m_mixer) >= 0);
-    m_pianoTabAction->setChecked(m_center->indexOf(m_pianoRoll) >= 0);
 }
 
 bool MainWindow::isCenterTabShown(QWidget *page) const { return m_center->indexOf(page) >= 0; }
@@ -1616,7 +1015,7 @@ void MainWindow::buildTransportBar() {
     h->addWidget(m_barsLabel);
     m_bpmLabel = new QLabel(bar);
     m_bpmLabel->setObjectName("Readout");
-    m_bpmLabel->setToolTip(tr("The session's tempo (Multitrack > Tempo and Time Signature)"));
+    m_bpmLabel->setToolTip(tr("The session's tempo (Multitrack > Metronome > Tempo and Time Signature)"));
     h->addWidget(m_bpmLabel);
     m_meterLabel = new QLabel(bar);
     m_meterLabel->setObjectName("Dim");
@@ -2039,41 +1438,19 @@ void MainWindow::updateDevice() {
 }
 
 void MainWindow::updateActions() {
-    if (m_session->isMultitrack()) {
-        const bool clips = !m_project->selectedClips().isEmpty();
-        m_undoAction->setEnabled(m_session->canUndo());
-        m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(tr(m_session->undoLabel().toUtf8().constData())) : tr("&Undo")); // --- p2-trans: the label translated, as upstream's
-        m_redoAction->setEnabled(m_session->canRedo());
-        m_redoAction->setText(m_session->canRedo() ? tr("&Redo %1").arg(tr(m_session->redoLabel().toUtf8().constData())) : tr("&Redo")); // --- p2-trans: the label translated, as upstream's
-        for (QAction *a : {m_cutAction, m_copyAction, m_deleteAction})
-            a->setEnabled(clips);
-        m_pasteAction->setEnabled(m_project->hasClipboard());
-        m_zoomSelAction->setEnabled(m_project->hasSelection());
-        m_addMarkerAction->setEnabled(true);
-        for (QAction *a : {m_saveAction, m_saveAsAction, m_closeAction})
-            a->setEnabled(m_session->isLoaded());
-        updateSelectionLabel();
-        return;
-    }
-    const bool loaded = m_session->isLoaded();
-    const bool sel = m_session->hasSelection();
-    for (QAction *a : {m_saveAction, m_saveAsAction, m_closeAction, m_insertSilenceAction, m_addMarkerAction})
-        a->setEnabled(loaded);
-    m_saveSelectionAction->setEnabled(sel);
-    m_undoAction->setEnabled(m_session->canUndo());
-    m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(tr(m_session->undoLabel().toUtf8().constData())) : tr("&Undo")); // --- p2-trans: the label translated, as upstream's
-    m_redoAction->setEnabled(m_session->canRedo());
-    m_redoAction->setText(m_session->canRedo() ? tr("&Redo %1").arg(tr(m_session->redoLabel().toUtf8().constData())) : tr("&Redo")); // --- p2-trans: the label translated, as upstream's
-    for (QAction *a : {m_cutAction, m_copyAction, m_deleteAction, m_cropAction, m_silenceAction, m_zoomSelAction})
-        a->setEnabled(sel);
-    m_pasteAction->setEnabled(loaded && m_session->hasClipboard());
-    // --- wave: Delete removes a spectral selection's area (upstream delete_key)
-    if (m_session->hasSpecSelection())
-        m_deleteAction->setEnabled(true);
-    // --- end wave
+    // --- menus: as upstream's Edit menu: Undo names the step and needs
+    // one; Redo, Cut, Copy, Paste, Crop, Delete, Add Marker are always
+    // there to pick (they do nothing when there is nothing to act on).
+    const bool canUndo = m_session->canUndo();
+    m_undoAction->setEnabled(canUndo);
+    m_undoAction->setText(canUndo ? tr("Undo %1").arg(tr(m_session->undoLabel().toUtf8().constData())) : tr("Undo")); // --- p2-trans: the label translated, as upstream's
     const bool spec = m_session->hasSpecSelection() && !m_session->isSpecBusy();
     for (QAction *a : std::as_const(m_specActions))
         a->setEnabled(spec);
+    updateMenuStates();
+    if (m_session->isMultitrack())
+        updateSelectionLabel();
+    // --- end menus
 }
 
 void MainWindow::showAbout() {
@@ -2089,7 +1466,13 @@ void MainWindow::showAbout() {
            "<p>This program is free software under the GNU General Public License, "
            "version 3 or later.</p>")
             .arg(QStringLiteral(AF2QT_VERSION)));
+    // --- menus: Qt's own About, from here (upstream's Help menu has no item for it)
+    QPushButton *qt = box.addButton(tr("About Qt"), QMessageBox::HelpRole);
+    qt->setObjectName("AboutQt");
+    box.addButton(QMessageBox::Ok);
     box.exec();
+    if (box.clickedButton() == qt)
+        QApplication::aboutQt();
 }
 
 // --- Window events -------------------------------------------------------------

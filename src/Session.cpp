@@ -621,6 +621,11 @@ bool Session::applyEffect(const QString &id, const QList<float> &values, const Q
     }
     // --- end fx
     afterEdit(ok, tr("Open a file and select the audio first."));
+    if (ok) { // --- menus: for Repeat Last Effect
+        m_lastEffect = id;
+        m_lastValues = values;
+        m_lastData = data;
+    }
     return ok;
 }
 
@@ -680,6 +685,15 @@ void Session::play() {
             m_startMarker = std::clamp(from, 0.0, m_multitrack ? m_editor->mt_duration() : duration());
         m_paused = false;
     };
+    // --- menus: Skip Selection (upstream plan_for: starting inside it
+    // starts at its end).
+    auto playSkip = [this, keepMarker](double from, double a, double b) {
+        m_editor->play_skip(from, a, b);
+        if (!keepMarker)
+            m_startMarker = std::clamp(from >= a && from < b ? b : from, 0.0,
+                                       m_multitrack ? m_editor->mt_duration() : duration());
+        m_paused = false;
+    };
     // --- end p2-trans
     if (m_multitrack) {
         if (!m_editor->has_engine()) {
@@ -687,7 +701,12 @@ void Session::play() {
             return;
         }
         const double len = m_editor->mt_duration();
-        if (m_editor->mt_has_selection() && !m_loop && !Prefs::stopAtSelectionEnd()) {
+        if (m_skip && m_editor->mt_has_selection()) {
+            // --- menus: Skip Selection, from the playhead to the end.
+            const double c = m_editor->mt_cursor();
+            playSkip(!resumed && len > 0.0 && c >= len - 0.01 ? 0.0 : c, m_editor->mt_selection_start(),
+                     m_editor->mt_selection_end());
+        } else if (m_editor->mt_has_selection() && !m_loop && !Prefs::stopAtSelectionEnd()) {
             playRange(fromIn(m_editor->mt_selection_start(), m_editor->mt_selection_end()), 0.0, false);
         } else if (m_editor->mt_has_selection()) {
             const double a = m_editor->mt_selection_start(), b = m_editor->mt_selection_end();
@@ -714,6 +733,9 @@ void Session::play() {
         const double b = std::clamp(spec.t1, 0.0, duration());
         const double from = (cursor() > a && cursor() < b) ? cursor() : a;
         playRange(from, b, m_loop);
+    } else if (m_skip && hasSelection()) {
+        // --- menus: Skip Selection, from the playhead to the end.
+        playSkip(!resumed && cursor() >= duration() - 0.01 ? 0.0 : cursor(), selectionStart(), selectionEnd());
     } else if (hasSelection() && (m_loop || Prefs::stopAtSelectionEnd())) {
         // A selection plays (or loops) just itself.
         playRange(m_loop ? selectionStart() : fromIn(selectionStart(), selectionEnd()), selectionEnd(), m_loop);
@@ -859,10 +881,26 @@ void Session::togglePlay() {
         play();
 }
 
+// --- menus
+void Session::setSkipping(bool on) {
+    if (m_skip == on)
+        return;
+    m_skip = on;
+    if (on)
+        m_loop = false;
+    Q_EMIT playModeChanged();
+    if (isPlaying() && !isRecording())
+        play();
+}
+// --- end menus
+
 void Session::setLooping(bool on) {
     if (m_loop == on)
         return;
     m_loop = on;
+    if (on)
+        m_skip = false; // --- menus
+    Q_EMIT playModeChanged(); // --- menus
     if (isPlaying() && !isRecording()) // --- bugs-transport: not while recording
         play(); // pick the new mode up from the start of the range
 }

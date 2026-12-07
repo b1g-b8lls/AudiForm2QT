@@ -134,23 +134,42 @@ void EffectMenu::fill(QMenu *menu, bool live, Pick pick) {
     const int before = static_cast<int>(menu->actions().size());
     menu->addSeparator();
     // The categories.
-    QList<af2::FxCategory> cats;
-    for (const af2::FxCategory &c : af2::fx_menu())
-        cats << c;
-    for (const af2::FxCategory &c : cats) {
-        const QString name = qs(c.name);
-        QMenu *sub = menu->addMenu(trq(name));
-        sub->setToolTipsVisible(true);
+    // --- menus: upstream's categories() also files AI Stems under Special,
+    // Spatialize under Stereo Imagery and the Diagnostics scans under their
+    // own category (after Delay and Echo); they work on the selection only.
+    QList<QPair<QString, QList<QPair<QString, QString>>>> cats;
+    for (const af2::FxCategory &c : af2::fx_menu()) {
         QList<QPair<QString, QString>> items;
         for (const af2::FxEntry &e : c.entries)
             items << QPair<QString, QString>{qs(e.id), qs(e.name)};
+        const QString name = qs(c.name);
+        if (name == QLatin1String("Special"))
+            items << QPair<QString, QString>{QStringLiteral("af2:stems"), QStringLiteral("AI Stem Separation...")};
+        if (name == QLatin1String("Stereo Imagery"))
+            items << QPair<QString, QString>{QStringLiteral("af2:spatialize"), QStringLiteral("Spatialize to Surround...")};
+        cats << QPair<QString, QList<QPair<QString, QString>>>{name, items};
+        if (name == QLatin1String("Delay and Echo"))
+            cats << QPair<QString, QList<QPair<QString, QString>>>{
+                QStringLiteral("Diagnostics"),
+                {{QStringLiteral("diag:0"), QStringLiteral("Pauses and Dead Air...")},
+                 {QStringLiteral("diag:1"), QStringLiteral("Clicks and Mouth Noise...")},
+                 {QStringLiteral("diag:2"), QStringLiteral("Clipped Peaks...")},
+                 {QStringLiteral("diag:3"), QStringLiteral("Mark Sound...")}}};
+    }
+    // --- end menus
+    for (const auto &[name, catItems] : cats) {
+        QMenu *sub = menu->addMenu(trq(name));
+        sub->setToolTipsVisible(true);
+        QList<QPair<QString, QString>> items = catItems;
         if (live && name == QLatin1String("Special"))
             for (const af2::FxEntry &e : af2::fx_top_level())
                 if (af2::fx_is_live(e.id))
                     items << QPair<QString, QString>{qs(e.id), qs(e.name)};
         for (const auto &[id, label] : items) {
-            const bool ok = !live || af2::fx_is_live(rust::Str(id.toUtf8().constData()));
-            QAction *a = sub->addAction(live ? trq(label) : trq(label) + QStringLiteral("…"), menu,
+            const bool own = id.startsWith(QLatin1String("af2:")) || id.startsWith(QLatin1String("diag:"));
+            const bool ok = !live || (!own && af2::fx_is_live(rust::Str(id.toUtf8().constData())));
+            // --- menus: the name alone, as upstream's (no "..." added)
+            QAction *a = sub->addAction(trq(label), menu,
                                         [pick, id = id] { pick(id); });
             a->setObjectName((live ? QStringLiteral("RackEffect:") : QStringLiteral("Effect:")) + id);
             a->setEnabled(ok);
