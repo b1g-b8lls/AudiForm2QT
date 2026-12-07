@@ -361,16 +361,32 @@ MainWindow::MainWindow(QWidget *parent)
         m_session->setCurrentIndex(doc);
     });
     connect(m_multi->lanes(), &MultitrackView::filesDropped, this,
-            [this](const QStringList &dropped, int row, double t) {
+            [this](const QStringList &dropped, int row, double t, bool alt) {
+                // --- drop-ghost: as upstream's import_paths: folders searched,
+                // loose files in natural order, then laid out as the ghosts
+                // showed (layout_drop) in one step once all are open.
+                std::vector<rust::String> in;
+                for (const QString &p : dropped)
+                    in.emplace_back(p.toStdString());
+                const af2::DropFiles found = af2::drop_expand({in.data(), in.size()}, true);
+                QStringList paths;
+                for (const rust::String &p : found.sessions)
+                    paths << QString::fromUtf8(p.data(), static_cast<qsizetype>(p.size()));
                 // --- sessions: session files go in as session clips (upstream linked.rs)
-                const QStringList paths = SessionFiles::of(this)->takeDroppedSessions(dropped, row, t);
+                SessionFiles::of(this)->takeDroppedSessions(paths, row, t);
                 // --- end sessions
-                for (const QString &p : paths) {
-                    if (openFile(p) && !m_session->isMultitrack())
-                        m_session->setMultitrack(true);
-                    if (m_session->currentIndex() >= 0 && m_project->addFileClip(m_session->currentIndex(), row, t))
-                        ++row;
+                QList<int> docs;
+                for (const rust::String &r : found.audio) {
+                    const QString p = QString::fromUtf8(r.data(), static_cast<qsizetype>(r.size()));
+                    if (openFile(p) && m_session->currentIndex() >= 0)
+                        docs << m_session->currentIndex();
                 }
+                if (docs.isEmpty())
+                    return;
+                if (!m_session->isMultitrack())
+                    m_session->setMultitrack(true);
+                m_project->placeDocs(docs, row, t, alt);
+                // --- end drop-ghost
             });
 
     QSettings settings;

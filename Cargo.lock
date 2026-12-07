@@ -194,6 +194,7 @@ dependencies = [
  "midir",
  "rtrb",
  "serde_json",
+ "symphonia",
 ]
 
 [[package]]

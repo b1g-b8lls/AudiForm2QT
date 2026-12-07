@@ -10,6 +10,7 @@
 #include "widgets/Chrome.h" // --- legible: inkOn
 
 #include <QDateTime>
+#include <QFileInfo> // --- drop-ghost
 #include <QContextMenuEvent>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -82,6 +83,10 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     m_heightRest.setSingleShot(true);
     m_heightRest.setInterval(400);
     connect(&m_heightRest, &QTimer::timeout, this, [this] { m_project->endGesture(QStringLiteral("Track height")); });
+    // --- drop-ghost: what the reader found, taken in while files are dragged
+    m_peekTick.setInterval(30);
+    connect(&m_peekTick, &QTimer::timeout, this, &MultitrackView::refreshPeeks);
+    // --- end drop-ghost
 
     connect(project, &Project::changed, this, &MultitrackView::reload);
     // The theme's confetti drifts over the lane art (src/chrome/Skin).
@@ -657,6 +662,7 @@ void MultitrackView::paintEvent(QPaintEvent *e) {
     }
 
     drawPrerender(p);
+    drawGhosts(p); // --- drop-ghost
 
     // Time selection.
     if (m_project->hasSelection()) {
@@ -708,7 +714,7 @@ void MultitrackView::paintEvent(QPaintEvent *e) {
         }
     }
     // An empty session: what to do, as upstream's.
-    if (m_clips.isEmpty()) {
+    if (m_clips.isEmpty() && !m_dragOn) { // --- drop-ghost: not under the ghosts
         p.setPen(pal.color(QPalette::PlaceholderText));
         p.drawText(rect(), Qt::AlignCenter,
                    tr("Drag files here from the Files panel or the file manager, or open a .sesx / .audfrm / .af2 session"));
@@ -1354,42 +1360,379 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
 
 // --- Drops -----------------------------------------------------------------------------
 
-void MultitrackView::dragEnterEvent(QDragEnterEvent *e) {
-    if (m_project->hasSession() && (e->mimeData()->hasFormat(kDocMime) || e->mimeData()->hasUrls() ||
-                                    e->mimeData()->hasFormat(kSessionMime))) // --- p2-sess // --- end p2-sess
-        e->acceptProposedAction();
+// --- drop-ghost
+namespace {
+constexpr int kPeekBuckets = 1024;
+// Files read for their ghosts at most, of one drag.
+constexpr int kPeekFiles = 64;
+QString fileNameOf(const QString &path) { return QFileInfo(path).fileName(); }
+std::vector<rust::String> rustStrings(const QStringList &l) {
+    std::vector<rust::String> v;
+    for (const QString &s : l)
+        v.emplace_back(s.toStdString());
+    return v;
+}
+rust::Slice<const rust::String> slice(const std::vector<rust::String> &v) { return {v.data(), v.size()}; }
+QStringList qStrings(const rust::Vec<rust::String> &v) {
+    QStringList l;
+    for (const rust::String &s : v)
+        l << QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size()));
+    return l;
+}
+} // namespace
+
+double MultitrackView::dropTime(double x) const {
+    // Where it lands as upstream's file_drop has it: snapped as a dragged
+    // edge, then onto the session start when close to it.
+    return m_project->session()->editor().mt_drop_time(xToTime(x), snapTol(), rulerStep(), Snapping::objects(),
+                                                       width() / std::max(1e-9, m_view->length()));
 }
 
-void MultitrackView::dragMoveEvent(QDragMoveEvent *e) { e->acceptProposedAction(); }
+// What is coming: the open file from the Files panel, a set-aside session,
+// or files from the file manager (loose ones; folders are searched once
+// they land, as upstream's). False when none of it can go on the lanes.
+bool MultitrackView::startDrag(const QMimeData *mime) {
+    m_dragItems.clear();
+    Session *s = m_project->session();
+    if (mime->hasFormat(kDocMime)) {
+        DragItem it;
+        it.doc = mime->data(kDocMime).toInt();
+        if (it.doc < 0 || it.doc >= s->documentCount())
+            return false;
+        it.name = s->documentName(it.doc);
+        m_dragItems << it;
+    } else if (mime->hasFormat(kSessionMime)) {
+        DragItem it;
+        it.parked = mime->data(kSessionMime).toInt();
+        it.name = m_project->sessionTitle(it.parked);
+        m_dragItems << it;
+    } else if (mime->hasUrls()) {
+        QStringList paths;
+        bool folder = false;
+        for (const QUrl &u : mime->urls()) {
+            if (!u.isLocalFile())
+                continue;
+            const QString p = u.toLocalFile();
+            if (QFileInfo(p).isDir())
+                folder = true;
+            else if (af2::drop_takes(rust::Str(p.toStdString())))
+                paths << p;
+        }
+        if (paths.isEmpty())
+            return folder; // a folder: no ghost, searched on the drop
+        const std::vector<rust::String> in = rustStrings(paths);
+        const af2::DropFiles f = af2::drop_expand(slice(in), false);
+        for (const QString &p : qStrings(f.sessions)) {
+            DragItem it;
+            it.path = p;
+            it.name = fileNameOf(p);
+            it.session = true;
+            m_dragItems << it;
+        }
+        QStringList unread;
+        for (const QString &p : qStrings(f.audio)) {
+            DragItem it;
+            it.path = p;
+            it.name = fileNameOf(p);
+            it.doc = s->editor().doc_index_for_path(rust::Str(p.toStdString()));
+            if (it.doc < 0 && unread.size() < kPeekFiles)
+                unread << p; // a great many: the rest at a nominal width
+            m_dragItems << it;
+        }
+        const std::vector<rust::String> want = rustStrings(unread);
+        af2::drag_peek_want(slice(want));
+    } else {
+        return false;
+    }
+    // Open files: their length and sound are at hand.
+    for (DragItem &it : m_dragItems) {
+        if (it.doc < 0)
+            continue;
+        it.seconds = s->documentDuration(it.doc);
+        it.known = it.done = true;
+        const rust::Vec<float> pk = s->editor().mt_doc_peek(static_cast<uint32_t>(it.doc), kPeekBuckets);
+        it.peaks = QList<float>(pk.begin(), pk.end());
+    }
+    m_dragOn = true;
+    m_peekVersion = ~quint64(0);
+    refreshPeeks();
+    return true;
+}
+
+void MultitrackView::endDrag() {
+    if (!m_dragOn)
+        return;
+    m_dragOn = false;
+    m_dragItems.clear();
+    m_peekTick.stop();
+    af2::drag_peek_want({}); // stop reading what is no longer coming
+    update();
+}
+
+// Takes in what the reader has found since; repaints when anything did.
+void MultitrackView::refreshPeeks() {
+    const quint64 v = af2::drag_peek_version();
+    bool waiting = false;
+    if (v != m_peekVersion) {
+        m_peekVersion = v;
+        for (DragItem &it : m_dragItems) {
+            if (it.doc >= 0 || it.path.isEmpty() || it.session || it.done)
+                continue;
+            const std::string p = it.path.toStdString();
+            const af2::DragPeek pk = af2::drag_peek_get(rust::Str(p));
+            it.known = pk.known;
+            it.seconds = pk.seconds;
+            it.done = pk.done;
+            if (pk.has_peaks) {
+                const rust::Vec<float> mm = af2::drag_peek_peaks(rust::Str(p));
+                it.peaks = QList<float>(mm.begin(), mm.end());
+            }
+        }
+        update();
+    }
+    for (const DragItem &it : std::as_const(m_dragItems))
+        waiting |= !it.done && it.doc < 0 && !it.path.isEmpty() && !it.session;
+    if (waiting && m_dragOn && !m_peekTick.isActive())
+        m_peekTick.start();
+    else if (!waiting)
+        m_peekTick.stop();
+}
+
+QList<MultitrackView::Ghost> MultitrackView::dropGhosts() const {
+    QList<Ghost> out;
+    if (!m_dragOn || m_dragItems.isEmpty() || !rect().contains(m_dragPos.toPoint()))
+        return out;
+    const int under = rowAt(m_dragPos.y());
+    const int target = under >= 0 && under < m_tracks.size() ? under : -1;
+    const double t = dropTime(m_dragPos.x());
+    // Files not read yet show at a nominal width (upstream's 120 px).
+    const double nominal = 120.0 * m_view->length() / std::max(1, width());
+    auto place = [&](int item, int track, int newTrack, double start) {
+        const DragItem &it = m_dragItems[item];
+        Ghost g;
+        g.item = item;
+        g.name = it.name;
+        g.start = start;
+        g.known = it.known;
+        g.length = it.known ? it.seconds : nominal;
+        g.track = track;
+        g.newTrack = newTrack;
+        g.hasPeaks = !it.peaks.isEmpty();
+        const int row = track >= 0 ? track : static_cast<int>(m_tracks.size()) + newTrack;
+        const double top = rowTop(row);
+        const double h = track >= 0 ? m_tracks[track].height : 84.0;
+        const double x0 = timeToX(start);
+        const double x1 = std::max(timeToX(start + g.length), x0 + 24.0);
+        g.rect = QRectF(QPointF(x0, top + 3), QPointF(x1, top + h - 3));
+        out << g;
+    };
+    // A set-aside session: on the audio track under the pointer, else on a
+    // new track (SessionFiles::insertParkedSession).
+    int sessionNew = 0;
+    QList<double> lengths;
+    QList<int> files;
+    for (int i = 0; i < m_dragItems.size(); ++i) {
+        const DragItem &it = m_dragItems[i];
+        if (it.parked >= 0 || it.session) {
+            // Session files: the first on the track under the pointer, the
+            // rest on new tracks (SessionFiles::takeDroppedSessions).
+            const bool here = target >= 0 && (it.session ? sessionNew == 0 && out.isEmpty()
+                                                          : !m_tracks[target].isBus() && !m_tracks[target].isMidi());
+            if (here)
+                place(i, target, -1, t);
+            else
+                place(i, -1, sessionNew++, t);
+            continue;
+        }
+        files << i;
+        lengths << (it.known ? it.seconds : nominal);
+    }
+    if (files.isEmpty())
+        return out;
+    std::vector<double> lv(lengths.begin(), lengths.end());
+    const rust::Vec<af2::DropPlace> places = m_project->session()->editor().mt_layout_drop(
+        rust::Slice<const double>(lv.data(), lv.size()), target, t, m_dragAlt);
+    for (size_t i = 0; i < places.size() && i < static_cast<size_t>(files.size()); ++i)
+        place(files[static_cast<qsizetype>(i)], places[i].track, places[i].track >= 0 ? -1 : places[i].new_track + sessionNew,
+              places[i].start);
+    return out;
+}
+
+void MultitrackView::drawGhosts(QPainter &p) {
+    const QList<Ghost> ghosts = dropGhosts();
+    if (ghosts.isEmpty())
+        return;
+    const QPalette &pal = palette();
+    const QColor accent = pal.color(QPalette::Accent);
+    const QColor base = pal.color(QPalette::Base);
+    // The accent at `a` over the lanes, as it shows.
+    auto over = [&](int a) {
+        const double f = a / 255.0;
+        return QColor::fromRgbF(accent.redF() * f + base.redF() * (1 - f), accent.greenF() * f + base.greenF() * (1 - f),
+                                accent.blueF() * f + base.blueF() * (1 - f));
+    };
+    p.save();
+    // New tracks: a lane each below the last, faintly.
+    int newRows = 0;
+    for (const Ghost &g : ghosts)
+        newRows = std::max(newRows, g.newTrack + 1);
+    QFont small = font();
+    small.setPixelSize(10);
+    for (int k = 0; k < newRows; ++k) {
+        const QRectF row(0, rowTop(static_cast<int>(m_tracks.size()) + k), width(), 84.0);
+        QColor band = accent;
+        band.setAlpha(16);
+        p.fillRect(row, band);
+        QColor edge = accent;
+        edge.setAlpha(120);
+        p.setPen(QPen(edge, 1, Qt::DashLine));
+        p.drawLine(row.topLeft(), row.topRight());
+        p.setFont(small);
+        p.setPen(Chrome::readable(pal.color(QPalette::PlaceholderText), over(16), 0.4));
+        p.drawText(row.adjusted(8, 0, 0, -4), Qt::AlignLeft | Qt::AlignBottom, tr("New track"));
+    }
+    QFont label = font();
+    label.setPixelSize(12);
+    p.setFont(label);
+    const QColor ground = over(46);
+    // The sound: the accent itself when it reads on the ghost, else ink,
+    // softened so the name stays on top.
+    QColor waveInk = Chrome::readable(accent.darker(pal.color(QPalette::Base).lightness() > 128 ? 130 : 100), ground, 0.35);
+    waveInk.setAlpha(190);
+    const QColor ink = Chrome::inkOn(ground);
+    for (const Ghost &g : ghosts) {
+        const QRectF r = g.rect;
+        if (r.right() < 0 || r.left() > width() || r.bottom() < 0 || r.top() > height())
+            continue;
+        p.setRenderHint(QPainter::Antialiasing);
+        QColor fill = accent;
+        fill.setAlpha(46);
+        p.setPen(Qt::NoPen);
+        p.setBrush(fill);
+        p.drawRoundedRect(r, 4, 4);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        // Its sound over its length, under the name.
+        const DragItem *it = g.item >= 0 && g.item < m_dragItems.size() ? &m_dragItems[g.item] : nullptr;
+        const QRectF body = r.adjusted(2, r.height() >= 34 ? 18 : 2, -2, -3);
+        if (it && !it->peaks.isEmpty() && body.height() > 4 && body.width() > 1) {
+            const int n = static_cast<int>(it->peaks.size() / 2);
+            const int left = static_cast<int>(std::floor(std::max(0.0, body.left())));
+            const int right = static_cast<int>(std::ceil(std::min<double>(width(), body.right())));
+            const double mid = body.center().y(), half = body.height() / 2;
+            QVarLengthArray<QLineF, 1024> lines;
+            for (int x = left; x < right; ++x) {
+                const int b0 = static_cast<int>((x - r.left()) / r.width() * n);
+                const int b1 = std::max(b0 + 1, static_cast<int>((x + 1 - r.left()) / r.width() * n));
+                float lo = 2, hi = -2;
+                for (int b = std::max(0, b0); b < std::min(n, b1); ++b) {
+                    const float l = it->peaks[2 * b], h = it->peaks[2 * b + 1];
+                    if (std::isnan(l))
+                        continue;
+                    lo = std::min(lo, l);
+                    hi = std::max(hi, h);
+                }
+                if (lo > hi)
+                    continue;
+                const double y0 = mid - std::clamp(hi, -1.0f, 1.0f) * half;
+                const double y1 = mid - std::clamp(lo, -1.0f, 1.0f) * half;
+                lines.append(QLineF(x + 0.5, y0, x + 0.5, std::max(y1, y0 + 1)));
+            }
+            p.setPen(QPen(waveInk, 1));
+            if (!lines.isEmpty())
+                p.drawLines(lines.constData(), static_cast<int>(lines.size()));
+        }
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(QPen(accent, 1.5));
+        p.setBrush(Qt::NoBrush);
+        p.drawRoundedRect(r.adjusted(0.75, 0.75, -0.75, -0.75), 4, 4);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        // "name  length", as upstream's.
+        QString text = g.name;
+        if (g.known)
+            text += QStringLiteral("  ") + formatTime(g.length);
+        const QRectF lr(r.left() + 6, r.top() + 2, std::max(0.0, r.width() - 10), 16);
+        p.setPen(ink);
+        p.drawText(lr, Qt::AlignLeft | Qt::AlignVCenter,
+                   p.fontMetrics().elidedText(text, Qt::ElideRight, std::max(0, static_cast<int>(lr.width()))));
+    }
+    // Several files: how they will go, by the pointer.
+    int files = 0;
+    for (const DragItem &it : std::as_const(m_dragItems))
+        files += it.parked < 0 && !it.session;
+    if (files > 1) {
+        const QString hint = m_dragAlt ? tr("One after another on one track (Alt)")
+                                       : tr("One per track from here; hold Alt for one after another");
+        // Over the ghosts (under them when there is no room), clear of them.
+        double top = height(), bottom = 0;
+        for (const Ghost &g : ghosts)
+            top = std::min(top, g.rect.top()), bottom = std::max(bottom, g.rect.bottom());
+        const double y = top - 22 >= 0 ? top - 22 : bottom + 4;
+        const QRectF box(QPointF(m_dragPos.x() + 14, y), QSizeF(p.fontMetrics().horizontalAdvance(hint) + 10, 18));
+        QColor bg = pal.color(QPalette::Window);
+        bg.setAlpha(225);
+        p.fillRect(box, bg);
+        p.setPen(Chrome::readable(accent, pal.color(QPalette::Window)));
+        p.drawText(box, Qt::AlignCenter, hint);
+    }
+    p.restore();
+}
+// --- end drop-ghost
+
+void MultitrackView::dragEnterEvent(QDragEnterEvent *e) {
+    // --- drop-ghost: only what can land here is taken, and shown coming.
+    if (!m_project->hasSession() || !startDrag(e->mimeData())) {
+        e->ignore();
+        return;
+    }
+    m_dragPos = e->position();
+    m_dragAlt = e->modifiers() & Qt::AltModifier;
+    e->acceptProposedAction();
+    update();
+    // --- end drop-ghost
+}
+
+void MultitrackView::dragMoveEvent(QDragMoveEvent *e) {
+    // --- drop-ghost: the ghosts follow the pointer and Alt.
+    m_dragPos = e->position();
+    m_dragAlt = e->modifiers() & Qt::AltModifier;
+    update();
+    // --- end drop-ghost
+    e->acceptProposedAction();
+}
+
+void MultitrackView::dragLeaveEvent(QDragLeaveEvent *e) {
+    endDrag(); // --- drop-ghost
+    QWidget::dragLeaveEvent(e);
+}
 
 void MultitrackView::dropEvent(QDropEvent *e) {
-    const int row = std::max(0, rowAt(e->position().y()));
-    // --- p2-sess: where it lands as upstream's file_drop has it: snapped as
-    // a dragged edge, then onto the session start when close to it.
-    const double t = m_project->session()->editor().mt_drop_time(
-        xToTime(e->position().x()), snapTol(), rulerStep(), Snapping::objects(),
-        width() / std::max(1e-9, m_view->length()));
+    // --- drop-ghost: where the ghosts showed: the track under the pointer
+    // (none below the last), the snapped time, Alt.
+    const int under = rowAt(e->position().y());
+    const int target = under >= 0 && under < m_tracks.size() ? under : -1;
+    const double t = dropTime(e->position().x());
+    const bool alt = e->modifiers() & Qt::AltModifier;
+    endDrag();
+    // --- end drop-ghost
     // A set-aside session from the Files panel goes in as a session clip:
     // on the audio track under the pointer, else on a new track.
     if (e->mimeData()->hasFormat(kSessionMime)) {
-        const int at = rowAt(e->position().y());
-        const quint64 track = at >= 0 && at < m_tracks.size() ? m_tracks[at].id : 0;
+        const quint64 track = target >= 0 ? m_tracks[target].id : 0;
         if (SessionFiles *f = SessionFiles::forWidget(this))
             f->insertParkedSession(e->mimeData()->data(kSessionMime).toInt(), track, t);
         e->acceptProposedAction();
         return;
     }
-    // --- end p2-sess
     if (e->mimeData()->hasFormat(kDocMime)) {
         const int doc = e->mimeData()->data(kDocMime).toInt();
-        m_project->addFileClip(doc, row, t);
+        m_project->placeDocs({doc}, target, t, alt);
     } else {
         QStringList paths;
         for (const QUrl &u : e->mimeData()->urls())
             if (u.isLocalFile())
                 paths << u.toLocalFile();
         if (!paths.isEmpty())
-            Q_EMIT filesDropped(paths, row, t);
+            Q_EMIT filesDropped(paths, target, t, alt);
     }
     e->acceptProposedAction();
 }

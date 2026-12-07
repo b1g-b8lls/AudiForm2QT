@@ -20,6 +20,9 @@ af2-interop = { path = "../../upstream/crates/af2-interop" }
 af2_appcore = { path = "../af2_appcore" }
 af2_upstream_app = { path = "../af2_upstream_app" }
 serde_json = "1"
+# --- drop-ghost: a dragged file's length from its header, a quick picture of it
+symphonia = { version = "0.5.4", features = ["all"] }
+# --- end drop-ghost
 af2-vst3 = { path = "../../upstream/crates/af2-vst3" }
 af2-separation = { path = "../../upstream/crates/af2-separation" }
 # --- step2-stems: the engine's manifest, check and unpacking (installing it ourselves)

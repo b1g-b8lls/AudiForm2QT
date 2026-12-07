@@ -46,6 +46,12 @@ use jingles::{jingle_frames, theme_file_bytes};
 mod i18n; // the interface's languages, upstream's translations (src/Translator)
 use i18n::{i18n_current, i18n_init, i18n_languages, i18n_system, i18n_tr};
 mod live; // live themes: day into night by the sun (src/Theme.cpp, src/chrome/Skin)
+// --- drop-ghost: where dragged files will land, and a first look at them
+mod drag_peek;
+mod drop_layout;
+use drag_peek::{drag_peek_get, drag_peek_peaks, drag_peek_reads, drag_peek_version, drag_peek_want, drop_takes};
+use drop_layout::drop_expand;
+// --- end drop-ghost
 mod session_files; // --- sessions: backups, archives, session clips, .otio, New Multitrack Session
 use session_files::file_info; // --- p2-sess: the Inspector's File Info // --- end p2-sess
 // --- multi: the Multitrack's 2.4-2.5.2 additions (layers, box, resets, live takes)
@@ -2567,6 +2573,62 @@ mod ffi {
         fn rgb_into(self: &Viz, out: &mut [u8]) -> bool;
     }
     // --- end media
+
+    // --- drop-ghost: files dragged over the Multitrack, shown where they
+    // will land (src/multitrack/MultitrackView; drop_layout.rs, drag_peek.rs)
+    /// What is known so far of a file being dragged.
+    struct DragPeek {
+        /// `seconds` is its length (from the header, exact once decoded).
+        known: bool,
+        seconds: f64,
+        /// Not a file that can be read.
+        failed: bool,
+        /// Nothing more is coming.
+        done: bool,
+        has_peaks: bool,
+    }
+
+    /// The audio files and sessions among dropped paths.
+    struct DropFiles {
+        audio: Vec<String>,
+        sessions: Vec<String>,
+    }
+
+    /// Where a dropped file lands: on track row `track`, or (`track` -1)
+    /// on the `new_track`-th new track below the last, at `start`.
+    struct DropPlace {
+        track: i32,
+        new_track: i32,
+        start: f64,
+    }
+
+    extern "Rust" {
+        /// The files being dragged: read in the background (length, then
+        /// a picture of the sound); any other still being read stops.
+        fn drag_peek_want(paths: &[String]);
+        fn drag_peek_get(path: &str) -> DragPeek;
+        /// (min, max) pairs over the whole file, NaN where not read yet.
+        fn drag_peek_peaks(path: &str) -> Vec<f32>;
+        /// Bumps whenever anything read changes.
+        fn drag_peek_version() -> u64;
+        fn drag_peek_reads() -> u64;
+        /// Audio or a session, by its extension.
+        fn drop_takes(path: &str) -> bool;
+        /// Loose files in natural order (and folders searched when
+        /// `folders`), as upstream's expand_paths.
+        fn drop_expand(paths: &[String], folders: bool) -> DropFiles;
+        /// Upstream's layout_drop over the session's tracks; `target` a
+        /// track row (-1 or past the last: none).
+        fn mt_layout_drop(self: &Editor, lengths: &[f64], target: i32, at: f64, alt: bool) -> Vec<DropPlace>;
+        /// Places open files as mt_layout_drop lays them out, new tracks
+        /// made as needed, as one undo step.
+        fn mt_place_docs(self: &mut Editor, docs: &[u32], target: i32, at: f64, alt: bool) -> bool;
+        /// An open file's sound in `buckets` (min, max) pairs.
+        fn mt_doc_peek(self: &Editor, doc: u32, buckets: u32) -> Vec<f32>;
+        /// The open file read from `path`, or -1.
+        fn doc_index_for_path(self: &Editor, path: &str) -> i32;
+    }
+    // --- end drop-ghost
 }
 
 use ffi::{FileSummary, Peaks, SaveReport};

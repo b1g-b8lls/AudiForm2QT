@@ -198,12 +198,12 @@ constexpr double kEps = 1e-3;
 
 // A drag event at `p`: newer Qt takes a QPointF (and deprecates QPoint),
 // Qt 6.8 only a QPoint.
-template <typename E> E dragEvent(QPointF p, const QMimeData *mime) {
+template <typename E> E dragEvent(QPointF p, const QMimeData *mime, Qt::KeyboardModifiers mods = {}) {
     if constexpr (std::is_constructible_v<E, QPointF, Qt::DropActions, const QMimeData *, Qt::MouseButtons,
                                           Qt::KeyboardModifiers>)
-        return E(p, Qt::CopyAction, mime, Qt::LeftButton, {});
+        return E(p, Qt::CopyAction, mime, Qt::LeftButton, mods);
     else
-        return E(p.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, {});
+        return E(p.toPoint(), Qt::CopyAction, mime, Qt::LeftButton, mods);
 }
 
 class GuiTests : public QObject {
@@ -1328,6 +1328,216 @@ private Q_SLOTS:
         QCOMPARE(stack->currentWidget(), static_cast<QWidget *>(m_win->editor()));
         QCOMPARE(history->count(), 1);
     }
+
+    // --- drop-ghost
+    // Files dragged from the file manager over the lanes: a ghost per file
+    // where it will land (upstream's layout_drop), at its real length with
+    // its sound drawn in, following the pointer and Alt; the drop puts the
+    // clips exactly there; leaving takes the ghosts away.
+    void dropGhostShowsWhereFilesLand() {
+        key(Qt::Key_2, Qt::AltModifier);
+        QVERIFY(s()->isMultitrack());
+        QCOMPARE(pr()->tracks().size(), 4);
+        // Tracks: audio 0, audio 1, bus 2, audio 3, audio 4.
+        const quint64 bus = pr()->addTrack(true);
+        pr()->moveTrack(bus, 2);
+        QCOMPARE(pr()->tracks().size(), 5);
+        QVERIFY(pr()->tracks()[2].isBus());
+        m_win->multitrack()->timeView()->setRange(0, 10);
+        QApplication::processEvents();
+        const QString a = m_dir.filePath("ghost/1 a.wav"), b = m_dir.filePath("ghost/02 b.wav");
+        QDir().mkpath(m_dir.filePath("ghost"));
+        QVERIFY(writeWav(a, 8000, 2.5));
+        QVERIFY(writeWav(b, 8000, 1.5, 220.0));
+        QVERIFY(QFile(m_dir.filePath("ghost/notes.txt")).open(QIODevice::WriteOnly));
+        QMimeData mime;
+        mime.setUrls({QUrl::fromLocalFile(b), QUrl::fromLocalFile(a)}); // natural order: a first
+        auto enterAt = [&](const QPointF &p, Qt::KeyboardModifiers mods = {}) {
+            auto enter = dragEvent<QDragEnterEvent>(p, &mime, mods);
+            QApplication::sendEvent(lanes(), &enter);
+            return enter.isAccepted();
+        };
+        auto moveTo = [&](const QPointF &p, Qt::KeyboardModifiers mods = {}) {
+            auto move = dragEvent<QDragMoveEvent>(p, &mime, mods);
+            QApplication::sendEvent(lanes(), &move);
+            QVERIFY(move.isAccepted());
+        };
+        const QPointF p1 = at(2.0, 1);
+        QVERIFY(enterAt(p1));
+        moveTo(p1);
+        // Lengths from the files' headers, then their sound, read apart.
+        auto allRead = [this] {
+            const QList<MultitrackView::Ghost> g = lanes()->dropGhosts();
+            return g.size() == 2 && std::all_of(g.cbegin(), g.cend(), [](const auto &x) { return x.known && x.hasPeaks; });
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(allRead(), 5000);
+        QList<MultitrackView::Ghost> g = lanes()->dropGhosts();
+        const double t1 = lanes()->dropTime(p1.x());
+        QCOMPARE(g[0].name, QStringLiteral("1 a.wav"));
+        QCOMPARE(g[0].track, 1);
+        QCOMPARE(g[0].start, t1);
+        QVERIFY(std::abs(g[0].length - 2.5) < kEps);
+        QVERIFY(std::abs(g[0].rect.left() - lanes()->timeToX(t1)) < 0.5);
+        QVERIFY(std::abs(g[0].rect.width() - (lanes()->timeToX(t1 + 2.5) - lanes()->timeToX(t1))) < 0.5);
+        QVERIFY(g[0].rect.top() > lanes()->rowTop(1) && g[0].rect.bottom() < lanes()->rowTop(2));
+        // The second skips the bus: the next audio track.
+        QCOMPARE(g[1].name, QStringLiteral("02 b.wav"));
+        QCOMPARE(g[1].track, 3);
+        QVERIFY(std::abs(g[1].length - 1.5) < kEps);
+        shot("drop-ghost");
+        // Moving: onto the last audio track, the second on a new track below.
+        const QPointF p2 = at(5.0, 4);
+        moveTo(p2);
+        g = lanes()->dropGhosts();
+        const double t2 = lanes()->dropTime(p2.x());
+        QCOMPARE(g[0].track, 4);
+        QCOMPARE(g[0].start, t2);
+        QCOMPARE(g[1].track, -1);
+        QCOMPARE(g[1].newTrack, 0);
+        QVERIFY(g[1].rect.top() >= lanes()->rowTop(5));
+        // Alt: one after another on that track.
+        moveTo(p2, Qt::AltModifier);
+        g = lanes()->dropGhosts();
+        QCOMPARE(g[0].track, 4);
+        QCOMPARE(g[1].track, 4);
+        QVERIFY(std::abs(g[1].start - (t2 + 2.5)) < kEps);
+        // Leaving takes them away.
+        QDragLeaveEvent leave;
+        QApplication::sendEvent(lanes(), &leave);
+        QVERIFY(lanes()->dropGhosts().isEmpty());
+        // Dropped with Alt: the clips where the ghosts were, in one step.
+        QVERIFY(enterAt(p2, Qt::AltModifier));
+        moveTo(p2, Qt::AltModifier);
+        const QList<MultitrackView::Ghost> alt = lanes()->dropGhosts();
+        QCOMPARE(alt.size(), 2);
+        QDropEvent drop(p2, Qt::CopyAction, &mime, Qt::LeftButton, Qt::AltModifier);
+        QApplication::sendEvent(lanes(), &drop);
+        QVERIFY(drop.isAccepted());
+        QVERIFY(lanes()->dropGhosts().isEmpty());
+        QList<MtClip> cs = pr()->clips();
+        QCOMPARE(cs.size(), 2);
+        for (int i = 0; i < 2; ++i) {
+            const auto c = std::find_if(cs.cbegin(), cs.cend(), [&](const MtClip &c) { return c.name == alt[i].name; });
+            QVERIFY(c != cs.cend());
+            QCOMPARE(c->track, alt[i].track);
+            QVERIFY(std::abs(c->start - alt[i].start) < kEps);
+            QVERIFY(std::abs(c->length - alt[i].length) < kEps);
+            QVERIFY(std::abs(lanes()->clipRect(*c).left() - alt[i].rect.left()) < 1.0);
+        }
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Add 2 clips"));
+        QCOMPARE(pr()->tracks().size(), 5);
+        // Undone, and dropped without Alt: the second on a new track, named
+        // after its file.
+        key(Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(pr()->clips().isEmpty());
+        QVERIFY(enterAt(p2));
+        moveTo(p2);
+        const QList<MultitrackView::Ghost> one = lanes()->dropGhosts();
+        QDropEvent drop2(p2, Qt::CopyAction, &mime, Qt::LeftButton, {});
+        QApplication::sendEvent(lanes(), &drop2);
+        QCOMPARE(pr()->tracks().size(), 6);
+        QCOMPARE(pr()->tracks()[5].name, QStringLiteral("b"));
+        cs = pr()->clips();
+        QCOMPARE(cs.size(), 2);
+        for (const MtClip &c : cs) {
+            const auto &gh = c.name == one[0].name ? one[0] : one[1];
+            QCOMPARE(c.track, gh.track >= 0 ? gh.track : 5 + gh.newTrack);
+            QVERIFY(std::abs(c.start - gh.start) < kEps);
+        }
+        // Not audio: not taken by the lanes (the window behind them says
+        // it can't open it); a folder: taken, no ghost (searched on the drop).
+        QMimeData text;
+        text.setUrls({QUrl::fromLocalFile(m_dir.filePath("ghost/notes.txt"))});
+        auto notAudio = dragEvent<QDragEnterEvent>(p1, &text);
+        static_cast<QObject *>(lanes())->event(&notAudio); // not passed on to the window
+        QVERIFY(!notAudio.isAccepted());
+        QVERIFY(lanes()->dropGhosts().isEmpty());
+        QMimeData folder;
+        folder.setUrls({QUrl::fromLocalFile(m_dir.filePath("ghost"))});
+        auto dir = dragEvent<QDragEnterEvent>(p1, &folder);
+        QApplication::sendEvent(lanes(), &dir);
+        QVERIFY(dir.isAccepted());
+        QVERIFY(lanes()->dropGhosts().isEmpty());
+        QApplication::sendEvent(lanes(), &leave);
+    }
+
+    // The open file dragged from the Files panel: its ghost at once, with
+    // its sound from the open buffer; a drop below the tracks makes one.
+    void dropGhostOfAnOpenFile() {
+        key(Qt::Key_2, Qt::AltModifier);
+        m_win->multitrack()->timeView()->setRange(0, 10);
+        QApplication::processEvents();
+        QMimeData mime;
+        mime.setData(kDocMime, QByteArray::number(0));
+        const QPointF p = at(3.0, 1);
+        auto enter = dragEvent<QDragEnterEvent>(p, &mime);
+        QApplication::sendEvent(lanes(), &enter);
+        QVERIFY(enter.isAccepted());
+        QList<MultitrackView::Ghost> g = lanes()->dropGhosts();
+        QCOMPARE(g.size(), 1);
+        QVERIFY(g[0].known && g[0].hasPeaks);
+        QVERIFY(std::abs(g[0].length - 3.0) < kEps);
+        QCOMPARE(g[0].track, 1);
+        // Pictures of it in a dark and a light theme (with AF2QT_GHOST_SHOTS=<dir>).
+        if (const QString dir = qEnvironmentVariable("AF2QT_GHOST_SHOTS"); !dir.isEmpty()) {
+            // A file with some shape to it: decaying hits.
+            const QString hits = m_dir.filePath("ghost/hits.wav");
+            {
+                QDir().mkpath(m_dir.filePath("ghost"));
+                QFile f(hits);
+                QVERIFY(f.open(QIODevice::WriteOnly));
+                const quint32 rate = 8000, frames = rate * 4;
+                QDataStream out(&f);
+                out.setByteOrder(QDataStream::LittleEndian);
+                out.writeRawData("RIFF", 4);
+                out << quint32(36 + frames * 2);
+                out.writeRawData("WAVEfmt ", 8);
+                out << quint32(16) << quint16(1) << quint16(1) << rate << quint32(rate * 2) << quint16(2) << quint16(16);
+                out.writeRawData("data", 4);
+                out << quint32(frames * 2);
+                for (quint32 i = 0; i < frames; ++i) {
+                    const double beat = std::fmod(i / double(rate), 0.5);
+                    const double env = std::exp(-beat * 9) * (0.4 + 0.6 * ((i / (rate / 2)) % 4 == 0));
+                    out << qint16(std::lround(30000 * env * std::sin(2 * M_PI * 180 * i / rate) * (0.7 + 0.3 * std::sin(i * 0.37))));
+                }
+            }
+            QMimeData two;
+            two.setUrls({QUrl::fromLocalFile(m_wav), QUrl::fromLocalFile(hits)});
+            for (const char *theme : {"Analog", "Mall Pastel '95 (モール・パステル '95)"}) {
+                Theme::instance()->apply(QString::fromUtf8(theme));
+                QApplication::processEvents();
+                auto in = dragEvent<QDragEnterEvent>(at(1.0, 3), &two);
+                QApplication::sendEvent(lanes(), &in);
+                auto mv = dragEvent<QDragMoveEvent>(at(1.0, 3), &two);
+                QApplication::sendEvent(lanes(), &mv);
+                QTRY_VERIFY_WITH_TIMEOUT(lanes()->dropGhosts().size() == 2 && lanes()->dropGhosts()[0].hasPeaks &&
+                                             lanes()->dropGhosts()[0].known,
+                                         5000);
+                QApplication::processEvents();
+                lanes()->grab().save(QStringLiteral("%1/ghost-%2.png").arg(dir, QString::fromUtf8(theme).section(' ', 0, 0)));
+                QDragLeaveEvent out;
+                QApplication::sendEvent(lanes(), &out);
+            }
+            auto again = dragEvent<QDragEnterEvent>(p, &mime);
+            QApplication::sendEvent(lanes(), &again);
+        }
+        const QPointF below(lanes()->timeToX(3.0), lanes()->rowTop(4) + 30);
+        auto move = dragEvent<QDragMoveEvent>(below, &mime);
+        QApplication::sendEvent(lanes(), &move);
+        g = lanes()->dropGhosts();
+        QCOMPARE(g.size(), 1);
+        QCOMPARE(g[0].track, -1);
+        QCOMPARE(g[0].newTrack, 0);
+        QDropEvent drop(below, Qt::CopyAction, &mime, Qt::LeftButton, {});
+        QApplication::sendEvent(lanes(), &drop);
+        QCOMPARE(pr()->tracks().size(), 5);
+        const QList<MtClip> cs = pr()->clips();
+        QCOMPARE(cs.size(), 1);
+        QCOMPARE(cs[0].track, 4);
+        QVERIFY(std::abs(cs[0].start - g[0].start) < kEps);
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Add clip"));
+    }
+    // --- end drop-ghost
 
     void dragClipsTrimFadeAndGain() {
         multitrackWithClip();

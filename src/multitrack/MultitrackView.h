@@ -10,6 +10,7 @@
 
 #include "Project.h"
 
+class QMimeData;
 class TimeView;
 
 // The Multitrack's lanes (upstream's multitrack.rs editor): the session's
@@ -38,7 +39,11 @@ class TimeView;
 // Wheel: plain scrolls the tracks, Ctrl zooms time at the pointer,
 // Shift scrolls time, Alt resizes the track under the pointer.
 // Drop files (from the Files panel or the desktop) onto a track to place
-// them there.
+// them there. While they are dragged over the lanes a ghost clip shows
+// where each will land, at its length, with its sound drawn in as it is
+// read (upstream's file-drop ghost; laid out as its layout_drop: one per
+// audio track from the one under the pointer down, then new tracks; with
+// Alt one after another on that track).
 class MultitrackView : public QWidget {
     Q_OBJECT
 public:
@@ -83,10 +88,28 @@ public:
     // How many times the clip layer has been drawn (tests).
     quint64 clipLayerBuilds() const { return m_layerBuilds; }
 
+    // --- drop-ghost: where dragged files will land (tests read these).
+    struct Ghost {
+        QRectF rect;
+        QString name;
+        double start = 0, length = 0;
+        bool known = false;    // length read (else a nominal width)
+        int track = -1;        // track row, or -1 for a new track:
+        int newTrack = -1;     // the k-th below the last
+        bool hasPeaks = false; // some of its sound is drawn
+        int item = -1;         // which of the files dragged
+    };
+    QList<Ghost> dropGhosts() const;
+    // The time a drop at x lands on (snapped as upstream's file_drop).
+    double dropTime(double x) const;
+    // --- end drop-ghost
+
 Q_SIGNALS:
     void scrolled(int px);
     void toolChanged(MultitrackView::Tool tool);
-    void filesDropped(const QStringList &paths, int row, double t);
+    // `row`: the track under the pointer, or -1 below the last; `alt`: one
+    // after another on it.
+    void filesDropped(const QStringList &paths, int row, double t, bool alt);
     // Double-click on a clip: open its file in the Waveform editor.
     void openClip(quint64 clip);
 
@@ -102,6 +125,7 @@ protected:
     void dragEnterEvent(QDragEnterEvent *) override;
     void dragMoveEvent(QDragMoveEvent *) override;
     void dropEvent(QDropEvent *) override;
+    void dragLeaveEvent(QDragLeaveEvent *) override;
     void leaveEvent(QEvent *) override;
     void resizeEvent(QResizeEvent *) override;
     void changeEvent(QEvent *) override;
@@ -185,4 +209,26 @@ private:
     // Redraws the pre-render labels while a track renders (their light runs).
     QTimer m_prerenderTick;
     void drawPrerender(QPainter &p);
+
+    // --- drop-ghost: what is being dragged over the lanes, and where.
+    struct DragItem {
+        QString path, name;
+        int doc = -1;       // an open file
+        int parked = -1;    // a set-aside session (Files panel)
+        bool session = false; // a session file
+        double seconds = 0;
+        bool known = false, done = false;
+        QList<float> peaks; // (min, max) pairs over the whole file
+    };
+    QList<DragItem> m_dragItems;
+    QPointF m_dragPos;
+    bool m_dragAlt = false;
+    bool m_dragOn = false;
+    QTimer m_peekTick;
+    quint64 m_peekVersion = ~quint64(0);
+    bool startDrag(const QMimeData *mime);
+    void endDrag();
+    void refreshPeeks();
+    void drawGhosts(QPainter &p);
+    // --- end drop-ghost
 };

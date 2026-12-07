@@ -72,7 +72,7 @@ midi_in.rs	rust/af2_bridge/src/midi_in.rs
 midi_lanes.rs	src/multitrack/MultitrackView.cpp rust/af2_appcore/src/project_midi.rs
 mixing.rs	rust/af2_appcore/src/project_ops.rs rust/af2_bridge/src/multi2.rs
 mt_gesture_tests.rs	-	upstream tests
-multitrack.rs	rust/af2_appcore/src/project_midi.rs rust/af2_appcore/src/project.rs rust/af2_bridge/src/multi3.rs src/multitrack/MixerPanel.cpp src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h
+multitrack.rs	rust/af2_appcore/src/project_midi.rs rust/af2_appcore/src/project.rs rust/af2_bridge/src/multi3.rs src/multitrack/MixerPanel.cpp src/multitrack/MultitrackView.cpp src/multitrack/MultitrackView.h rust/af2_bridge/src/drag_peek.rs
 native_plugins.rs	rust/af2_bridge/src/native.rs src/fx/EffectMenu.cpp src/fx/PluginFace.cpp src/dialogs/PluginControlsDialog.cpp src/widgets/RackPanel.cpp src/dialogs/PluginManagerDialog.cpp
 new_dialogs.rs	= src/MainWindow.cpp src/sessions/SessionDialogs.cpp src/sessions/SessionFiles.cpp rust/af2_bridge/src/session_files.rs	in place (af2_upstream_app): the choices, rates and lossless writing; New Multitrack Session dialog ported (New Audio File in MainWindow.cpp)
 noise_print.rs	rust/af2_bridge/src/repair.rs rust/af2_appcore/src/doc.rs
@@ -104,7 +104,7 @@ selfshot.rs	-	upstream tooling
 separation.rs	rust/af2_appcore/src/separate.rs rust/af2_bridge/src/stems.rs src/widgets/StemsPanel.cpp src/widgets/StemsPanel.h
 session_pack.rs	= rust/af2_appcore/src/session_pack.rs rust/af2_bridge/src/media.rs rust/af2_appcore/src/backups.rs	in place (af2_upstream_app)
 session_save.rs	src/MainWindow.cpp rust/af2_bridge/src/session_files.rs src/sessions/SessionFiles.cpp
-sessions.rs	rust/af2_appcore/src/autosave.rs rust/af2_bridge/src/media.rs rust/af2_bridge/src/multi2.rs rust/af2_bridge/src/multi.rs rust/af2_appcore/src/backups.rs rust/af2_bridge/src/session_files.rs src/sessions/SessionDialogs.cpp
+sessions.rs	rust/af2_appcore/src/autosave.rs rust/af2_bridge/src/media.rs rust/af2_bridge/src/multi2.rs rust/af2_bridge/src/multi.rs rust/af2_appcore/src/backups.rs rust/af2_bridge/src/session_files.rs src/sessions/SessionDialogs.cpp rust/af2_bridge/src/drop_layout.rs
 settings.rs	src/dialogs/PreferencesDialog.cpp src/Prefs.cpp src/main.cpp src/MainWindowExtras.cpp
 shortcuts_ui.rs	src/dialogs/ShortcutsDialog.cpp src/dialogs/ShortcutsDialog.h
 skin.rs	src/chrome/Fonts.cpp src/chrome/Fonts.h src/chrome/Retro.cpp src/chrome/Skin.cpp src/chrome/Skin.h

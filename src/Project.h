@@ -176,6 +176,12 @@ public Q_SLOTS:
     void cancelGesture();
 
     bool addFileClip(int docIndex, int row, double start);
+    // --- drop-ghost: open files dropped on track `row` (-1 or past the
+    // last: below the tracks) at `start`, laid out as upstream's
+    // layout_drop (one per audio track down, then new tracks; `alt`: one
+    // after another on that track), as one undo step.
+    bool placeDocs(const QList<int> &docs, int row, double start, bool alt);
+    // --- end drop-ghost
     void split(quint64 clip, double t);
     void splitAtCursor();
     void deleteClips();

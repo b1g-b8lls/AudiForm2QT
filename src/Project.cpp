@@ -330,6 +330,20 @@ bool Project::addFileClip(int docIndex, int row, double start) {
     return ok;
 }
 
+// --- drop-ghost
+bool Project::placeDocs(const QList<int> &docs, int row, double start, bool alt) {
+    std::vector<uint32_t> v;
+    for (int d : docs)
+        if (d >= 0)
+            v.push_back(static_cast<uint32_t>(d));
+    if (v.empty())
+        return false;
+    const bool ok = m_s->editor().mt_place_docs(rust::Slice<const uint32_t>(v.data(), v.size()), row, start, alt);
+    edited(ok);
+    return ok;
+}
+// --- end drop-ghost
+
 void Project::selectClips(const QList<quint64> &ids) {
     std::vector<uint64_t> v(ids.begin(), ids.end());
     m_s->editor().mt_select_clips(rust::Slice<const uint64_t>(v.data(), v.size()));
