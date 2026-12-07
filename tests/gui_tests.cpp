@@ -6901,14 +6901,27 @@ private Q_SLOTS:
         box.show();
         QApplication::processEvents();
         motionShot(box.grab().toImage(), "motion-grey-disabled");
+        // The colour it is drawn in, and on screen no black words (inside
+        // the bevel, whose dark edge is black) but grey ones. How dark the
+        // greyest pixel gets depends on the fonts' antialiasing, so only
+        // a loose range is asked of it.
         for (QWidget *w : {static_cast<QWidget *>(button), static_cast<QWidget *>(check), static_cast<QWidget *>(label)}) {
+            const QPalette::ColorRole role = qobject_cast<QPushButton *>(w) ? QPalette::ButtonText : QPalette::WindowText;
+            QCOMPARE(w->palette().color(QPalette::Disabled, role), QColor(96, 96, 96));
             const QImage img = w->grab().toImage();
-            int darkest = 255;
-            for (int y = 0; y < img.height(); ++y)
-                for (int x = 0; x < img.width(); ++x)
-                    if (QColor c = img.pixelColor(x, y); c.red() == c.green() && c.green() == c.blue() && c.red() > 60)
-                        darkest = std::min(darkest, c.red());
-            QVERIFY2(std::abs(darkest - 96) <= 8, w->metaObject()->className());
+            int darkest = 255, black = 0;
+            for (int y = 3; y < img.height() - 3; ++y)
+                for (int x = 3; x < img.width() - 3; ++x)
+                    if (QColor c = img.pixelColor(x, y); c.red() == c.green() && c.green() == c.blue()) {
+                        black += c.red() < 60;
+                        if (c.red() >= 60)
+                            darkest = std::min(darkest, c.red());
+                    }
+            if (qobject_cast<QCheckBox *>(w))
+                black = 0; // its tick box has a black edge of its own
+            QVERIFY2(black == 0 && darkest >= 88 && darkest < 200,
+                     QByteArray(w->metaObject()->className()) + " darkest " + QByteArray::number(darkest) + " black " +
+                         QByteArray::number(black));
         }
         QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
     }
