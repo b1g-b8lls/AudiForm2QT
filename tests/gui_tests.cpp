@@ -1902,6 +1902,23 @@ private Q_SLOTS:
         QCOMPARE(again.plan().existing.size(), size_t(2));
     }
 
+    // Each kind of track has a key: Ctrl+Shift+T audio, Ctrl+Shift+B bus,
+    // Ctrl+Shift+M MIDI (AudiForm 2's keys, upstream PR #23).
+    void addTrackKeys() {
+        multitrackWithClip();
+        const auto mods = Qt::ControlModifier | Qt::ShiftModifier;
+        const size_t n = pr()->tracks().size();
+        key(Qt::Key_T, mods);
+        QCOMPARE(pr()->tracks().size(), n + 1);
+        QVERIFY(!pr()->tracks().back().isMidi() && !pr()->tracks().back().isBus());
+        key(Qt::Key_B, mods);
+        QCOMPARE(pr()->tracks().size(), n + 2);
+        QVERIFY(pr()->tracks().back().isBus());
+        key(Qt::Key_M, mods);
+        QCOMPARE(pr()->tracks().size(), n + 3);
+        QVERIFY(pr()->tracks().back().isMidi());
+    }
+
     void midiClipsAndThePianoRoll() {
         multitrackWithClip();
         const quint64 midi = pr()->addMidiTrack();

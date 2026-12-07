@@ -931,8 +931,11 @@ void MainWindow::buildMultitrackMenu() {
     Project *p = m_project;
     m_multiOnly << menuAction(m, tr("Add &Track"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), p,
                               [p] { p->addTrack(false); });
-    m_multiOnly << menuAction(m, tr("Add M&IDI Track"), {}, p, [p] { p->addMidiTrack(); });
-    m_multiOnly << menuAction(m, tr("Add &Bus"), {}, p, [p] { p->addTrack(true); });
+    // The keys AudiForm 2 gives each kind of track (upstream PR #23).
+    m_multiOnly << menuAction(m, tr("Add M&IDI Track"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M), p,
+                              [p] { p->addMidiTrack(); });
+    m_multiOnly << menuAction(m, tr("Add &Bus"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_B), p,
+                              [p] { p->addTrack(true); });
     m_multiOnly << menuAction(m, tr("T&empo and Time Signature…"), {}, this, [this] { editTempo(); });
     m_multiOnly << SessionFiles::of(this)->addInsertSessionClip(m); // --- sessions: session clips
     {

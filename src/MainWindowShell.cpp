@@ -216,6 +216,7 @@ void MainWindow::tagCommands() {
         {"CloseSession", byText(tr("Close Session"))},
         {"AddAudioTrack", byText(tr("Add &Track"))},
         {"AddBusTrack", byText(tr("Add &Bus"))},
+        {"AddMidiTrack", byText(tr("Add M&IDI Track"))}, // upstream's once PR #23 is in
         {"ImportMidi", byText(tr("Import MIDI File…"))},
         {"ExportMidi", byText(tr("Export MIDI File…"))},
         {"CaptureNoisePrint", byText(tr("Capture &Noise Print"))},
