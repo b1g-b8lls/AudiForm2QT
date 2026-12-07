@@ -192,9 +192,9 @@ MasterHeader::MasterHeader(Project *project, QWidget *parent) : QWidget(parent),
                 m_project->beginLive();
             set(val);
             if (step)
-                m_project->endGesture(tr("Master"));
+                m_project->endGesture(QStringLiteral("Master"));
         });
-        connect(k, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Master")); });
+        connect(k, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(QStringLiteral("Master")); });
     };
     live(m_volume, [this](int val) { m_project->setMasterDb(val <= -600 ? -120.0f : val / 10.0f); });
     live(m_pan, [this](int val) { m_project->setMasterPan(val / 100.0f); });
@@ -334,5 +334,5 @@ void MultitrackEditor::scaleTrackHeights(double factor) {
     m_project->beginLive();
     for (const MtTrack &t : ts)
         m_project->setHeight(t.id, std::clamp(t.height * factor, 30.0, 600.0));
-    m_project->endGesture(tr("Track height"));
+    m_project->endGesture(QStringLiteral("Track height"));
 }

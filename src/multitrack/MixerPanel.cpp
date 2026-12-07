@@ -182,9 +182,9 @@ public:
                 m_project->setVolume(m_track.id, db);
             m_level->setText(dbText(db) + tr(" dB"));
             if (step)
-                m_project->endGesture(tr("Mixer"));
+                m_project->endGesture(QStringLiteral("Mixer"));
         });
-        connect(m_fader, &QSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Mixer")); });
+        connect(m_fader, &QSlider::sliderReleased, this, [this] { m_project->endGesture(QStringLiteral("Mixer")); });
         connect(m_pan, &QSlider::sliderPressed, m_project, &Project::beginLive);
         connect(m_pan, &QSlider::valueChanged, this, [this](int v) {
             panTip();
@@ -196,9 +196,9 @@ public:
             else
                 m_project->setPan(m_track.id, v / 100.0f);
             if (step)
-                m_project->endGesture(tr("Mixer"));
+                m_project->endGesture(QStringLiteral("Mixer"));
         });
-        connect(m_pan, &QSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Mixer")); });
+        connect(m_pan, &QSlider::sliderReleased, this, [this] { m_project->endGesture(QStringLiteral("Mixer")); });
         connect(m_output, &QComboBox::activated, this, [this](int i) {
             m_project->setOutput(m_track.id, m_output->itemData(i).toLongLong());
         });
@@ -360,14 +360,14 @@ private:
                 m_project->beginLive();
             push();
             if (step)
-                m_project->endGesture(tr("Send level"));
+                m_project->endGesture(QStringLiteral("Mixer"));
         });
-        connect(level, &QSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Send level")); });
+        connect(level, &QSlider::sliderReleased, this, [this] { m_project->endGesture(QStringLiteral("Mixer")); });
         for (QAbstractButton *b : std::initializer_list<QAbstractButton *>{on, pre})
             connect(b, &QAbstractButton::clicked, this, [this, push] {
                 m_project->beginLive();
                 push();
-                m_project->endGesture(tr("Send"));
+                m_project->endGesture(QStringLiteral("Mixer"));
             });
         connect(x, &QToolButton::clicked, this, [this, track, index] { m_project->removeSend(track, index); });
         return w;

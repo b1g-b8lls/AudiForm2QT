@@ -168,7 +168,7 @@ void SpacePanel::edit(bool final) {
     m_room->update();
     if (final) {
         m_gesture = false;
-        if (ed.mt_end_drag("Place in the room"))
+        if (ed.mt_end_drag("3D position"))
             m_project->notifyEdited();
     }
 }
@@ -300,7 +300,7 @@ void RoomView::mouseReleaseEvent(QMouseEvent *) {
     if (!m_drag)
         return;
     m_drag = 0;
-    if (m_project->session()->editor().mt_end_drag("Move in the room"))
+    if (m_project->session()->editor().mt_end_drag("Move in 3D"))
         m_project->notifyEdited();
 }
 
@@ -319,7 +319,7 @@ void RoomView::wheelEvent(QWheelEvent *e) {
         s.z = std::clamp(s.z + 0.05 * steps, -1.0, 1.0);
     ed.mt_begin_live();
     ed.mt_set_spot(t, s);
-    if (ed.mt_end_drag(e->modifiers() & Qt::ShiftModifier ? "Turn in the room" : "Raise in the room"))
+    if (ed.mt_end_drag(e->modifiers() & Qt::ShiftModifier ? "Turn in 3D" : "Height"))
         m_project->notifyEdited();
     m_panel->pick(t);
     e->accept();

@@ -426,7 +426,7 @@ void EffectDialog::pickPreset(int item) {
     m_model->setAll(vals);
     if (m_gesture) {
         m_gesture = false;
-        m_project->endGesture(tr("Effect preset"));
+        m_project->endGesture(qs(af2::fx_name(rs(m_effect.toUtf8())))); // named after the effect, as upstream's
     }
     m_settingPreset = false;
     m_loadedVals = m_model->values();
@@ -512,7 +512,7 @@ void EffectDialog::changed(int, bool final) {
         m_session->fileRackEdited();
     if (final && m_gesture && !m_settingPreset) {
         m_gesture = false;
-        m_project->endGesture(tr("Effect settings"));
+        m_project->endGesture(qs(af2::fx_name(rs(m_effect.toUtf8()))));
     }
 }
 
@@ -576,7 +576,7 @@ void EffectDialog::switchEffect(const QString &id, const QList<QPair<QString, do
         // kept), one undo step; the mix is rebuilt.
         if (m_gesture) {
             m_gesture = false;
-            m_project->endGesture(tr("Effect settings"));
+            m_project->endGesture(qs(af2::fx_name(rs(m_effect.toUtf8()))));
         }
         const QByteArray b = id.toUtf8();
         std::vector<float> v(vals.begin(), vals.end());

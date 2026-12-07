@@ -64,7 +64,7 @@ impl Editor {
         let l = SpaceLayout::from_label(layout);
         let m = *MONITORS.get(monitor as usize).unwrap_or(&Monitor::Binaural);
         let ok = self.multi.project.as_mut().is_some_and(|p| {
-            p.edit(if l.is_some() { "3D Space" } else { "Stereo session" }, |s| {
+            p.edit("3D Space", |s| {
                 s.space = l;
                 s.monitor = m;
             })
@@ -146,7 +146,7 @@ impl Editor {
 
     /// A bus as a 3D bus: its inputs placed on its own bed.
     pub(crate) fn mt_set_room_bus(&mut self, track: u64, on: bool) -> bool {
-        let ok = self.multi.project.as_mut().is_some_and(|p| p.edit_track(track, if on { "3D bus" } else { "Stereo bus" }, |t| t.spatial.room = on));
+        let ok = self.multi.project.as_mut().is_some_and(|p| p.edit_track(track, "3D Bus", |t| t.spatial.room = on));
         self.mt_edited(ok)
     }
 
@@ -248,7 +248,7 @@ impl Editor {
 }
 
 /// Spatialize to Surround's spot and upmixing choices.
-fn upmix_of(u: &crate::ffi::UpmixParams) -> af2_space::render::Upmix {
+pub(crate) fn upmix_of(u: &crate::ffi::UpmixParams) -> af2_space::render::Upmix {
     use af2_space::render::{LfeMode, Upmix};
     Upmix {
         exact: u.exact,
@@ -323,7 +323,7 @@ pub fn space_layout_parts(label: &str) -> Vec<u32> {
 }
 // --- end mixwin
 
-fn pos_of(v: &SpotInfo) -> af2_core::space::SpacePos {
+pub(crate) fn pos_of(v: &SpotInfo) -> af2_core::space::SpacePos {
     af2_core::space::SpacePos {
         x: v.x,
         y: v.y,

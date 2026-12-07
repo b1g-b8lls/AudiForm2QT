@@ -200,9 +200,9 @@ impl Editor {
     /// `which`: 0 mono, 1 polarity, 2 solo safe.
     pub(crate) fn mt_set_track_flag(&mut self, track: u64, which: u8, on: bool) -> bool {
         let label = match which {
-            0 => "Mono",
+            0 => "Fold to Mono",
             1 => "Polarity",
-            _ => "Solo safe",
+            _ => "Solo Safe",
         };
         let ok = self.proj_mut().is_some_and(|p| {
             p.edit_track(track, label, |t| match which {
@@ -234,7 +234,7 @@ impl Editor {
     }
 
     pub(crate) fn mt_set_master_flag(&mut self, invert: bool, on: bool) -> bool {
-        let label = if invert { "Master polarity" } else { "Master mono" };
+        let label = "Master";
         let ok = self.proj_mut().is_some_and(|p| {
             p.edit(label, |s| {
                 if invert {

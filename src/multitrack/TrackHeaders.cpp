@@ -5,9 +5,11 @@
 #include "Prefs.h"
 #include "Theme.h"
 #include "dialogs/InstrumentDialog.h"
+#include "dialogs/PluginControlsDialog.h" // --- p2-plug: native instruments' windows
 
 #include <QActionGroup>
 #include <QJsonArray>
+#include <QPointer> // --- p2-plug
 #include <QJsonObject>
 #include <QColorDialog>
 #include <QDateTime>
@@ -631,18 +633,18 @@ TrackHeader::TrackHeader(Project *project, QWidget *parent) : QWidget(parent), m
             m_project->beginLive();
         m_project->setVolume(m_track.id, v <= -600 ? -120.0f : v / 10.0f);
         if (!m_volume->isSliderDown())
-            m_project->endGesture(tr("Volume")); // keys and wheel: a step each
+            m_project->endGesture(QStringLiteral("Track settings")); // keys and wheel: a step each
     });
-    connect(m_volume, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Volume")); });
+    connect(m_volume, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(QStringLiteral("Track settings")); });
     connect(m_pan, &QAbstractSlider::sliderPressed, m_project, &Project::beginLive);
     connect(m_pan, &QAbstractSlider::valueChanged, this, [this](int v) {
         if (!m_pan->isSliderDown())
             m_project->beginLive();
         m_project->setPan(m_track.id, v / 100.0f);
         if (!m_pan->isSliderDown())
-            m_project->endGesture(tr("Pan"));
+            m_project->endGesture(QStringLiteral("Track settings"));
     });
-    connect(m_pan, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(tr("Pan")); });
+    connect(m_pan, &QAbstractSlider::sliderReleased, this, [this] { m_project->endGesture(QStringLiteral("Track settings")); });
     // The small dials move the same level and pan.
     for (auto [k, big] : {std::pair{m_miniVolume, m_volume}, std::pair{m_miniPan, m_pan}}) {
         Knob *mini = k, *main = big;
@@ -895,7 +897,7 @@ void TrackHeader::mouseMoveEvent(QMouseEvent *e) {
 void TrackHeader::mouseReleaseEvent(QMouseEvent *) {
     if (m_resizing) {
         m_resizing = false;
-        m_project->endGesture(tr("Track height"));
+        m_project->endGesture(QStringLiteral("Track height"));
     }
 }
 
@@ -903,7 +905,7 @@ void TrackHeader::mouseDoubleClickEvent(QMouseEvent *e) {
     if (e->position().y() >= height() - kGrip - 1) {
         m_project->beginLive();
         m_project->setHeight(m_track.id, kDefaultH);
-        m_project->endGesture(tr("Track height"));
+        m_project->endGesture(QStringLiteral("Track height"));
         return;
     }
     // On the name: rename it.
@@ -1287,6 +1289,45 @@ void TrackHeader::openInstrumentWindow(Project *p, quint64 track, const QString 
     const rust::String plug = ed.mt_instrument_plugin(track);
     const rust::String name = af2::fx_name(rust::Str(plug.data(), plug.size()));
     const QString title = trackName + QStringLiteral(": ") + qstr(name);
+    // --- p2-plug: a native instrument: AudiForm's window with its own
+    // panel or its controls (a crashed one is reloaded first), one per
+    // track (upstream instruments::open_editor, native_plugins::windows)
+    if (qstr(plug).startsWith(QLatin1String("native:"))) {
+        constexpr uint8_t kInstrument = 4; // racks.rs INSTRUMENT
+        static QHash<quint64, QPointer<PluginControlsDialog>> open;
+        const af2::PluginFace face = ed.rack_plugin_face(kInstrument, track, 0);
+        if (face.run == 3) {
+            Q_EMIT p->message(
+                QObject::tr("%1 is not in the plug-ins folder. The track is silent; its settings are kept.").arg(qstr(name)));
+            return;
+        }
+        if (face.run == 2) {
+            ed.rack_plugin_reload(kInstrument, track, 0);
+            Q_EMIT p->message(QObject::tr("Reloading %1 with its settings.").arg(qstr(name)));
+        }
+        if (PluginControlsDialog *dlg = open.value(track)) {
+            if (dlg->property("af2Effect").toString() == qstr(plug)) {
+                dlg->show();
+                dlg->raise();
+                dlg->activateWindow();
+                return;
+            }
+            dlg->close();
+        }
+        auto *dlg = new PluginControlsDialog(p->session(), p, kInstrument, track, 0, title, qobject_cast<QWidget *>(p->parent()));
+        dlg->setObjectName("NativeInstrumentWindow");
+        dlg->setProperty("af2Effect", qstr(plug));
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        // It closes when the track goes or plays something else.
+        QObject::connect(p, &Project::changed, dlg, [p, track, dlg] {
+            if (qstr(p->session()->editor().mt_instrument_plugin(track)) != dlg->property("af2Effect").toString())
+                dlg->close();
+        });
+        open.insert(track, dlg);
+        dlg->show();
+        return;
+    }
+    // --- end p2-plug
     const QByteArray b = title.toUtf8();
     if (!ed.mt_open_instrument_window(track, rust::Str(b.constData(), static_cast<size_t>(b.size()))))
         Q_EMIT p->message(QObject::tr("%1 has no window of its own here.").arg(qstr(name)));

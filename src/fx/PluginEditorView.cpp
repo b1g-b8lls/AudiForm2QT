@@ -7,7 +7,9 @@
 #include "Project.h"
 #include "Session.h"
 
+#include <QApplication>
 #include <QFontDatabase>
+#include <QKeyEvent>
 #include <QFontMetricsF>
 #include <QHelpEvent>
 #include <QLinearGradient>
@@ -64,6 +66,108 @@ QPainterPath rounded(const QRectF &r, double nw, double ne, double sw, double se
     return path;
 }
 
+// --- p2-plug: a mesh as egui draws it: each vertex's colour blended
+// smoothly across its triangles (premultiplied, in the colours' own sRGB
+// values, no edge feathering), rasterized here at the device's pixels
+// with the top-left rule so triangles that share an edge leave no seam
+// and no double cover. False when it is too big to draw this way.
+bool paintMesh(QPainter &p, const QList<QPointF> &pts, const QList<QRgb> &colors, const rust::Vec<quint32> &indices) {
+    const QTransform dt = p.deviceTransform();
+    QList<QPointF> d;
+    d.reserve(pts.size());
+    for (const QPointF &q : pts)
+        d << dt.map(q);
+    double l = 1e18, t0 = 1e18, r = -1e18, b0 = -1e18;
+    for (quint32 i : indices) {
+        const QPointF &q = d[int(i)];
+        l = std::min(l, q.x());
+        r = std::max(r, q.x());
+        t0 = std::min(t0, q.y());
+        b0 = std::max(b0, q.y());
+    }
+    if (r < l || b0 < t0)
+        return true;
+    QRectF box(QPointF(l, t0), QPointF(r, b0));
+    if (const QPaintDevice *dev = p.device())
+        box &= dt.mapRect(QRectF(0, 0, dev->width(), dev->height()));
+    if (p.hasClipping())
+        box &= dt.mapRect(p.clipBoundingRect());
+    const QRect area = box.toAlignedRect();
+    if (area.isEmpty())
+        return true;
+    if (qint64(area.width()) * area.height() > 4096LL * 4096)
+        return false;
+    QImage img(area.size(), QImage::Format_ARGB32_Premultiplied);
+    img.fill(0);
+    struct C {
+        float a, r, g, b;
+    };
+    auto pre = [&](quint32 i) {
+        const QRgb c = colors[int(i)];
+        const float a = qAlpha(c) / 255.f;
+        return C{float(qAlpha(c)), qRed(c) * a, qGreen(c) * a, qBlue(c) * a};
+    };
+    auto edge = [](QPointF a, QPointF b, QPointF q) {
+        return (b.x() - a.x()) * (q.y() - a.y()) - (b.y() - a.y()) * (q.x() - a.x());
+    };
+    // Left edges go up, top edges go right (y down, clockwise on screen).
+    auto topLeft = [](QPointF a, QPointF b) {
+        const double dx = b.x() - a.x(), dy = b.y() - a.y();
+        return dy < 0 || (dy == 0 && dx > 0);
+    };
+    const QPointF off = area.topLeft();
+    for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+        quint32 ia = indices[t], ib = indices[t + 1], ic = indices[t + 2];
+        QPointF a = d[int(ia)] - off, b = d[int(ib)] - off, c = d[int(ic)] - off;
+        double whole = edge(a, b, c);
+        if (!std::isfinite(whole) || std::abs(whole) < 1e-12)
+            continue;
+        if (whole < 0) {
+            std::swap(b, c);
+            std::swap(ib, ic);
+            whole = -whole;
+        }
+        const C ca = pre(ia), cb = pre(ib), cc = pre(ic);
+        const bool tlA = topLeft(b, c), tlB = topLeft(c, a), tlC = topLeft(a, b);
+        const int x0 = std::max(0, int(std::floor(std::min({a.x(), b.x(), c.x()}))));
+        const int x1 = std::min(img.width() - 1, int(std::ceil(std::max({a.x(), b.x(), c.x()}))));
+        const int y0 = std::max(0, int(std::floor(std::min({a.y(), b.y(), c.y()}))));
+        const int y1 = std::min(img.height() - 1, int(std::ceil(std::max({a.y(), b.y(), c.y()}))));
+        for (int y = y0; y <= y1; ++y) {
+            auto *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = x0; x <= x1; ++x) {
+                const QPointF q(x + 0.5, y + 0.5);
+                const double wa = edge(b, c, q), wb = edge(c, a, q), wc = edge(a, b, q);
+                if (wa < 0 || wb < 0 || wc < 0 || (wa == 0 && !tlA) || (wb == 0 && !tlB) || (wc == 0 && !tlC))
+                    continue;
+                const float ka = float(wa / whole), kb = float(wb / whole), kc = float(wc / whole);
+                auto mix = [&](float C::*f) {
+                    return std::clamp(int(std::lround(ca.*f * ka + cb.*f * kb + cc.*f * kc)), 0, 255);
+                };
+                const int al = mix(&C::a);
+                QRgb under = line[x];
+                const QRgb over = qRgba(std::min(mix(&C::r), al), std::min(mix(&C::g), al), std::min(mix(&C::b), al), al);
+                // Triangles over one another in one mesh blend as drawn.
+                if (qAlpha(under) == 0 || al == 255) {
+                    line[x] = over;
+                } else {
+                    const int inv = 255 - al;
+                    auto ch = [&](int o, int u) { return std::min(255, o + (u * inv + 127) / 255); };
+                    line[x] = qRgba(ch(qRed(over), qRed(under)), ch(qGreen(over), qGreen(under)),
+                                    ch(qBlue(over), qBlue(under)), ch(al, qAlpha(under)));
+                }
+            }
+        }
+    }
+    p.save();
+    p.setWorldTransform(QTransform());
+    p.setWorldTransform(p.deviceTransform().inverted());
+    p.drawImage(area.topLeft(), img);
+    p.restore();
+    return true;
+}
+// --- end p2-plug
+
 Qt::CursorShape cursorOf(int c) {
     switch (c) {
     case 1: return Qt::PointingHandCursor;
@@ -94,6 +198,12 @@ PluginEditorView::PluginEditorView(Session *session, Project *project, int kind,
         m_pref = std::max(0.05f, size[2]);
     }
     m_clock.start();
+    // --- p2-plug: modifier keys reach the panel wherever the focus is; a
+    // click gives it the focus (it takes no keys for itself)
+    setFocusPolicy(Qt::ClickFocus);
+    m_mods = QGuiApplication::keyboardModifiers();
+    qApp->installEventFilter(this);
+    // --- end p2-plug
     m_repaint.setSingleShot(true);
     connect(&m_repaint, &QTimer::timeout, this, qOverload<>(&QWidget::update));
     // The fonts' widths for the panel's own text measuring: ' '..'~' at
@@ -184,6 +294,7 @@ void PluginEditorView::paintEvent(QPaintEvent *) {
         m_tracking = false;
     m_pressed = m_released = m_double = m_secondary = false;
     m_drag = m_wheel = QPointF();
+    m_lastFlags = in.flags; // --- p2-plug
     const af2::PeFrame f =
         m_session->editor().pe_draw(static_cast<uint8_t>(m_kind), m_target, static_cast<uint32_t>(m_slot), in);
     if (!f.ok) {
@@ -260,8 +371,29 @@ void PluginEditorView::paintOps(QPainter &p, const rust::Vec<af2::PeOp> &ops, QP
             p.fillRect(r, g);
             break;
         }
-        case 3: { // mesh: each triangle in its vertices' mean colour
+        case 3: { // mesh
             const size_t n = f.size() / 2;
+            // --- p2-plug: shaded as egui does (each corner its colour)
+            {
+                bool good = n <= op.colors.size();
+                for (quint32 i : op.indices)
+                    good = good && i < n;
+                if (good && op.indices.size() % 3 == 0) {
+                    QList<QPointF> pts;
+                    QList<QRgb> cols;
+                    pts.reserve(qsizetype(n));
+                    cols.reserve(qsizetype(n));
+                    for (size_t i = 0; i < n; ++i) {
+                        pts << P(f[i * 2], f[i * 2 + 1]);
+                        cols << op.colors[i];
+                        good = good && ok(f[i * 2]) && ok(f[i * 2 + 1]);
+                    }
+                    if (!good || paintMesh(p, pts, cols, op.indices))
+                        break;
+                }
+            }
+            // Too big for that: each triangle in its corners' mean colour.
+            // --- end p2-plug
             p.setPen(Qt::NoPen);
             for (size_t t = 0; t + 2 < op.indices.size(); t += 3) {
                 QPolygonF tri;
@@ -474,3 +606,33 @@ bool PluginEditorView::event(QEvent *e) {
     }
     return QWidget::event(e);
 }
+
+// --- p2-plug
+bool PluginEditorView::eventFilter(QObject *, QEvent *e) {
+    if (e->type() != QEvent::KeyPress && e->type() != QEvent::KeyRelease)
+        return false;
+    const auto *k = static_cast<QKeyEvent *>(e);
+    Qt::KeyboardModifier m;
+    switch (k->key()) {
+    case Qt::Key_Shift: m = Qt::ShiftModifier; break;
+    case Qt::Key_Control: m = Qt::ControlModifier; break;
+    case Qt::Key_Alt: m = Qt::AltModifier; break;
+    case Qt::Key_Meta: m = Qt::MetaModifier; break;
+    default: return false;
+    }
+    // A modifier's own event may or may not count it yet: as it is after.
+    const Qt::KeyboardModifiers now = e->type() == QEvent::KeyPress ? (k->modifiers() | m) : (k->modifiers() & ~m);
+    if (now != m_mods) {
+        m_mods = now;
+        // A new frame for the plug-in only while it is in use.
+        if (m_over || m_tracking)
+            update();
+    }
+    return false; // the key goes on (shortcuts, the focused widget)
+}
+
+void PluginEditorView::enterEvent(QEnterEvent *e) {
+    m_mods = QGuiApplication::keyboardModifiers();
+    QWidget::enterEvent(e);
+}
+// --- end p2-plug

@@ -381,7 +381,7 @@ impl Editor {
     /// The tempo and meter of change `i` (-1: the start).
     pub(crate) fn mt_tempo_set_change(&mut self, i: i32, bpm: f64, top: u32, unit: u32) -> bool {
         let ok = self.multi.project.as_mut().is_some_and(|p| {
-            p.edit_tempo("Tempo change", |t| t.set_values((i >= 0).then_some(i as usize), bpm, top, unit))
+            p.edit_tempo("Tempo map", |t| t.set_values((i >= 0).then_some(i as usize), bpm, top, unit))
         });
         self.mt_edited(ok)
     }
@@ -400,7 +400,7 @@ impl Editor {
     /// Change `i` glides in from bar `from` (-1: immediate).
     pub(crate) fn mt_tempo_set_ramp(&mut self, i: u32, from: i64) -> bool {
         let ok = self.multi.project.as_mut().is_some_and(|p| {
-            p.edit_tempo(if from < 0 { "Immediate tempo change" } else { "Tempo glide" }, |t| {
+            p.edit_tempo(if from < 0 { "Immediate tempo change" } else { "Gradual tempo change" }, |t| {
                 if (i as usize) < t.changes.len() {
                     t.set_ramp(i as usize, (from >= 0).then_some(from as u32));
                 }
@@ -411,7 +411,7 @@ impl Editor {
 
     pub(crate) fn mt_tempo_remove_change(&mut self, i: u32) -> bool {
         let ok = self.multi.project.as_mut().is_some_and(|p| {
-            p.edit_tempo("Remove tempo change", |t| {
+            p.edit_tempo("Delete tempo change", |t| {
                 if (i as usize) < t.changes.len() {
                     t.remove_change(i as usize);
                 }
@@ -694,7 +694,7 @@ mod tests {
         assert_eq!(e.mt_tempo_changes()[0].bar, 6);
         assert!(e.mt_tempo_remove_change(0));
         assert!(e.mt_tempo_changes().is_empty());
-        assert_eq!(e.mt_undo_label(), "Remove tempo change");
+        assert_eq!(e.mt_undo_label(), "Delete tempo change");
     }
 
     #[test]
@@ -750,6 +750,6 @@ mod tests {
         assert_eq!(e.mt_midi_notes(c)[1].velocity, 50);
         assert!(e.mt_note_tool(c, &[1], 7, 9.0));
         assert_eq!(e.mt_midi_notes(c)[1].channel, 9);
-        assert_eq!(e.mt_undo_label(), "Note channel");
+        assert_eq!(e.mt_undo_label(), "Set channel");
     }
 }

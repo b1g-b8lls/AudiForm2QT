@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <limits> // --- p2-trans
 #include <vector>
 
 #include "rust/cxx.h" // before the bridge header: it inlines only part of cxx.h
@@ -145,6 +146,11 @@ public:
     double position() const;
     bool isLooping() const { return m_loop; }
     bool isRecording() const { return m_editor->is_recording(); }
+    // --- p2-trans: where playback began (upstream's start marker; NaN when
+    // stopped), and Pause holding it.
+    double startMarker() const { return m_startMarker; }
+    bool isPaused() const { return m_paused; }
+    // --- end p2-trans
 
 public Q_SLOTS:
     void setCursor(double seconds);
@@ -222,6 +228,10 @@ public Q_SLOTS:
     void play();
     void stop();
     void togglePlay();
+    // --- p2-trans: Pause: the playhead and start marker stay; Pause or
+    // Play continues (upstream's toggle_pause).
+    void togglePause();
+    // --- end p2-trans
     // Recording: into the open file at the cursor (Waveform editor), or
     // onto the armed tracks while the session plays (Multitrack).
     void record();
@@ -284,6 +294,13 @@ private:
     bool m_wasPlaying = false;
     bool m_playingFile = false; // --- bugs-transport: what last played was the file or the session
     bool m_wasBusy = false;
+    // --- p2-trans: upstream's start marker and paused state
+    double m_startMarker = std::numeric_limits<double>::quiet_NaN();
+    bool m_paused = false;
+    // Where Stop (or the end) leaves the playhead: `reached`, or the start
+    // marker with Return to Start on Stop. Clears the marker.
+    void finishAt(double reached);
+    // --- end p2-trans
     int m_retryTicks = -1; // counting down to the next device reopen
     int m_newMarkerKind = 0;
     quint64 m_harmonics = 1u << 1; // just the shape drawn

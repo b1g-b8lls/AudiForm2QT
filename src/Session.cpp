@@ -266,7 +266,7 @@ void Session::deleteSelection() {
     // (upstream spectral_select.rs delete_key).
     if (hasSpecSelection()) {
         if (!isSpecBusy())
-            runSpectral(2, tr("Remove Selected Area"));
+            runSpectral(2, QStringLiteral("Remove Selected Area")); // --- p2-trans: kept in English, translated where shown
         return;
     }
     // --- end wave
@@ -664,6 +664,23 @@ bool Session::isPlaying() const { return m_editor->is_playing(); }
 double Session::position() const { return m_editor->position(); }
 
 void Session::play() {
+    // --- p2-trans: upstream's start marker goes where playback begins; a
+    // restart while playing (the playhead moved, Loop toggled: upstream's
+    // jump_to) or Play after Pause keeps the one it has.
+    const bool resumed = m_paused;
+    const bool keepMarker = !std::isnan(m_startMarker) && (resumed || (m_editor->is_playing() && !m_editor->is_previewing()));
+    // After Pause, a selection plays on from the playhead inside it.
+    auto fromIn = [this, resumed](double a, double b) {
+        const double c = m_multitrack ? m_editor->mt_cursor() : cursor();
+        return resumed && c > a && c < b ? c : a;
+    };
+    auto playRange = [this, keepMarker](double from, double to, bool loop) {
+        m_editor->play_range(from, to, loop);
+        if (!keepMarker)
+            m_startMarker = std::clamp(from, 0.0, m_multitrack ? m_editor->mt_duration() : duration());
+        m_paused = false;
+    };
+    // --- end p2-trans
     if (m_multitrack) {
         if (!m_editor->has_engine()) {
             Q_EMIT message(deviceDescription());
@@ -671,12 +688,13 @@ void Session::play() {
         }
         const double len = m_editor->mt_duration();
         if (m_editor->mt_has_selection() && !m_loop && !Prefs::stopAtSelectionEnd()) {
-            m_editor->play_range(m_editor->mt_selection_start(), 0.0, false);
+            playRange(fromIn(m_editor->mt_selection_start(), m_editor->mt_selection_end()), 0.0, false);
         } else if (m_editor->mt_has_selection()) {
-            m_editor->play_range(m_editor->mt_selection_start(), m_editor->mt_selection_end(), m_loop);
+            const double a = m_editor->mt_selection_start(), b = m_editor->mt_selection_end();
+            playRange(m_loop ? a : fromIn(a, b), b, m_loop);
         } else {
             const double c = m_editor->mt_cursor();
-            m_editor->play_range(len > 0.0 && c >= len - 0.01 ? 0.0 : c, 0.0, m_loop); // --- bugs-transport: upstream fresh_start
+            playRange(!resumed && len > 0.0 && c >= len - 0.01 ? 0.0 : c, 0.0, m_loop); // --- bugs-transport: upstream fresh_start
         }
         m_wasPlaying = true;
         m_playingFile = true; // --- bugs-transport
@@ -695,17 +713,18 @@ void Session::play() {
         const double a = std::clamp(spec.t0, 0.0, duration());
         const double b = std::clamp(spec.t1, 0.0, duration());
         const double from = (cursor() > a && cursor() < b) ? cursor() : a;
-        m_editor->play_range(from, b, m_loop);
+        playRange(from, b, m_loop);
     } else if (hasSelection() && (m_loop || Prefs::stopAtSelectionEnd())) {
         // A selection plays (or loops) just itself.
-        m_editor->play_range(selectionStart(), selectionEnd(), m_loop);
+        playRange(m_loop ? selectionStart() : fromIn(selectionStart(), selectionEnd()), selectionEnd(), m_loop);
     } else if (hasSelection()) {
         // Stop at End of Selection off: from its start on to the end.
-        m_editor->play_range(selectionStart(), 0.0, false);
+        playRange(fromIn(selectionStart(), selectionEnd()), 0.0, false);
     } else {
-        // From the very end, start over.
-        const double from = cursor() >= duration() - 0.01 ? 0.0 : cursor(); // --- bugs-transport: upstream fresh_start
-        m_editor->play_range(from, 0.0, m_loop);
+        // From the very end, start over (--- p2-trans: not after Pause:
+        // it continues from the playhead, as upstream's).
+        const double from = !resumed && cursor() >= duration() - 0.01 ? 0.0 : cursor(); // --- bugs-transport: upstream fresh_start
+        playRange(from, 0.0, m_loop);
     }
     m_wasPlaying = true;
     m_playingFile = true; // --- bugs-transport
@@ -723,16 +742,51 @@ void Session::stop() {
     const bool was = m_editor->is_playing() && !m_editor->is_previewing();
     const double reached = m_editor->position();
     m_editor->stop();
-    if (was && !Prefs::returnOnStop()) {
-        if (m_multitrack) {
-            m_editor->mt_set_cursor(reached);
-            Q_EMIT cursorChanged(reached);
-        } else if (isLoaded()) {
-            setCursor(std::clamp(reached, 0.0, duration()));
-        }
-    }
+    // --- p2-trans: stopped while paused, it ends there too (upstream's).
+    const bool paused = m_paused;
+    if (was || paused)
+        finishAt(was ? reached : (m_multitrack ? m_editor->mt_cursor() : cursor()));
+    if (paused && !was)
+        Q_EMIT playingChanged(false); // Pause goes out
+    // --- end p2-trans
     playingStopped();
 }
+
+// --- p2-trans
+void Session::finishAt(double reached) {
+    // upstream's transport::stop_position: the start marker folds into the
+    // playhead, which stays where playback reached or goes back to the
+    // marker with Return to Start on Stop.
+    const double t = (Prefs::returnOnStop() && !std::isnan(m_startMarker)) ? m_startMarker : reached;
+    m_startMarker = std::numeric_limits<double>::quiet_NaN();
+    m_paused = false;
+    if (m_multitrack) {
+        m_editor->mt_set_cursor(t);
+        Q_EMIT cursorChanged(m_editor->mt_cursor());
+    } else if (isLoaded()) {
+        setCursor(std::clamp(t, 0.0, duration()));
+    }
+}
+
+void Session::togglePause() {
+    if (isRecording())
+        return;
+    if (m_paused) {
+        play();
+    } else if (m_editor->is_playing() && !m_editor->is_previewing()) {
+        const double pos = m_editor->position();
+        m_editor->stop();
+        m_paused = true;
+        if (m_multitrack) {
+            m_editor->mt_set_cursor(pos);
+            Q_EMIT cursorChanged(m_editor->mt_cursor());
+        } else if (isLoaded()) {
+            setCursor(std::clamp(pos, 0.0, duration()));
+        }
+        playingStopped();
+    }
+}
+// --- end p2-trans
 
 void Session::record() {
     if (isRecording())
@@ -748,6 +802,12 @@ void Session::record() {
         emitAll(); // a new file to record into
     Q_EMIT recordingChanged(true);
     if (m_multitrack) {
+        // --- p2-trans: recording onto tracks plays from the playhead, which
+        // is where playback began (upstream's play() under start_recording).
+        if (!(m_paused && !std::isnan(m_startMarker)))
+            m_startMarker = m_editor->mt_cursor();
+        m_paused = false;
+        // --- end p2-trans
         m_wasPlaying = true;
         m_playingFile = true; // --- bugs-transport
         Q_EMIT playingChanged(true);
@@ -757,7 +817,13 @@ void Session::record() {
 void Session::stopRecording() {
     if (!isRecording())
         return;
+    const double reached = m_editor->position(); // --- p2-trans
     const QString msg = toQString(m_editor->record_stop());
+    // --- p2-trans: onto tracks, the playhead ends as Stop leaves it
+    // (upstream's stop_recording → finish).
+    if (m_multitrack && !std::isnan(m_startMarker))
+        finishAt(reached);
+    // --- end p2-trans
     playingStopped();
     Q_EMIT recordingChanged(false);
     if (m_multitrack) {
@@ -903,15 +969,10 @@ void Session::tick() {
         if (m_playingFile)
             Q_EMIT positionChanged(m_editor->position());
     } else {
-        if (m_wasPlaying && m_playingFile && !isRecording() && !Prefs::returnOnStop()) {
-            const double reached = m_editor->position();
-            if (m_multitrack) {
-                m_editor->mt_set_cursor(reached);
-                Q_EMIT cursorChanged(reached);
-            } else if (isLoaded()) {
-                setCursor(std::clamp(reached, 0.0, duration()));
-            }
-        }
+        if (m_wasPlaying && m_playingFile && !isRecording())
+            finishAt(m_editor->position()); // --- p2-trans: as Stop
+        else if (!m_paused && !isRecording())
+            m_startMarker = std::numeric_limits<double>::quiet_NaN(); // --- p2-trans
         m_playingFile = false;
         playingStopped(); // reached the end
     }

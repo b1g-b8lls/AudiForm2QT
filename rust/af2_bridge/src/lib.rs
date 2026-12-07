@@ -174,6 +174,13 @@ use spec_zoom::{
 mod synth_win;
 use synth_win::{synth_model_blurbs, synth_model_groups};
 // --- end p2-instr
+// --- p2-spat: Spatialize to Surround's meters and Preview's listening
+// (src/dialogs/SpatializeDialog), the frequency scale's Hertz / Notes
+mod spat;
+mod spec_notes;
+use spat::{spat_meters_new, spat_sides, spatialize_preview_clear, SpatMeters};
+use spec_notes::{spectral_notes, spectral_set_notes};
+// --- end p2-spat
 
 #[cxx::bridge(namespace = "af2")]
 #[allow(clippy::too_many_arguments)]
@@ -2008,6 +2015,42 @@ mod ffi {
         fn spectral_ticks(nyquist: f64, log_step: u8, px: f32, gap: f32) -> Vec<SpecTick>;
     }
 
+    // --- p2-spat: Spatialize to Surround's meters and Preview's listening
+    // (upstream spatialize_ui.rs), the frequency scale's Hertz / Notes
+    /// The meters' reading: per speaker its level (dB), and how far the
+    /// stereo fold is from the original (dB). `ready` false before the
+    /// first.
+    #[derive(Default, Clone)]
+    struct SpatReading {
+        ready: bool,
+        db: Vec<f32>,
+        fold_db: f32,
+    }
+    extern "Rust" {
+        type SpatMeters;
+        fn spat_meters_new() -> Box<SpatMeters>;
+        /// Each tick while the window is open: measures again (on a
+        /// thread) once the settings have rested. True when a new reading
+        /// came in.
+        fn keep(self: &mut SpatMeters, ed: &Editor, layout: &str, spot: &SpotInfo, up: &UpmixParams) -> bool;
+        fn reading(self: &SpatMeters) -> SpatReading;
+        /// Settings not yet measured, or a measuring running.
+        fn working(self: &SpatMeters) -> bool;
+        /// Why the open file cannot be spatialized ("" when it can).
+        fn spatialize_refusal(self: &Editor) -> String;
+        /// Preview: a stretch heard as the source (0), the upmix on
+        /// headphones (1) or the fold (2), from `at` seconds into it.
+        fn spatialize_hear(self: &mut Editor, layout: &str, spot: &SpotInfo, up: &UpmixParams, hear: u8, at: f64) -> bool;
+        /// The window closed: Preview's audio let go.
+        fn spatialize_preview_clear();
+        /// A stereo spot's left and right sides in the room: [lx, ly, rx, ry].
+        fn spat_sides(spot: &SpotInfo) -> Vec<f32>;
+        /// The frequency scale in note names instead of Hertz.
+        fn spectral_notes() -> bool;
+        fn spectral_set_notes(on: bool);
+    }
+    // --- end p2-spat
+
     // --- jobs: background tasks, supervised (src/widgets/TasksButton, quitting)
 
     /// A running background task, for the Tasks view.
@@ -3210,9 +3253,11 @@ fn spectral_pos(hz: f64, nyquist: f64, log_step: u8) -> f64 {
 }
 
 fn spectral_ticks(nyquist: f64, log_step: u8, px: f32, gap: f32) -> Vec<ffi::SpecTick> {
-    spec_zoom::scale(log_step) // --- chrome: zoomed
-        .ticks(nyquist, px, gap)
-        .into_iter()
+    // --- p2-spat: in Hertz or notes, as the scale is now
+    let mut t = spec_notes::labelled(spec_zoom::scale(log_step).view()).ticks(nyquist, px, gap);
+    t.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // --- end p2-spat
+    t.into_iter()
         .map(|(hz, label)| ffi::SpecTick { hz, label })
         .collect()
 }

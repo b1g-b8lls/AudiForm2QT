@@ -421,6 +421,14 @@ impl Editor {
         } else {
             af2_vst3::manager().restart(&key);
         }
+        // --- p2-plug: an instrument's keys copy too (upstream
+        // instruments::restart)
+        if kind == crate::racks::INSTRUMENT {
+            let keys = format!("{key}{}", af2_vst3::live::KEYS);
+            manager().restart(&keys);
+            af2_vst3::manager().restart(&keys);
+        }
+        // --- end p2-plug
         self.rebuild_program();
         true
     }

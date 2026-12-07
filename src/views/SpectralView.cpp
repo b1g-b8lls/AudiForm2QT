@@ -99,7 +99,7 @@ SpectralView::SpectralView(Session *session, TimeView *view, SpectralTools *tool
         QToolButton *b = addButton(tr(a.label), tr(a.tip));
         b->setObjectName(QString::fromLatin1(a.name));
         const int action = a.action;
-        const QString name = tr(a.name);
+        const QString name = QString::fromLatin1(a.name); // the undo label, in English (translated where shown)
         connect(b, &QToolButton::clicked, this, [this, action, name] { runAction(action, name); });
         m_barEdits << b;
     }
@@ -215,7 +215,8 @@ void SpectralView::drawScale(QPainter &p, double top, double h) {
     f.setPixelSize(10);
     p.setFont(f);
     p.setPen(wordCol(top + 8, {pal.color(QPalette::Highlight), pal.color(QPalette::WindowText)}));
-    p.drawText(QRectF(x - 8 - kScaleW, top + 2, kScaleW, 14), Qt::AlignRight | Qt::AlignTop, tr("Hz"));
+    p.drawText(QRectF(x - 8 - kScaleW, top + 2, kScaleW, 14), Qt::AlignRight | Qt::AlignTop,
+               af2::spectral_notes() ? tr("Note") : tr("Hz")); // --- p2-spat
     const bool labels = h >= 40;
     const double ny = nyquist();
     for (const af2::SpecTick &t :
@@ -335,6 +336,25 @@ void SpectralView::contextMenuEvent(QContextMenuEvent *e) {
         menu.addSeparator();
     }
     // --- end chrome
+    // --- p2-spat: the scale's labels in Hertz or note names (upstream's
+    // st.spec.notes: for the run of the program, every file)
+    {
+        auto *units = new QActionGroup(&menu);
+        const bool notes = af2::spectral_notes();
+        for (int i = 0; i < 2; ++i) {
+            QAction *a = menu.addAction(i == 0 ? tr("Hertz") : tr("Notes"));
+            a->setObjectName(i == 0 ? "ScaleHertz" : "ScaleNotes");
+            a->setCheckable(true);
+            a->setChecked((i == 1) == notes);
+            units->addAction(a);
+            connect(a, &QAction::triggered, this, [this, i] {
+                af2::spectral_set_notes(i == 1);
+                invalidate(); // the scale is in the cached layer
+            });
+        }
+        menu.addSeparator();
+    }
+    // --- end p2-spat
     QMenu *scale = menu.addMenu(tr("Frequency Scale"));
     auto *scaleGroup = new QActionGroup(scale);
     const QString names[] = {tr("Linear"), tr("Slightly Logarithmic"), tr("Half Logarithmic"),
@@ -730,7 +750,7 @@ void SpectralView::mouseReleaseEvent(QMouseEvent *e) {
         const bool any = m_session->editor().spec_end();
         m_session->specSelectionEdited();
         if (any && m_tools->tool() == SpectralTools::SpotRepair)
-            m_session->runSpectral(3, tr("Spot Repair"), true);
+            m_session->runSpectral(3, QStringLiteral("Spot Repair"), true);
         break;
     }
     case Gesture::Pending:

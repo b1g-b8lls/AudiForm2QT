@@ -198,8 +198,9 @@ void PluginFace::rebuild() {
         v->addLayout(row);
     }
 
-    // ---- A native plug-in's presets (upstream's presets_row).
-    if (f.native && f.run < 3) {
+    // ---- A native plug-in's presets (upstream's presets_row; not in an
+    // instrument's window, kind 4: p2-plug).
+    if (f.native && f.run < 3 && m_kind != 4) {
         const af2::SlotInfo info = [&] {
             const rust::Vec<af2::SlotInfo> s = m_session->editor().rack_slots(static_cast<uint8_t>(m_kind), m_target);
             return m_slot < static_cast<int>(s.size()) ? s[m_slot] : af2::SlotInfo{};
@@ -256,7 +257,8 @@ void PluginFace::rebuild() {
         const auto k = static_cast<uint8_t>(m_kind);
         const auto sl = static_cast<uint32_t>(m_slot);
         af2::Editor &ed = m_session->editor();
-        if (m_details && ed.pe_available(k, m_target, sl)) {
+        // (An instrument's window always has it: upstream native_plugins::windows; p2-plug.)
+        if ((m_details || m_kind == 4) && ed.pe_available(k, m_target, sl)) {
             auto *generic = new QPushButton(tr("Generic Controls"), m_body);
             generic->setObjectName("GenericControls");
             generic->setCheckable(true);

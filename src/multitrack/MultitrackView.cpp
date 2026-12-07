@@ -79,7 +79,7 @@ MultitrackView::MultitrackView(Project *project, TimeView *view, QWidget *parent
     setAcceptDrops(true);
     m_heightRest.setSingleShot(true);
     m_heightRest.setInterval(400);
-    connect(&m_heightRest, &QTimer::timeout, this, [this] { m_project->endGesture(tr("Track height")); });
+    connect(&m_heightRest, &QTimer::timeout, this, [this] { m_project->endGesture(QStringLiteral("Track height")); });
 
     connect(project, &Project::changed, this, &MultitrackView::reload);
     // The theme's confetti drifts over the lane art (src/chrome/Skin).
@@ -1101,7 +1101,7 @@ void MultitrackView::mouseReleaseEvent(QMouseEvent *e) {
     if (g == Gesture::Marquee) {
         m_box = QRectF();
     } else if (g == Gesture::Point) {
-        m_project->endGesture(tr("Move point"));
+        m_project->endGesture(m_laneOwner <= -2 ? QStringLiteral("Move Clip Automation Point") : QStringLiteral("Move Automation Point"));
     } else if (g == Gesture::Clip) {
         m_project->endGesture();
     } else if (g == Gesture::Pending) {

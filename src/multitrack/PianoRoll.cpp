@@ -899,15 +899,12 @@ void PianoGrid::mouseReleaseEvent(QMouseEvent *) {
     const Drag d = std::exchange(m_drag, Drag::None);
     af2::Editor &ed = m_project->session()->editor();
     switch (d) {
+    // Every drag in the roll is one "Edit notes" step, as upstream's.
     case Drag::Move:
-        ed.mt_end_drag(m_picked.size() > 1 ? "Move notes" : "Move note");
-        break;
     case Drag::End:
     case Drag::Start:
-        ed.mt_end_drag(m_picked.size() > 1 ? "Stretch notes" : "Stretch note");
-        break;
     case Drag::Velocity:
-        ed.mt_end_drag(m_roll->lane() == -1 ? "Velocity" : m_roll->lane() == -2 ? "Note pan" : m_roll->lane() == -3 ? "Note tuning" : "Controller");
+        ed.mt_end_drag("Edit notes");
         break;
     default:
         update();
@@ -1010,7 +1007,7 @@ void PianoGrid::mouseDoubleClickEvent(QMouseEvent *e) {
                 const uint32_t idx = static_cast<uint32_t>(i);
                 ed.mt_begin_live();
                 ed.mt_set_note_cents(m_clip, rust::Slice<const uint32_t>(&idx, 1), 0.0f);
-                ed.mt_end_drag("Note tuning");
+                ed.mt_end_drag("Reset note pitch");
                 m_project->notifyEdited();
                 return;
             }

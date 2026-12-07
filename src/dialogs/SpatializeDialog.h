@@ -7,12 +7,17 @@
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
+class QButtonGroup;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QGroupBox;
 class QLabel;
+class QPushButton;
+class QTimer;
 class Session;
+class SpatMetersView;
+class SpatRoomView;
 
 // Spatialize to Surround (after AudiForm 2's spatialize_ui.rs): a stereo
 // (or mono) file put into a room the way a 3D Space session places a
@@ -24,8 +29,12 @@ class Session;
 // frequencies (the crossover, LFE Copy or Split, the LFE send); Height
 // (direct and ambient height, the centre kept out of the heights); Tone
 // (rear and height highs). Written back with one channel per speaker of
-// the layout; Undo takes them away. Preview plays the result folded back
-// to stereo; Reset goes back to upstream's start.
+// the layout; Undo takes them away. Above the settings, upstream's room
+// from above (the speakers glowing with how much each plays, the spot to
+// drag) and a meter per speaker with how faithful the stereo fold is,
+// measured on a thread once the settings rest, while the window is open.
+// Preview plays up to 12 seconds as the Source, the Upmix (on headphones)
+// or the Fold, switching in place; Reset goes back to upstream's start.
 class SpatializeDialog : public QDialog {
     Q_OBJECT
 public:
@@ -35,6 +44,17 @@ public:
     // Back to upstream's start: front centre, Place Elements at 75%, every
     // upmix choice off.
     void reset();
+    // --- p2-spat: what Preview plays: 0 Source, 1 Upmix, 2 Fold.
+    int hear() const;
+    void setHear(int h);
+    // One tick of the meters (the timer's, while the window shows).
+    void tick();
+    ~SpatializeDialog() override;
+
+protected:
+    void showEvent(QShowEvent *e) override;
+    void hideEvent(QHideEvent *e) override;
+    // --- end p2-spat
 
 private:
     af2::SpotInfo spot() const;
@@ -51,4 +71,16 @@ private:
     QWidget *m_lfeRow, *m_topRow, *m_heightRow, *m_diffusionRow;
     QLabel *m_note;
     bool m_linking = false;
+    // --- p2-spat
+    void preview(double at);
+    void showReading();
+    rust::Box<af2::SpatMeters> m_meters;
+    SpatRoomView *m_room = nullptr;
+    SpatMetersView *m_meterBars = nullptr;
+    QLabel *m_fold = nullptr;
+    QButtonGroup *m_hear = nullptr;
+    QPushButton *m_preview = nullptr, *m_apply = nullptr;
+    QTimer *m_timer = nullptr;
+    bool m_previewing = false;
+    // --- end p2-spat
 };

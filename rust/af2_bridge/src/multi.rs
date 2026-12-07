@@ -892,13 +892,13 @@ impl Editor {
     }
 
     pub(crate) fn mt_set_clip_muted(&mut self, clip: u64, on: bool) -> bool {
-        let label = if on { "Mute clip" } else { "Unmute clip" };
+        let label = "Mute clip"; // upstream's, either way
         let ok = self.project_mut().is_some_and(|p| p.edit_clip(clip, label, |c| c.muted = on));
         self.mt_edited(ok)
     }
 
     pub(crate) fn mt_set_clip_locked(&mut self, clip: u64, on: bool) -> bool {
-        let label = if on { "Lock position" } else { "Unlock position" };
+        let label = "Lock clip"; // upstream's, either way
         self.project_mut().is_some_and(|p| p.edit_clip(clip, label, |c| c.props.locked = on))
     }
 
@@ -911,7 +911,7 @@ impl Editor {
 
     pub(crate) fn mt_rename_clip(&mut self, clip: u64, name: &str) -> bool {
         self.project_mut()
-            .is_some_and(|p| p.edit_clip(clip, "Rename clip", |c| c.name = name.to_owned()))
+            .is_some_and(|p| p.edit_clip(clip, "Clip properties", |c| c.name = name.to_owned()))
     }
 
     /// The open file a clip plays, or -1.
@@ -949,7 +949,7 @@ impl Editor {
 
     pub(crate) fn mt_rename_track(&mut self, track: u64, name: &str) -> bool {
         self.project_mut()
-            .is_some_and(|p| p.edit_track(track, "Rename track", |t| t.name = name.to_owned()))
+            .is_some_and(|p| p.edit_track(track, "Track settings", |t| t.name = name.to_owned()))
     }
 
     pub(crate) fn mt_set_track_color(&mut self, track: u64, color: u32) -> bool {
@@ -1107,7 +1107,7 @@ impl Editor {
 
     pub(crate) fn mt_remove_marker(&mut self, index: u32) -> bool {
         self.project_mut().is_some_and(|p| {
-            p.edit_markers("Remove marker", |ms| {
+            p.edit_markers("Edit markers", |ms| {
                 if (index as usize) < ms.len() {
                     ms.remove(index as usize);
                 }

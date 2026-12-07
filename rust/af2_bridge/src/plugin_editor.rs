@@ -590,6 +590,45 @@ mod tests {
         assert!((value(&e) - 0.9).abs() < 1e-6);
     }
 
+    // --- p2-plug
+    /// A native plug-in as a track's instrument: its window is rack kind 4
+    /// (the track's one slot), panel and controls as a chain slot's.
+    #[test]
+    fn an_instrument_has_a_panel_and_its_moves_are_kept() {
+        let lib = add_drive();
+        let effect = af2_native::effect_id(lib.id());
+        let mut e = crate::new_editor_for_tests();
+        e.set_multitrack(true);
+        let t = e.mt_add_midi_track();
+        assert!(e.mt_set_instrument_plugin(t, &effect));
+        let k = crate::racks::INSTRUMENT;
+        assert_eq!(e.rack_slots(k, t).len(), 1);
+        assert!(e.rack_slot(k, t, 1).is_none());
+        assert!(e.pe_showing(k, t, 0));
+        let f = e.pe_draw(k, t, 0, &input(0, -10.0, -10.0, 0.0));
+        assert!(f.ok, "{}", f.failure);
+        assert!(!f.ops.is_empty());
+        let face = e.rack_plugin_face(k, t, 0);
+        assert!(face.native && face.run == 0 && !face.params.is_empty());
+        let id = face.params[0].id;
+        let steps = e.mt_history_labels().len();
+        assert!(e.rack_plugin_set_param(k, t, 0, id, 0.75));
+        assert_eq!(e.mt_history_labels().len(), steps + 1, "one undo step");
+        assert!((e.rack_plugin_face(k, t, 0).params[0].value - 0.75).abs() < 1e-6);
+        assert!(e.mt_undo_label().contains(&fx_name(&effect)), "{}", e.mt_undo_label());
+        assert!(e.mt_undo());
+        assert!((e.rack_plugin_face(k, t, 0).params[0].value - 0.75).abs() > 1e-6);
+        // No bypass for an instrument.
+        assert!(!e.rack_set_bypass(k, t, 0, true));
+        assert!(e.rack_plugin_reload(k, t, 0));
+        e.pe_forget(k, t, 0);
+    }
+
+    fn fx_name(effect: &str) -> String {
+        af2_appcore::fx::name(effect)
+    }
+    // --- end p2-plug
+
     #[test]
     fn text_widths_follow_the_fonts() {
         let mut w = vec![50.0; 190];

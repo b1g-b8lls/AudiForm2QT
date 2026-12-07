@@ -642,7 +642,7 @@ RackPanel::RackPanel(Session *session, Project *project, QWidget *parent)
         connect(k, &QAbstractSlider::valueChanged, this, [this, k] { setRack(k->isSliderDown()); });
         connect(k, &QAbstractSlider::sliderReleased, this, [this] {
             if (m_kind != 3)
-                m_project->endGesture(tr("Rack levels"));
+                m_project->endGesture(QStringLiteral("Rack levels"));
         });
     }
     connect(m_mix, &QSlider::sliderPressed, this, [this] {
@@ -655,7 +655,7 @@ RackPanel::RackPanel(Session *session, Project *project, QWidget *parent)
     });
     connect(m_mix, &QSlider::sliderReleased, this, [this] {
         if (m_kind != 3)
-            m_project->endGesture(tr("Rack levels"));
+            m_project->endGesture(QStringLiteral("Rack levels"));
     });
     connect(m_power, &QToolButton::clicked, this, [this] { setRack(false); });
     connect(m_apply, &QPushButton::clicked, m_session, &Session::applyFileRack);
@@ -936,7 +936,7 @@ void RackPanel::setRack(bool live) {
         m_project->beginLive();
     m_session->editor().rack_set_rack(static_cast<uint8_t>(m_kind), m_id, r);
     if (session && !live)
-        m_project->endGesture(tr("Rack levels"));
+        m_project->endGesture(QStringLiteral("Rack levels"));
     else if (session)
         m_project->notifyLive();
     else

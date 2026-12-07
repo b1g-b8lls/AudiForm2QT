@@ -270,10 +270,14 @@ impl Project {
         let idx: Vec<usize> = if idx.is_empty() { (0..n).collect() } else { idx.to_vec() };
         let mut rng = ops::Rng::from_time();
         let label = match tool {
-            0..=2 => "Velocity",
-            3 | 4 => "Note pan",
-            5 | 6 => "Note tuning",
-            7 => "Note channel",
+            0 => "Set velocity",
+            1 => "Scale velocity",
+            2 => "Randomize velocity",
+            3 => "Set pan",
+            4 => "Randomize pan",
+            5 => "Set note pitch",
+            6 => "Randomize note pitch",
+            7 => "Set channel",
             _ => "Humanize",
         };
         self.edit_notes(clip, label, |notes| match tool {
@@ -383,7 +387,7 @@ impl Project {
         let replace = imp.has_tempo && !self.session.tempo.has_changes();
         let before = self.session.clone();
         let ids = af2_interop::smf::add_to_session(&mut self.session, &imp, replace);
-        self.commit("Import MIDI", before);
+        self.commit("Import MIDI File", before);
         Ok(ids.len())
     }
 
@@ -429,7 +433,7 @@ mod tests {
         p.drag_move(3.3, Some(1), Default::default());
         p.end_drag("");
         assert_eq!(p.midi_clip(c).unwrap().start, 6.0);
-        assert_eq!(p.undo_label(), Some("Move MIDI clip"));
+        assert_eq!(p.undo_label(), Some("Move clip"));
         // Not onto the audio track.
         p.begin_move(c, 3.1, false);
         p.drag_move(3.1, Some(0), Default::default());

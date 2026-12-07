@@ -43,6 +43,9 @@ public:
     // How many frames were drawn, and the operations of the last (tests).
     int frames() const { return m_frames; }
     int lastOps() const { return m_lastOps; }
+    // --- p2-plug: the input flags of the last frame (tests)
+    quint32 lastFlags() const { return m_lastFlags; }
+    // --- end p2-plug
 
     // Draws a display list mapped by `o` + `s` * point (tests use it too);
     // pictures uploaded go to `images`.
@@ -61,6 +64,12 @@ protected:
     void wheelEvent(QWheelEvent *) override;
     void leaveEvent(QEvent *) override;
     bool event(QEvent *) override;
+    // --- p2-plug: the keys the plug-in hears (upstream gives it Shift,
+    // Ctrl, Alt and Command each frame, wherever the keyboard focus is;
+    // every key also goes on to the app's shortcuts)
+    bool eventFilter(QObject *, QEvent *) override;
+    void enterEvent(QEnterEvent *) override;
+    // --- end p2-plug
 
 private:
     af2::PeInput input();
@@ -79,6 +88,7 @@ private:
     rust::Vec<float> m_widths;
     bool m_failed = false;
     int m_frames = 0, m_lastOps = 0;
+    quint32 m_lastFlags = 0; // --- p2-plug
 
     // The pointer this frame.
     QPointF m_pointer{-1, -1};

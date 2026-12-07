@@ -95,6 +95,10 @@ pub struct FileRacks {
 /// Rack targets as the C++ side names them: 0 a track (id), 1 the master,
 /// 2 a clip (id), 3 the open file's.
 const FILE: u8 = 3;
+// --- p2-plug: 4 a MIDI track's (id) instrument plug-in, as a rack of one
+// slot (its window: upstream native_plugins::windows, To::Instrument)
+pub(crate) const INSTRUMENT: u8 = 4;
+// --- end p2-plug
 
 fn owner(kind: u8, id: u64) -> Option<RackOwner> {
     Some(match kind {
@@ -389,9 +393,29 @@ impl Editor {
             self.file_rack_changed();
             return true;
         }
+        // --- p2-plug: the instrument's settings (one undo step, named
+        // after the plug-in as upstream's commit_live)
+        if kind == INSTRUMENT {
+            if slot != 0 {
+                return false;
+            }
+            let Some(s) = self.rack_slot(kind, id, 0) else { return false };
+            let label = fx::name(&s.effect);
+            let ok = self.multi.project.as_mut().is_some_and(|p| {
+                p.edit_track(id, &label, |t| {
+                    if let Some(s) = t.instrument_plugin.as_mut() {
+                        s.data = value;
+                    }
+                })
+            });
+            return self.mt_edited(ok);
+        }
+        // --- end p2-plug
         let Some(o) = owner(kind, id) else { return false };
+        // Named after the effect, as upstream's fx window commits.
+        let label = self.rack_slot(kind, id, slot).map_or_else(String::new, |s| fx::name(&s.effect));
         let ok = self.multi.project.as_mut().is_some_and(|p| {
-            p.edit_chain(o, "Effect file", |c, _| {
+            p.edit_chain(o, &label, |c, _| {
                 if let Some(s) = c.get_mut(slot as usize) {
                     s.data = value;
                 }
@@ -405,6 +429,14 @@ impl Editor {
         if kind == FILE {
             return self.file_rack().and_then(|(c, _)| c.get(slot as usize).cloned());
         }
+        // --- p2-plug
+        if kind == INSTRUMENT {
+            let p = self.multi.project.as_ref()?;
+            return (slot == 0)
+                .then(|| p.session.tracks.iter().find(|t| t.id == id)?.instrument_plugin.clone())
+                .flatten();
+        }
+        // --- end p2-plug
         let p = self.multi.project.as_ref()?;
         p.chain(owner(kind, id)?).and_then(|(c, _)| c.get(slot as usize).cloned())
     }
@@ -413,6 +445,11 @@ impl Editor {
         if kind == FILE {
             return self.file_rack().map(|(c, _)| c.iter().map(slot_info).collect()).unwrap_or_default();
         }
+        // --- p2-plug
+        if kind == INSTRUMENT {
+            return self.rack_slot(kind, id, 0).iter().map(slot_info).collect();
+        }
+        // --- end p2-plug
         let (Some(p), Some(r)) = (self.multi.project.as_ref(), owner(kind, id)) else {
             return Vec::new();
         };
@@ -613,7 +650,7 @@ impl Editor {
         let Some(b) = af2_appcore::rack_presets::all().into_iter().nth(index as usize) else {
             return false;
         };
-        self.rack_set_chain(kind, id, b.chain, &format!("Rack preset {}", b.name))
+        self.rack_set_chain(kind, id, b.chain, "Rack preset")
     }
 
     /// The rack's chain as it is (None: no such rack).
@@ -642,7 +679,7 @@ impl Editor {
             return false;
         }
         place(&mut chain, Some((slot, row as usize)));
-        self.rack_set_chain(kind, id, chain, "Move effect")
+        self.rack_set_chain(kind, id, chain, "Effects rack")
     }
 
     pub(crate) fn rack_add_at(&mut self, kind: u8, id: u64, effect: &str, row: u32, replace: bool) -> i32 {
@@ -664,7 +701,7 @@ impl Editor {
         let new_i = chain.len() - 1;
         let order = place(&mut chain, Some((new_i, row)));
         let at = order.iter().position(|&o| o == new_i).map_or(-1, |i| i as i32);
-        let label = if replaced.is_some() { "Replace effect" } else { "Add effect" };
+        let label = if replaced.is_some() { "Effects rack" } else { "Add effect" };
         if self.rack_set_chain(kind, id, chain, label) {
             at
         } else {

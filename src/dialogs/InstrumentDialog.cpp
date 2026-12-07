@@ -1026,7 +1026,7 @@ void InstrumentDialog::edit(const QString &key, const QString &value, bool final
     refreshDrawings();
     if (final) {
         m_gesture = false;
-        if (ed.mt_end_drag("Synth settings"))
+        if (ed.mt_end_drag("Synth"))
             m_project->notifyEdited();
     }
 }
@@ -1040,7 +1040,7 @@ void InstrumentDialog::editDrum(int part, float level, float tune, bool final) {
     ed.mt_set_drum_part(m_track, static_cast<uint32_t>(part), level, tune);
     if (final) {
         m_gesture = false;
-        if (ed.mt_end_drag("Drum kit settings"))
+        if (ed.mt_end_drag("Drum Pieces"))
             m_project->notifyEdited();
     }
 }

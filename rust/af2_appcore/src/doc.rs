@@ -500,7 +500,7 @@ impl Doc {
         };
         let mut b = (*self.buf).clone();
         b.insert(at, &AudioBuffer::new(self.buf.rate, self.channels(), n));
-        self.set_buffer_moving("Insert Silence", b, Range::new(at, at), n);
+        self.set_buffer_moving("Insert silence", b, Range::new(at, at), n);
         self.set_selection(self.secs(at), self.secs(at + n));
         true
     }
@@ -984,13 +984,13 @@ mod tests {
         d.set_selection(0.0, 0.1);
         d.silence();
         d.insert_silence(0.1);
-        assert_eq!(d.history_labels(), vec!["Silence", "Insert Silence"]);
+        assert_eq!(d.history_labels(), vec!["Silence", "Insert silence"]);
         d.undo();
         d.undo();
-        assert_eq!(d.redo_labels(), vec!["Silence", "Insert Silence"]);
+        assert_eq!(d.redo_labels(), vec!["Silence", "Insert silence"]);
         d.redo();
         assert_eq!(d.history_labels(), vec!["Silence"]);
-        assert_eq!(d.redo_labels(), vec!["Insert Silence"]);
+        assert_eq!(d.redo_labels(), vec!["Insert silence"]);
         d.set_selection(0.0, 0.1);
         d.silence();
         assert!(d.redo_labels().is_empty());

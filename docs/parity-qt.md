@@ -367,12 +367,42 @@ Features upstream had that the port had not carried over, all in now:
   as an .audfrm in `<data>/templates`, upstream's place and format; File ›
   New Session from Template lists them ("No templates yet: ...", Open
   Templates Folder), as does the New Session dialog <!-- p2-tmpl -->
+- ✅ **Native plug-in panels and instruments** (`plugin_editor.rs`,
+  `native_plugins.rs` windows, `instruments.rs` open_editor): a panel's
+  meshes are shaded as egui's (each corner its colour, blended across the
+  triangle); the panel hears Shift / Ctrl / Alt / Command going down and
+  up while the pointer is over it, wherever the focus is, and every key
+  still goes on to the app's shortcuts (upstream gives plug-ins no other
+  keys); a native instrument opens AudiForm's window from the track
+  header's instrument button, the Inspector and Show Instrument Window:
+  its own panel (Generic Controls beside it) or its controls, one window
+  per track, reloading a crashed one first <!-- p2-plug -->
+- ✅ **Spatialize to Surround's room and meters, Source / Upmix / Fold**
+  (`spatialize_ui.rs` room, meters, play_preview): the room from above
+  with each speaker glowing by its level and the spot to drag, a meter per
+  speaker and how faithful the stereo fold is, measured on a thread once
+  the settings rest, only while the window is open; Preview plays up to 12
+  seconds as the Source, the Upmix on headphones or the Fold, switching in
+  place <!-- p2-spat -->
+- ✅ **Frequency scale in Hertz or Notes** (`waveform.rs` spectral menu,
+  zoom.rs ticks): Hertz / Notes in the spectral display's right-click menu
+  after the frequency zooms; Notes labels the scale by note name (every C,
+  every note once there is room) under a "Note" heading; kept for the run
+  of the program, as upstream <!-- p2-spat -->
+- ✅ **Return to Start on Stop, Pause** (`transport.rs` stop_position,
+  `state.rs` play / finish / toggle_pause): Stop, playback running to its
+  end and stopping a recording onto tracks go back to where playback began
+  (its start marker), kept through a restart while playing and Loop
+  toggled; Pause holds the playhead and the start marker, Pause or Play
+  continues, Stop while paused ends there; in the Waveform editor and the
+  Multitrack <!-- p2-trans -->
+- ✅ **Punch-in on the default input** falls back to the sound server's own
+  devices as starting a recording does (Linux) <!-- p2-trans -->
+- ✅ **Undo names** as upstream's (wording and capitals), translated in the
+  Edit menu as in the History panel <!-- p2-trans -->
 - Still differs: OTIO export is its own menu item; no dragging a set-aside
   session out of the Files panel as a clip; the Inspector has no File info
-  section; native instruments have no window; Spatialize has no live
-  analysis or Source / Upmix / Fold listening; plug-in panels shade meshes
-  flat and get no key events; the frequency scale has no Hertz / Notes
-  switch; the marker theme's lane art; the Visualizer's Theme colours don't
+  section; the marker theme's lane art; the Visualizer's Theme colours don't
   take the user's Phase Wheel colours; VST3/VST2/CLAP still load on Windows
   only, as upstream
 

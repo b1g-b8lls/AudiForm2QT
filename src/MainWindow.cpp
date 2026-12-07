@@ -775,7 +775,8 @@ void MainWindow::buildEffectsMenu() {
     for (const auto &[name, action] : kSpecEdits) {
         const QString label = tr(name);
         const int a = action;
-        m_specActions << menuAction(spec, label, {}, s, [s, a, label] { s->runSpectral(a, label); });
+        const QString undo = QString::fromLatin1(name); // --- p2-trans: the undo label in English, translated where shown
+        m_specActions << menuAction(spec, label, {}, s, [s, a, undo] { s->runSpectral(a, undo); });
     }
     for (QAction *a : std::as_const(m_specActions))
         a->setToolTip(tr("Make a spectral selection first (Box, Lasso or Brush Select)"));
@@ -830,25 +831,21 @@ void MainWindow::buildTransportMenu() {
         m_session->togglePlay();
     });
     m_stopAction = m->addAction(Chrome::icon(Chrome::Glyph::Stop), tr("S&top"), this, [this] {
-        if (m_session->isPlaying() || m_session->isRecording())
+        if (m_session->isPlaying() || m_session->isRecording() || m_session->isPaused()) // --- p2-trans: paused too
             m_session->stop();
     });
     m_stopAction->setObjectName("Stop");
+    // --- p2-trans: upstream's toggle_pause: the playhead and start marker
+    // stay; Pause or Play continues. Lit while paused.
     m_pauseAction = m->addAction(Chrome::icon(Chrome::Glyph::Pause), tr("P&ause"), this, [this] {
-        // Stops where playback reached (whatever Stop is set to), or goes on.
-        if (m_session->isRecording()) // --- bugs-transport: as upstream, not while recording
-            return;
-        if (!m_session->isPlaying()) {
-            m_session->play();
-            return;
-        }
-        const double reached = m_session->position();
-        m_session->stop();
-        if (m_session->isMultitrack())
-            m_project->setCursor(reached);
-        else
-            m_session->setCursor(std::clamp(reached, 0.0, m_session->duration()));
+        m_session->togglePause();
+        m_pauseAction->setChecked(m_session->isPaused());
     });
+    m_pauseAction->setCheckable(true);
+    m_pauseAction->setToolTip(tr("Pause: the playhead and start marker stay; Pause or Play continues"));
+    connect(m_session, &Session::playingChanged, m_pauseAction,
+            [this] { m_pauseAction->setChecked(m_session->isPaused()); });
+    // --- end p2-trans
     m_pauseAction->setObjectName("Pause");
     m_recordAction = m->addAction(Chrome::icon(Chrome::Glyph::Record), tr("&Record"));
     m_recordAction->setObjectName("Record");
@@ -2033,9 +2030,9 @@ void MainWindow::updateActions() {
     if (m_session->isMultitrack()) {
         const bool clips = !m_project->selectedClips().isEmpty();
         m_undoAction->setEnabled(m_session->canUndo());
-        m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(m_session->undoLabel()) : tr("&Undo"));
+        m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(tr(m_session->undoLabel().toUtf8().constData())) : tr("&Undo")); // --- p2-trans: the label translated, as upstream's
         m_redoAction->setEnabled(m_session->canRedo());
-        m_redoAction->setText(m_session->canRedo() ? tr("&Redo %1").arg(m_session->redoLabel()) : tr("&Redo"));
+        m_redoAction->setText(m_session->canRedo() ? tr("&Redo %1").arg(tr(m_session->redoLabel().toUtf8().constData())) : tr("&Redo")); // --- p2-trans: the label translated, as upstream's
         for (QAction *a : {m_cutAction, m_copyAction, m_deleteAction})
             a->setEnabled(clips);
         m_pasteAction->setEnabled(m_project->hasClipboard());
@@ -2052,9 +2049,9 @@ void MainWindow::updateActions() {
         a->setEnabled(loaded);
     m_saveSelectionAction->setEnabled(sel);
     m_undoAction->setEnabled(m_session->canUndo());
-    m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(m_session->undoLabel()) : tr("&Undo"));
+    m_undoAction->setText(m_session->canUndo() ? tr("&Undo %1").arg(tr(m_session->undoLabel().toUtf8().constData())) : tr("&Undo")); // --- p2-trans: the label translated, as upstream's
     m_redoAction->setEnabled(m_session->canRedo());
-    m_redoAction->setText(m_session->canRedo() ? tr("&Redo %1").arg(m_session->redoLabel()) : tr("&Redo"));
+    m_redoAction->setText(m_session->canRedo() ? tr("&Redo %1").arg(tr(m_session->redoLabel().toUtf8().constData())) : tr("&Redo")); // --- p2-trans: the label translated, as upstream's
     for (QAction *a : {m_cutAction, m_copyAction, m_deleteAction, m_cropAction, m_silenceAction, m_zoomSelAction})
         a->setEnabled(sel);
     m_pasteAction->setEnabled(loaded && m_session->hasClipboard());

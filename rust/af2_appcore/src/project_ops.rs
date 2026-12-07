@@ -44,6 +44,11 @@ pub fn lanes_of(s: &Session, owner: impl Into<LaneOwner>) -> Option<&Vec<Lane>> 
     }
 }
 
+/// A clip's own lanes (upstream labels their steps "Clip Automation").
+fn is_clip(owner: impl Into<LaneOwner>) -> bool {
+    matches!(owner.into(), LaneOwner::Clip(_))
+}
+
 pub fn lanes_of_mut(s: &mut Session, owner: impl Into<LaneOwner>) -> Option<&mut Vec<Lane>> {
     match owner.into() {
         LaneOwner::Master => Some(&mut s.master_lanes),
@@ -132,7 +137,7 @@ impl Project {
         if dt.abs() < 1e-12 {
             return false;
         }
-        self.edit("Nudge", |s| {
+        self.edit(if ids.len() > 1 { "Nudge clips" } else { "Nudge clip" }, |s| {
             for id in &ids {
                 if let Some((ti, ci)) = s.find_clip(*id) {
                     let c = &mut s.tracks[ti].clips[ci];
@@ -192,8 +197,8 @@ impl Project {
         let label = match (fade_in, on) {
             (true, true) => "Fade in",
             (false, true) => "Fade out",
-            (true, false) => "Remove fade in",
-            (false, false) => "Remove fade out",
+            (true, false) => "Fade in",
+            (false, false) => "Fade out",
         };
         self.edit_clip(clip, label, |c| {
             let len = if on { (c.length / 4.0).min(1.0) } else { 0.0 };
@@ -243,7 +248,14 @@ impl Project {
     /// Shows a track's lanes over its clips (adding a Volume lane when it
     /// has none).
     pub fn show_lanes(&mut self, track: TrackId, on: bool) -> bool {
-        self.edit_track(track, if on { "Show lanes" } else { "Hide lanes" }, |t| {
+        // Upstream's toggle_lanes: a track with no lane gets a Volume lane.
+        let none = self.session.tracks.iter().any(|t| t.id == track && t.lanes.is_empty());
+        let label = match (on, none) {
+            (true, true) => "Add Automation Lane",
+            (true, false) => "Show Lanes",
+            _ => "Hide Lanes",
+        };
+        self.edit_track(track, label, |t| {
             t.show_lanes = on;
             if on && t.lanes.is_empty() {
                 t.lanes.push(Lane::new(LaneTarget::Volume));
@@ -258,7 +270,7 @@ impl Project {
             return Some(i);
         }
         let mut index = None;
-        self.edit("Add lane", |s| {
+        self.edit("Add Automation Lane", |s| {
             if let Some(ls) = lanes_of_mut(s, owner) {
                 ls.push(Lane::new(target));
                 index = Some(ls.len() - 1);
@@ -273,7 +285,8 @@ impl Project {
     }
 
     pub fn remove_lane(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize) -> bool {
-        self.edit("Remove lane", |s| {
+        let label = if is_clip(owner) { "Remove Clip Automation" } else { "Remove lane" };
+        self.edit(label, |s| {
             if let Some(ls) = lanes_of_mut(s, owner) {
                 if lane < ls.len() {
                     ls.remove(lane);
@@ -296,7 +309,8 @@ impl Project {
         let range = lanes_of(&self.session, owner)
             .and_then(|ls| ls.get(lane))
             .map(|l| lane_range(&self.session, owner, &l.target));
-        self.edit("Add point", |s| {
+        let label = if is_clip(owner) { "Add Clip Automation Point" } else { "Add Automation Point" };
+        self.edit(label, |s| {
             if let Some(l) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)) {
                 let (lo, hi) = range.unwrap_or((0.0, 1.0));
                 let p = LanePoint { time: t.max(0.0), value: v.clamp(lo, hi), curve: Curve::Linear };
@@ -334,7 +348,8 @@ impl Project {
     }
 
     pub fn delete_point(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize, index: usize) -> bool {
-        self.edit("Delete point", |s| {
+        let label = if is_clip(owner) { "Remove Clip Automation Point" } else { "Remove Automation Point" };
+        self.edit(label, |s| {
             if let Some(l) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)) {
                 if index < l.points.len() {
                     l.points.remove(index);
@@ -344,7 +359,8 @@ impl Project {
     }
 
     pub fn set_point_curve(&mut self, owner: impl Into<LaneOwner> + Copy, lane: usize, index: usize, curve: Curve) -> bool {
-        self.edit("Point curve", |s| {
+        let label = if is_clip(owner) { "Edit Clip Automation" } else { "Edit Automation" };
+        self.edit(label, |s| {
             if let Some(p) = lanes_of_mut(s, owner).and_then(|ls| ls.get_mut(lane)).and_then(|l| l.points.get_mut(index)) {
                 p.curve = curve;
             }
@@ -424,7 +440,7 @@ impl Project {
     }
 
     pub fn remove_effect(&mut self, r: RackOwner, i: usize) -> bool {
-        self.edit_chain(r, "Remove effect", |c, _| {
+        self.edit_chain(r, "Effects rack", |c, _| {
             if i < c.len() {
                 c.remove(i);
             }
@@ -432,7 +448,7 @@ impl Project {
     }
 
     pub fn move_effect(&mut self, r: RackOwner, from: usize, to: usize) -> bool {
-        self.edit_chain(r, "Move effect", |c, _| {
+        self.edit_chain(r, "Effects rack", |c, _| {
             if from < c.len() && to < c.len() {
                 let s = c.remove(from);
                 c.insert(to, s);
@@ -441,7 +457,7 @@ impl Project {
     }
 
     pub fn set_effect_bypass(&mut self, r: RackOwner, i: usize, off: bool) -> bool {
-        self.edit_chain(r, if off { "Effect off" } else { "Effect on" }, |c, _| {
+        self.edit_chain(r, "Bypass", |c, _| {
             if let Some(s) = c.get_mut(i) {
                 s.bypass = off;
             }

@@ -304,6 +304,7 @@ private Q_SLOTS:
         QSettings().remove("favorites");
         QSettings().remove("shortcuts");
         QSettings().remove("workspace");
+        Prefs::instance()->notify(); // --- p2-trans: and forget the ones read (Return to Start on Stop leaked on)
         // Visual effects at Full: Auto would choose Lite partway through a
         // busy run (and the settings just removed are read afresh).
         Prefs::setVisualsMode(Prefs::VisualsFull);
@@ -1491,9 +1492,9 @@ private Q_SLOTS:
         QCOMPARE(ls[0].points.size(), 1);
         QVERIFY2(std::abs(ls[0].points[0].x() - 6.0) < 0.05, qPrintable(QString::number(ls[0].points[0].x())));
         QVERIFY2(std::abs(ls[0].points[0].y() + 30.0) < 2.0, qPrintable(QString::number(ls[0].points[0].y())));
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Move point"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Move Automation Point"));
         QCOMPARE(s()->undoLabels().mid(s()->undoLabels().size() - 3),
-                 QStringList({"Show lanes", "Add point", "Move point"}));
+                 QStringList({"Add Automation Lane", "Add Automation Point", "Move Automation Point"}));
         // A second point on the line, then a double-click deletes it.
         const double y1 = MultitrackView::valueToY(area, ls[0], -30.0);
         const QPoint b(static_cast<int>(lanes()->timeToX(8.0)), static_cast<int>(std::lround(y1)));
@@ -1545,7 +1546,7 @@ private Q_SLOTS:
         QVERIFY(std::abs(pr()->clips()[0].start - (1.0 + px)) < 1e-6);
         key(Qt::Key_Comma, Qt::AltModifier | Qt::ShiftModifier);
         QVERIFY(std::abs(pr()->clips()[0].start - (1.0 - 4 * px)) < 1e-6);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Nudge"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Nudge clip"));
         // Ripple delete: the later clip moves back by the deleted one's length.
         s()->undo();
         s()->undo();
@@ -1698,7 +1699,7 @@ private Q_SLOTS:
         QCOMPARE(s()->undoLabel(), QStringLiteral("Add effect"));
         EffectDialog slot(s(), pr(), 0, t0, 0, m_win);
         Q_EMIT slot.findChild<Fx::Dial *>()->edited(-6.0, true);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Effect settings"));
+        QCOMPARE(s()->undoLabel(), QString::fromUtf8(af2::fx_name("af.gain").c_str())); // named after the effect
         // The mix goes through it.
         const QString mix = m_dir.filePath("racked.wav");
         QString error;
@@ -1750,11 +1751,11 @@ private Q_SLOTS:
         QCOMPARE(rack->slotGrid()->rows()[4].slot, 1);
         // Picked on a filled row: in place of what is there, one step.
         QCOMPARE(rack->addEffectAt("af.reverb", 3, true, false), 0);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Replace effect"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Effects rack"));
         QCOMPARE(rack->slotCount(), 2);
         // Dragged to the top: the slot moves, the rest keep their rows.
         Q_EMIT rack->slotGrid()->moveRequested(1, 0);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Move effect"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Effects rack"));
         QCOMPARE(rack->slotGrid()->rows()[0].slot, 0);
         QCOMPARE(rack->slotGrid()->rows()[3].slot, 1);
         // The power switch.
@@ -1929,12 +1930,12 @@ private Q_SLOTS:
         const QRectF r = g->noteRect(g->notes()[0]);
         drag(g, QPointF(r.right() - 1, r.center().y()).toPoint(), QPointF(g->beatToX(3.0), r.center().y()).toPoint());
         QCOMPARE(g->notes()[0].length, 1.0);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Stretch note"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Edit notes"));
         // The clip draws in the Multitrack, and the velocity lane sets velocity.
         const int y = g->height() - 10;
         drag(g, QPoint(static_cast<int>(g->beatToX(2.0)), y), QPoint(static_cast<int>(g->beatToX(2.0)), y));
         QVERIFY(g->notes()[0].velocity < 30);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Velocity"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Edit notes"));
         // Right-click deletes; undo brings it back.
         QTest::mouseClick(g, Qt::RightButton, {}, pt(2.5, 62));
         QVERIFY(g->notes().isEmpty());
@@ -2371,13 +2372,13 @@ private Q_SLOTS:
         const int x = static_cast<int>(g->beatToX(1.0));
         drag(g, QPoint(x, g->height() - PianoGrid::kLaneH + 6), QPoint(x, g->height() - PianoGrid::kLaneH + 6));
         QVERIFY(g->notes()[0].pan > 0.5f);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Note pan"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Edit notes"));
         // A controller lane: the mod wheel drawn across.
         roll->setLane(1);
         const int y = g->height() - 20;
         drag(g, QPoint(x, y), QPoint(static_cast<int>(g->beatToX(2.0)), y));
         QVERIFY(!s()->editor().mt_midi_controls(roll->clip(), 1).empty());
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Controller"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Edit notes"));
         // A drum kit: the keys are named by the drums (and wider).
         QVERIFY(!g->drums());
         QVERIFY(s()->editor().mt_set_drum_kit(midi, 0));
@@ -2435,7 +2436,7 @@ private Q_SLOTS:
         }
         QVERIFY(num("cut") > cut0);
         QCOMPARE(cut->value(), num("cut"));
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Synth settings"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Synth"));
         // A drag up on the resonance: higher, the whole drag one step.
         auto *res = dlg.findChild<Fx::Dial *>("Synth_res");
         const double res0 = num("res");
@@ -2527,7 +2528,7 @@ private Q_SLOTS:
         cut->setValue(1200);
         Q_EMIT cut->edited(1200, true); // as the dial does when let go
         QCOMPARE(std::stod(std::string(s()->editor().mt_synth_get(midi, "cut"))), 1200.0);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Synth settings"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Synth"));
         // The second oscillator's wave as its stepped switch shows it.
         auto o2wave = [&dlg] {
             const QStringList waves{"", "Sine", "Triangle", "Saw", "Square", "Pulse"};
@@ -2543,7 +2544,7 @@ private Q_SLOTS:
         // The controls follow the undo (not only the drawings), and showing
         // it edits nothing back: no new undo step, the redo still there.
         QCOMPARE(dlg.findChild<Fx::Dial *>("Synth_o1oct")->value(), 0);
-        QCOMPARE(s()->redoLabel(), QStringLiteral("Synth settings"));
+        QCOMPARE(s()->redoLabel(), QStringLiteral("Synth"));
         const QStringList steps = s()->undoLabels();
         s()->undo(); // the second oscillator's wave
         QCOMPARE(o2wave(),
@@ -2587,7 +2588,7 @@ private Q_SLOTS:
         QVERIFY(snare);
         snare->setValue(-6);
         QCOMPARE(s()->editor().mt_drum_part(midi, 1)[0], -6.0f);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Drum kit settings"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Drum Pieces"));
         auto *snareReset = drums.findChild<QPushButton *>("DrumReset1");
         QVERIFY(snareReset && snareReset->isEnabled());
         // Undone: the box shows the level as it was, its reset greys out.
@@ -2718,7 +2719,7 @@ private Q_SLOTS:
         // The header's dial sets the volume, one undo step.
         heads->header(0)->volume()->setValue(-60);
         QCOMPARE(pr()->tracks()[0].volumeDb, -6.0f);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Volume"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Track settings"));
         // The Master's.
         auto *master = m_win->multitrack()->masterHeader()->findChild<Knob *>();
         master->setValue(-30);
@@ -2981,7 +2982,7 @@ private Q_SLOTS:
         drag(room, room->toScreen(before.x, before.y).toPoint(), room->toScreen(-0.8, -0.8).toPoint());
         const af2::SpotInfo now = s()->editor().mt_spot(t);
         QVERIFY(std::abs(now.x + 0.8) < 0.05 && std::abs(now.y + 0.8) < 0.05);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Move in the room"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Move in 3D"));
         // Height from its control.
         panel->findChild<QDoubleSpinBox *>("SpaceHeight")->setValue(0.5);
         QCOMPARE(s()->editor().mt_spot(t).z, 0.5);
@@ -3035,7 +3036,7 @@ private Q_SLOTS:
         roll->noteTool(0, 33);
         for (const PianoNote &n : g->notes())
             QCOMPARE(n.velocity, 33);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Velocity"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Set velocity"));
         // Cut takes the picked away and keeps them for Paste.
         g->setPicked({0});
         QTest::keyClick(g, Qt::Key_X, Qt::ControlModifier);
@@ -3055,7 +3056,7 @@ private Q_SLOTS:
         TrackHeader *h = m_win->multitrack()->headers()->header(1);
         h->armButton()->click();
         QVERIFY(s()->editor().mt_armed(pr()->tracks()[1].id));
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Arm track"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Arm"));
         // A track's own input, saved with the session.
         const QByteArray line("system");
         QVERIFY(s()->editor().rec_set_track_line(pr()->tracks()[1].id, rust::Str(line.constData(), line.size())));
@@ -4773,6 +4774,117 @@ private Q_SLOTS:
     }
     // --- end p2-tmpl
 
+    // --- p2-spat: Spatialize to Surround's room, meters and Source / Upmix /
+    // Fold (upstream spatialize_ui.rs); the frequency scale's Hertz / Notes
+    void p2spatMetersAndListening() {
+        SpatializeDialog dlg(s(), m_win);
+        dlg.setLayout("5.1");
+        dlg.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+        auto *fold = dlg.findChild<QLabel *>("SpatializeFold");
+        QVERIFY(fold);
+        // Measured on a thread once the settings rest.
+        QTRY_VERIFY_WITH_TIMEOUT(!fold->text().startsWith(QStringLiteral("Working out")), 10000);
+        QVERIFY2(fold->text().contains(QStringLiteral("fold")) || fold->text().startsWith(QStringLiteral("Folds")),
+                 qPrintable(fold->text()));
+        sessionsShot(&dlg, "spatialize-meters");
+        // Exact: the fold is the original.
+        auto *exact = dlg.findChild<QCheckBox *>();
+        for (QCheckBox *c : dlg.findChildren<QCheckBox *>())
+            if (c->text() == QStringLiteral("Exact"))
+                exact = c;
+        exact->setChecked(true);
+        QTRY_COMPARE_WITH_TIMEOUT(fold->text(), QStringLiteral("Folds back to the original stereo"), 10000);
+        // Dragging in the room moves the spot: the top left corner is front left.
+        auto *room = dlg.findChild<QWidget *>("SpatializeRoom");
+        QVERIFY(room);
+        QTest::mousePress(room, Qt::LeftButton, {}, QPoint(18, 18));
+        QTest::mouseRelease(room, Qt::LeftButton, {}, QPoint(18, 18));
+        QCOMPARE(dlg.findChild<QDoubleSpinBox *>("SpatializeX")->value(), -1.0);
+        QCOMPARE(dlg.findChild<QDoubleSpinBox *>("SpatializeY")->value(), 1.0);
+        // What Preview plays: Upmix to begin with, as upstream.
+        QCOMPARE(dlg.hear(), 1);
+        QVERIFY(dlg.findChild<QAbstractButton *>("SpatializeHear0")->text() == QStringLiteral("Source"));
+        QVERIFY(dlg.findChild<QAbstractButton *>("SpatializeHear2")->text() == QStringLiteral("Fold"));
+        dlg.findChild<QPushButton *>("SpatializePreview")->click();
+        qInfo("Preview %s", s()->isPlaying() ? "plays" : "has no audio device here");
+        if (s()->isPlaying()) {
+            QTest::qWait(300);
+            const double at = s()->position();
+            QVERIFY(at > 0.05);
+            // Switching carries on from the same place.
+            dlg.setHear(2);
+            QVERIFY(s()->isPlaying());
+            QVERIFY(std::abs(s()->position() - at) < 0.5);
+            dlg.setHear(0);
+            QVERIFY(s()->isPlaying());
+            // A second press stops it.
+            dlg.findChild<QPushButton *>("SpatializePreview")->click();
+            QVERIFY(!s()->isPlaying());
+        }
+        dlg.reset();
+        sessionsShot(&dlg, "spatialize-reset");
+        dlg.hide();
+        // A file of more than two channels: told why, nothing to apply.
+        SpatializeDialog first(s(), m_win);
+        first.setLayout("7.1.4");
+        QVERIFY(first.apply());
+        SpatializeDialog again(s(), m_win);
+        again.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&again));
+        QTRY_VERIFY(!again.findChild<QPushButton *>("SpatializeApply")->isEnabled());
+        QVERIFY(!again.findChild<QPushButton *>("SpatializePreview")->isEnabled());
+        bool told = false;
+        for (QLabel *l : again.findChildren<QLabel *>())
+            told |= l->text().contains(QStringLiteral("already has 12 channels"));
+        QVERIFY(told);
+        sessionsShot(&again, "spatialize-refused");
+        again.hide();
+        s()->undo();
+        QCOMPARE(s()->channels(), 2);
+    }
+
+    void p2spatFrequencyScaleNotes() {
+        af2::spectral_set_notes(false);
+        m_win->editor()->setSpectralVisible(true);
+        QApplication::processEvents();
+        SpectralView *sv = spectral();
+        const double ny = s()->rate() / 2.0;
+        auto pick = [sv](const char *name, bool checkedBefore) {
+            bool found = false;
+            QTimer::singleShot(50, sv, [name, checkedBefore, &found] {
+                auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+                QVERIFY(menu);
+                for (QAction *x : menu->actions())
+                    if (x->objectName() == QLatin1String(name)) {
+                        found = true;
+                        QCOMPARE(x->isChecked(), checkedBefore);
+                        x->trigger();
+                    }
+                menu->close();
+            });
+            const QPoint at(sv->width() / 2, sv->height() / 2);
+            QContextMenuEvent ev(QContextMenuEvent::Mouse, at, sv->mapToGlobal(at));
+            QApplication::sendEvent(sv, &ev);
+            return found;
+        };
+        // In the right-click menu after the zooms, Hertz picked to begin with.
+        QVERIFY(pick("ScaleNotes", false));
+        QVERIFY(af2::spectral_notes());
+        const rust::Vec<af2::SpecTick> ticks = af2::spectral_ticks(ny, 4, 400.0f, 16.0f);
+        QVERIFY(!ticks.empty());
+        for (const af2::SpecTick &t : ticks)
+            QVERIFY(QString::fromUtf8(t.label.data(), int(t.label.size())).startsWith(QLatin1Char('C')));
+        QTest::qWait(100);
+        shot("spectral-notes");
+        sessionsShot(sv, "spectral-notes-view");
+        // Kept for the run: the next menu has Notes picked; Hertz goes back.
+        QVERIFY(pick("ScaleHertz", false));
+        QVERIFY(!af2::spectral_notes());
+        QVERIFY(pick("ScaleHertz", true));
+    }
+    // --- end p2-spat
+
     // --- mixwin: the Inspector (inspector.rs), the Piano Roll on upstream's
     // piano_snap / drum_roll / piano_tune, Spatialize to Surround's words
     void mixwinInspector() {
@@ -4868,7 +4980,7 @@ private Q_SLOTS:
         const int mid = g->height() - PianoGrid::kLaneH / 2;
         drag(g, QPoint(x, mid), QPoint(x, g->height() - PianoGrid::kLaneH + 4));
         QVERIFY(g->notes()[0].cents > 0);
-        QCOMPARE(s()->undoLabel(), QStringLiteral("Note tuning"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Edit notes"));
         // A drum kit: the Drums view, rows named by the kit.
         QVERIFY(!roll->drumView());
         QVERIFY(s()->editor().mt_set_drum_kit(midi, 0));
@@ -5354,6 +5466,178 @@ private Q_SLOTS:
     }
     // --- end bugs-transport
 
+    // --- p2-trans: Return to Start on Stop and Pause (upstream's start marker)
+    static void p2transReturnOnStop(bool on) {
+        QSettings().setValue("prefs/returnOnStop", on);
+        Prefs::instance()->notify();
+        // Read at once into the preferences' cache: test runs of other
+        // builds share the settings file and clear it as they start.
+        QCOMPARE(Prefs::returnOnStop(), on);
+    }
+
+    // With Return to Start on Stop, Stop goes back to where playback began
+    // (not the cursor): a restart while playing (the playhead moved) and
+    // Loop toggled keep where it began. Off, Stop leaves it where it reached.
+    void returnOnStopGoesWherePlaybackBegan() {
+        p2transReturnOnStop(true);
+        if (!bugTransportPlayFrom(0.5))
+            QSKIP("no audio output here");
+        QCOMPARE(s()->startMarker(), 0.5);
+        s()->setCursor(1.5);
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() >= 1.5, qPrintable(QString::number(s()->position())));
+        s()->setLooping(true);
+        QTest::qWait(100);
+        s()->setLooping(false);
+        QTest::qWait(100);
+        QVERIFY(s()->isPlaying());
+        QCOMPARE(s()->startMarker(), 0.5);
+        m_win->findChild<QAction *>("Stop")->trigger();
+        QTRY_VERIFY(!s()->isPlaying());
+        QCOMPARE(s()->cursor(), 0.5);
+        QVERIFY(std::isnan(s()->startMarker()));
+        p2transReturnOnStop(false);
+        QVERIFY(bugTransportPlayFrom(0.5));
+        QTest::qWait(300);
+        m_win->findChild<QAction *>("Stop")->trigger();
+        QTRY_VERIFY(!s()->isPlaying());
+        QVERIFY2(s()->cursor() > 0.6, qPrintable(QString::number(s()->cursor())));
+    }
+
+    // Playback that runs to its end goes back to where it began too.
+    void returnOnStopAfterPlaybackEnds() {
+        p2transReturnOnStop(true);
+        if (!bugTransportPlayFrom(2.6))
+            QSKIP("no audio output here");
+        QTRY_VERIFY_WITH_TIMEOUT(!s()->isPlaying(), 3000);
+        QCOMPARE(s()->cursor(), 2.6);
+    }
+
+    // Pause: the playhead stays and so does where playback began; Pause
+    // (or Play) continues from the playhead; Stop while paused ends there,
+    // so Return to Start on Stop goes back to where it began.
+    void pauseKeepsWherePlaybackBegan() {
+        p2transReturnOnStop(true);
+        if (!bugTransportPlayFrom(0.4))
+            QSKIP("no audio output here");
+        auto *pause = m_win->findChild<QAction *>("Pause");
+        QTest::qWait(300);
+        pause->trigger();
+        QTRY_VERIFY(!s()->isPlaying());
+        QVERIFY(s()->isPaused());
+        QVERIFY(pause->isChecked());
+        const double held = s()->cursor();
+        QVERIFY2(held > 0.5, qPrintable(QString::number(held)));
+        QCOMPARE(s()->startMarker(), 0.4);
+        QTest::qWait(200);
+        QCOMPARE(s()->cursor(), held);
+        pause->trigger();
+        QTRY_VERIFY(s()->isPlaying());
+        QVERIFY(!s()->isPaused());
+        QVERIFY(!pause->isChecked());
+        QVERIFY2(s()->position() >= held - 0.01, qPrintable(QString::number(s()->position())));
+        QCOMPARE(s()->startMarker(), 0.4);
+        // Play (Space) continues as well.
+        pause->trigger();
+        QTRY_VERIFY(s()->isPaused());
+        const double held2 = s()->cursor();
+        s()->togglePlay();
+        QTRY_VERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() >= held2 - 0.01, qPrintable(QString::number(s()->position())));
+        pause->trigger();
+        QTRY_VERIFY(s()->isPaused());
+        QCOMPARE(s()->startMarker(), 0.4);
+        m_win->findChild<QAction *>("Stop")->trigger();
+        QCOMPARE(s()->cursor(), 0.4);
+        QVERIFY(!s()->isPaused());
+        QVERIFY(!pause->isChecked());
+        QVERIFY(std::isnan(s()->startMarker()));
+    }
+
+    // The same in the Multitrack: a restart while playing keeps where it
+    // began, Pause holds the playhead, Stop goes back.
+    void returnOnStopInTheMultitrack() {
+        p2transReturnOnStop(true);
+        multitrackWithClip();
+        pr()->setCursor(1.2);
+        s()->play();
+        QTest::qWait(150);
+        if (!s()->isPlaying())
+            QSKIP("no audio output here");
+        pr()->setCursor(2.0);
+        QTest::qWait(150);
+        QVERIFY(s()->isPlaying());
+        QCOMPARE(s()->startMarker(), 1.2);
+        auto *pause = m_win->findChild<QAction *>("Pause");
+        pause->trigger();
+        QTRY_VERIFY(s()->isPaused());
+        const double held = pr()->cursor();
+        QVERIFY2(held > 2.0, qPrintable(QString::number(held)));
+        pause->trigger();
+        QTRY_VERIFY(s()->isPlaying());
+        QVERIFY2(s()->position() >= held - 0.01, qPrintable(QString::number(s()->position())));
+        m_win->findChild<QAction *>("Stop")->trigger();
+        QTRY_VERIFY(!s()->isPlaying());
+        QCOMPARE(pr()->cursor(), 1.2);
+        // Off: where playback reached.
+        p2transReturnOnStop(false);
+        s()->play();
+        QTest::qWait(300);
+        m_win->findChild<QAction *>("Stop")->trigger();
+        QTRY_VERIFY(!s()->isPlaying());
+        QVERIFY2(pr()->cursor() > 1.3, qPrintable(QString::number(pr()->cursor())));
+    }
+
+    // Recording onto tracks plays from the playhead, where it began: Stop
+    // goes back there with Return to Start on Stop.
+    void returnOnStopAfterRecordingTracks() {
+        p2transReturnOnStop(true);
+        multitrackWithClip();
+        m_win->multitrack()->headers()->header(1)->armButton()->click();
+        pr()->setCursor(4.0);
+        s()->record();
+        QTest::qWait(300);
+        if (!s()->isRecording())
+            QSKIP("nothing records here");
+        QTest::qWait(200);
+        s()->stop();
+        QTRY_VERIFY(!s()->isRecording());
+        QCOMPARE(pr()->cursor(), 4.0);
+    }
+
+    // Undo steps are named as upstream names them (so its translations
+    // reach the Edit menu and the History panel too).
+    void undoLabelsAreUpstreams() {
+        s()->clearSelection();
+        s()->insertSilence(0.5);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Insert silence"));
+        multitrackWithClip();
+        const quint64 clip = pr()->clips()[0].id;
+        pr()->setClipMuted(clip, true);
+        pr()->setClipMuted(clip, false);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Mute clip"));
+        pr()->setClipLocked(clip, true);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Lock clip"));
+        pr()->quickFade(clip, true, true);
+        pr()->quickFade(clip, true, false);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Fade in"));
+        pr()->renameClip(clip, QStringLiteral("Take"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Clip properties"));
+        pr()->renameTrack(pr()->tracks()[0].id, QStringLiteral("Lead"));
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Track settings"));
+        pr()->addTrack(true);
+        QCOMPARE(s()->undoLabel(), QStringLiteral("Add track"));
+        // The Edit menu shows it through the translation.
+        QAction *undo = nullptr;
+        for (QAction *x : m_win->findChildren<QAction *>())
+            if (x->property("af2Cmd").toString() == QLatin1String("Undo"))
+                undo = x;
+        QVERIFY(undo);
+        QTRY_COMPARE(undo->text(), QStringLiteral("&Undo Add track"));
+    }
+    // --- end p2-trans
+
     // --- step2-open: opening in the background
     // A long 48 kHz stereo WAV, written in big blocks (quiet but not silent).
     static bool writeLongWav(const QString &path, int secs) {
@@ -5672,6 +5956,262 @@ private Q_SLOTS:
         QVERIFY(matchesFresh());
     }
     // --- end step3-mtpaint
+    // --- p2-plug: native plug-ins' panels (shading, keys) and native
+    // instruments' windows (upstream plugin_editor.rs, native_plugins.rs)
+
+    // The native libraries given for the run (AF2QT_NATIVE_PLUGIN, the
+    // Drive example; AF2QT_NATIVE_INSTRUMENT, the Poly Synth example), in a
+    // plug-ins folder of their own; their ids by name ("" when not given).
+    QHash<QString, QString> plugNative(const QString &folder) {
+        QHash<QString, QString> ids;
+        const QString data = m_dir.filePath(folder);
+        QDir().mkpath(data + "/plugins");
+        bool any = false;
+        for (const char *var : {"AF2QT_NATIVE_PLUGIN", "AF2QT_NATIVE_INSTRUMENT"}) {
+            const QString lib = qEnvironmentVariable(var);
+            if (!lib.isEmpty()) {
+                QFile::copy(lib, data + "/plugins/" + QFileInfo(lib).fileName());
+                any = true;
+            }
+        }
+        if (!any)
+            return ids;
+        const QByteArray d = data.toUtf8();
+        af2::native_init(rust::Str(d.constData(), static_cast<size_t>(d.size())));
+        for (const af2::PluginEntry &p : af2::plugin_list())
+            if (QString::fromUtf8(p.format.data(), p.format.size()) == "Native")
+                ids.insert(QString::fromUtf8(p.name.data(), p.name.size()), QString::fromUtf8(p.id.data(), p.id.size()));
+        return ids;
+    }
+
+    // A mesh is shaded as egui shades it: each corner its own colour,
+    // blended across the triangle; two triangles that share an edge leave
+    // no seam and no double cover.
+    void plugMeshShadedSmooth() {
+        rust::Vec<af2::PeOp> ops;
+        af2::PeOp mesh{};
+        mesh.kind = 3;
+        // A triangle red, green, blue; then a half-white square of two.
+        for (float v : {0.f, 0.f, 100.f, 0.f, 0.f, 100.f, 110.f, 0.f, 150.f, 0.f, 150.f, 40.f, 110.f, 40.f})
+            mesh.f.push_back(v);
+        for (quint32 c : {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0x80FFFFFFu, 0x80FFFFFFu, 0x80FFFFFFu, 0x80FFFFFFu})
+            mesh.colors.push_back(c);
+        for (quint32 i : {0u, 1u, 2u, 3u, 4u, 5u, 3u, 5u, 6u})
+            mesh.indices.push_back(i);
+        ops.push_back(std::move(mesh));
+        QImage img(160, 110, QImage::Format_ARGB32);
+        img.fill(Qt::black);
+        QHash<quint32, QImage> images;
+        {
+            QPainter p(&img);
+            PluginEditorView::paintOps(p, ops, QPointF(0, 0), 1.0, images);
+        }
+        img.save(QStringLiteral("/tmp/claude-1000/s/007031503752/scratchpad/plug/mesh-test.png"));
+        auto near = [](QColor c, int r, int g, int b) {
+            return std::abs(c.red() - r) < 24 && std::abs(c.green() - g) < 24 && std::abs(c.blue() - b) < 24;
+        };
+        QVERIFY(near(img.pixelColor(2, 2), 255, 0, 0));
+        QVERIFY(near(img.pixelColor(95, 2), 0, 255, 0));
+        QVERIFY(near(img.pixelColor(2, 95), 0, 0, 255));
+        // Between red and green: both, not one flat colour.
+        const QColor mid = img.pixelColor(50, 1);
+        QVERIFY2(mid.red() > 90 && mid.green() > 90 && mid.blue() < 20, qPrintable(mid.name()));
+        QVERIFY(img.pixelColor(33, 33) != img.pixelColor(10, 10));
+        // Outside the triangle: untouched.
+        QCOMPARE(img.pixelColor(80, 80), QColor(Qt::black));
+        // The square: one even grey, its diagonal too.
+        const QColor grey = img.pixelColor(115, 35);
+        QVERIFY(near(grey, 128, 128, 128));
+        for (int k = 1; k < 39; ++k)
+            QVERIFY2(img.pixelColor(110 + k, k) == grey, qPrintable(QStringLiteral("seam at %1").arg(k)));
+    }
+
+    // The panel hears Shift, Ctrl and Alt as they go down and up while the
+    // pointer is over it (a frame each), and the keys go on to the app.
+    void plugPanelHearsModifierKeys() {
+        multitrackWithClip();
+        const auto ids = plugNative("plug-keys");
+        const QString id = ids.value("Drive");
+        if (id.isEmpty())
+            QSKIP("AF2QT_NATIVE_PLUGIN (the Drive example) is not set");
+        const quint64 t = pr()->tracks()[0].id;
+        auto *rack = m_win->findChild<RackPanel *>();
+        rack->setTarget(0);
+        const int at = rack->addEffect(id, false);
+        QVERIFY(at >= 0);
+        PluginControlsDialog dlg(s(), pr(), 0, t, at, "Native", m_win);
+        dlg.resize(500, 400);
+        dlg.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+        auto *view = dlg.findChild<PluginEditorView *>();
+        QVERIFY(view);
+        QCOMPARE(view->focusPolicy(), Qt::ClickFocus);
+        {
+            const QPointF c = view->rect().center();
+            QMouseEvent move(QEvent::MouseMove, c, view->mapToGlobal(c), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(view, &move);
+        }
+        QTest::qWait(50);
+        constexpr quint32 kShift = 1 << 6, kCtrl = 1 << 7, kAlt = 1 << 8, kHover = 1;
+        QVERIFY(view->lastFlags() & kHover);
+        QVERIFY(!(view->lastFlags() & kShift));
+        // The focus somewhere else in the window: the panel still hears it.
+        auto *close = dlg.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Close);
+        close->setFocus();
+        for (auto [key, flag] : {std::pair{Qt::Key_Shift, kShift}, std::pair{Qt::Key_Control, kCtrl},
+                                 std::pair{Qt::Key_Alt, kAlt}}) {
+            int frames = view->frames();
+            QTest::keyPress(close, key);
+            QTRY_VERIFY(view->frames() > frames);
+            QVERIFY(view->lastFlags() & flag);
+            frames = view->frames();
+            QTest::keyRelease(close, key);
+            QTRY_VERIFY(view->frames() > frames);
+            QVERIFY(!(view->lastFlags() & flag));
+        }
+        // Other keys are not the panel's: with it focused they go on to the
+        // window (Escape closes the dialog, as anywhere else in it).
+        view->setFocus();
+        QTest::keyClick(view, Qt::Key_Escape);
+        QTRY_VERIFY(!dlg.isVisible());
+        // Away from the panel: no frames for keys.
+        dlg.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+        QTest::mouseMove(close, close->rect().center());
+        QEvent leave(QEvent::Leave);
+        QApplication::sendEvent(view, &leave);
+        QTest::qWait(50);
+        const int frames = view->frames();
+        QTest::keyPress(close, Qt::Key_Shift);
+        QTest::keyRelease(close, Qt::Key_Shift);
+        QTest::qWait(50);
+        QCOMPARE(view->frames(), frames);
+        dlg.grab().save(QStringLiteral("/tmp/claude-1000/s/007031503752/scratchpad/plug/drive-panel.png"));
+    }
+
+    // A native instrument opens AudiForm's window from the track header's
+    // instrument button and the track menu's Show Instrument Window: its
+    // own panel (or its controls), one window per track that closes with
+    // the instrument; a missing one says so and opens nothing.
+    void plugNativeInstrumentWindowOpens() {
+        key(Qt::Key_2, Qt::AltModifier);
+        QVERIFY(s()->isMultitrack());
+        const quint64 t = pr()->addMidiTrack();
+        QApplication::processEvents();
+        auto windows = [] {
+            QList<QDialog *> out;
+            for (QWidget *w : QApplication::topLevelWidgets())
+                if (w->objectName() == "NativeInstrumentWindow" && w->isVisible())
+                    out << static_cast<QDialog *>(w);
+            return out;
+        };
+        // Not in the folder.
+        QVERIFY(s()->editor().mt_set_instrument_plugin(t, "native:com.example.gone"));
+        pr()->notifyEdited();
+        QSignalSpy said(pr(), &Project::message);
+        TrackHeader::openInstrumentWindow(pr(), t, "MIDI");
+        QCOMPARE(said.size(), 1);
+        QVERIFY(said[0][0].toString().contains("not in the plug-ins folder"));
+        QVERIFY(windows().isEmpty());
+        const auto ids = plugNative("plug-inst");
+        if (ids.isEmpty())
+            QSKIP("AF2QT_NATIVE_PLUGIN / AF2QT_NATIVE_INSTRUMENT are not set");
+        // A plug-in with a panel of its own (Drive, played as the
+        // instrument here): the window draws it.
+        if (const QString drive = ids.value("Drive"); !drive.isEmpty()) {
+            const QByteArray b = drive.toUtf8();
+            QVERIFY(s()->editor().mt_set_instrument_plugin(t, rust::Str(b.constData(), static_cast<size_t>(b.size()))));
+            pr()->notifyEdited();
+            QApplication::processEvents();
+            // The header's instrument button.
+            TrackHeader *head = nullptr;
+            for (TrackHeader *h : m_win->findChildren<TrackHeader *>())
+                if (h->trackId() == t)
+                    head = h;
+            QVERIFY(head);
+            QPushButton *button = nullptr;
+            for (QPushButton *pb : head->findChildren<QPushButton *>())
+                if (pb->toolTip() == "The instrument that plays its notes")
+                    button = pb;
+            QVERIFY(button);
+            button->click();
+            QTRY_COMPARE(windows().size(), 1);
+            QDialog *win = windows()[0];
+            QVERIFY(win->windowTitle().endsWith(": Drive"));
+            QVERIFY(QTest::qWaitForWindowExposed(win));
+            auto *view = win->findChild<PluginEditorView *>();
+            QVERIFY(view);
+            QTRY_VERIFY(view->frames() > 0);
+            QVERIFY(win->findChild<QPushButton *>("GenericControls")); // without the "i"
+            QVERIFY(!win->findChild<QComboBox *>("NativePresets"));
+            QTest::qWait(100);
+            win->grab().save(QStringLiteral("/tmp/claude-1000/s/007031503752/scratchpad/plug/instrument-panel.png"));
+            // Again: the same window.
+            TrackHeader::openInstrumentWindow(pr(), t, "MIDI");
+            QApplication::processEvents();
+            QCOMPARE(windows().size(), 1);
+            QCOMPARE(windows()[0], win);
+            // Its panel's knob moves the instrument (one undo step).
+            const rust::Vec<float> size = s()->editor().pe_size(4, t, 0);
+            QVERIFY(size.size() >= 2);
+            const double k = std::min(view->width() / size[0], view->height() / size[1]);
+            const QPointF o((view->width() - size[0] * k) / 2, (view->height() - size[1] * k) / 2);
+            const QPoint knob = (o + QPointF(66, 122) * k).toPoint();
+            const int steps = static_cast<int>(pr()->undoLabels().size());
+            const double before = s()->editor().rack_plugin_face(4, t, 0).params[0].value;
+            QTest::mouseMove(view, knob);
+            QTest::qWait(30);
+            QTest::mousePress(view, Qt::LeftButton, {}, knob);
+            QTest::qWait(30);
+            for (int i = 1; i <= 6; ++i) {
+                QTest::mouseMove(view, knob - QPoint(0, i * 8));
+                QTest::qWait(30);
+            }
+            QTest::mouseRelease(view, Qt::LeftButton, {}, knob - QPoint(0, 48));
+            QTest::qWait(100);
+            QApplication::processEvents();
+            QCOMPARE(static_cast<int>(pr()->undoLabels().size()), steps + 1);
+            bool moved = false;
+            for (const af2::PluginParam &p : s()->editor().rack_plugin_face(4, t, 0).params)
+                moved |= p.value != before;
+            QVERIFY(moved || s()->editor().rack_plugin_face(4, t, 0).params[0].value != before);
+            // The instrument goes: so does its window.
+            QPointer<QDialog> gone = win;
+            QVERIFY(s()->editor().mt_set_instrument_plugin(t, rust::Str()));
+            pr()->notifyEdited();
+            QTRY_VERIFY(!gone);
+        }
+        // An instrument without a panel of its own (Poly Synth): its
+        // controls, from the track menu's Show Instrument Window.
+        if (const QString synth = ids.value("Poly Synth"); !synth.isEmpty()) {
+            const QByteArray b = synth.toUtf8();
+            QVERIFY(s()->editor().mt_set_instrument_plugin(t, rust::Str(b.constData(), static_cast<size_t>(b.size()))));
+            pr()->notifyEdited();
+            QApplication::processEvents();
+            QMenu menu;
+            int row = -1;
+            for (int i = 0; i < int(pr()->tracks().size()); ++i)
+                if (pr()->tracks()[i].id == t)
+                    row = i;
+            TrackHeader::fillMenu(menu, pr(), pr()->tracks()[row], row, m_win);
+            QAction *show = nullptr;
+            for (QAction *a : menu.findChildren<QAction *>())
+                if (a->text() == "Show Instrument Window")
+                    show = a;
+            QVERIFY(show);
+            show->trigger();
+            QTRY_COMPARE(windows().size(), 1);
+            QDialog *win = windows()[0];
+            QVERIFY(QTest::qWaitForWindowExposed(win));
+            QVERIFY(!win->findChild<PluginEditorView *>());
+            auto *face = win->findChild<PluginFace *>();
+            QVERIFY(face && face->controlCount() > 0);
+            QTest::qWait(100);
+            win->grab().save(QStringLiteral("/tmp/claude-1000/s/007031503752/scratchpad/plug/instrument-controls.png"));
+            win->close();
+        }
+    }
+    // --- end p2-plug
 };
 
 QTEST_MAIN(GuiTests)

@@ -137,7 +137,7 @@ impl Editor {
         let Some(d) = self.doc_mut() else {
             return false;
         };
-        d.edit_markers("Remove marker", |ms| {
+        d.edit_markers("Edit markers", |ms| {
             if (index as usize) < ms.len() {
                 ms.remove(index as usize);
             }

@@ -168,6 +168,40 @@ pub fn rec_sources() -> Vec<RecSource> {
     out
 }
 
+/// --- p2-trans: where the default input is taken from when it won't open
+/// (Linux): the sound server's own ALSA devices.
+fn fallback_inputs() -> [RecordSource; 2] {
+    ["pipewire", "pulse"].map(|name| RecordSource::Channels(InputPick::whole(Some(name.to_string()))))
+}
+
+/// Adds `src` to a running recording with `add`; the default input, when
+/// it won't open on Linux, falls back as at the start of the recording
+/// (not to a device already in `taken`). Returns the take's index and the
+/// device opened in the input's place.
+fn add_with_fallback(
+    src: &RecordSource,
+    taken: &[RecordSource],
+    mut add: impl FnMut(&RecordSource) -> Result<usize, String>,
+) -> Result<(usize, Option<RecordSource>), String> {
+    let err = match add(src) {
+        Ok(i) => return Ok((i, None)),
+        Err(e) => e,
+    };
+    if !cfg!(target_os = "linux") || *src != RecordSource::Input {
+        return Err(err);
+    }
+    for alt in fallback_inputs() {
+        if taken.contains(&alt) {
+            continue;
+        }
+        if let Ok(i) = add(&alt) {
+            return Ok((i, Some(alt)));
+        }
+    }
+    Err(err)
+}
+// --- end p2-trans
+
 impl Editor {
     fn default_source(&self) -> RecordSource {
         self.recording.default.clone().unwrap_or(RecordSource::Input)
@@ -206,7 +240,7 @@ impl Editor {
         self.multi
             .project
             .as_mut()
-            .is_some_and(|p| p.edit_track(track, "Track input", |t| t.record_from = value))
+            .is_some_and(|p| p.edit_track(track, "Track Input", |t| t.record_from = value))
     }
 
     pub(crate) fn source_for(&self, track: TrackId) -> RecordSource {
@@ -220,7 +254,7 @@ impl Editor {
             .multi
             .project
             .as_mut()
-            .is_some_and(|p| p.edit_track(track, if on { "Arm track" } else { "Disarm track" }, |t| t.armed = on));
+            .is_some_and(|p| p.edit_track(track, "Arm", |t| t.armed = on));
         // While recording onto tracks, R punches an audio track in or out.
         let audio = self
             .multi
@@ -351,8 +385,7 @@ impl Editor {
         if first.is_ok() || !cfg!(target_os = "linux") || !sources.contains(&RecordSource::Input) {
             return first;
         }
-        for name in ["pipewire", "pulse"] {
-            let alt = RecordSource::Channels(InputPick::whole(Some(name.to_string())));
+        for alt in fallback_inputs() {
             if sources.contains(&alt) {
                 continue;
             }
@@ -626,10 +659,18 @@ impl Editor {
             let src = self.source_for(track);
             if !self.recording.plan_sources.iter().any(|s| same_source(s, &src)) {
                 let Some(e) = self.engine.as_mut() else { return String::new() };
-                match e.add_recording_source(&src) {
-                    Ok(i) => self.recording.add_take(i, src),
+                // --- p2-trans: the default input falls back as it does
+                // when recording starts (`start_with_fallback`).
+                match add_with_fallback(&src, &self.recording.plan_sources, |s| e.add_recording_source(s)) {
+                    Ok((i, alt)) => {
+                        if alt.is_some() {
+                            self.recording.input_fallback = alt;
+                        }
+                        self.recording.add_take(i, src)
+                    }
                     Err(err) => return format!("{}: {err}", src.label()),
                 }
+                // --- end p2-trans
             }
         }
         let src = self.source_for(track);
@@ -680,6 +721,33 @@ impl Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // --- p2-trans
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_punch_on_the_default_input_falls_back_as_recording_does() {
+        let pw = RecordSource::Channels(InputPick::whole(Some("pipewire".into())));
+        let pulse = RecordSource::Channels(InputPick::whole(Some("pulse".into())));
+        let mut tried = Vec::new();
+        let got = add_with_fallback(&RecordSource::Input, &[], |s| {
+            tried.push(s.clone());
+            if *s == pulse { Ok(3) } else { Err("busy".into()) }
+        });
+        assert_eq!(got, Ok((3, Some(pulse.clone()))));
+        assert_eq!(tried, vec![RecordSource::Input, pw.clone(), pulse.clone()]);
+        // A device already recorded isn't opened again in its place.
+        let got = add_with_fallback(&RecordSource::Input, &[pw.clone(), pulse.clone()], |_| Err("busy".into()));
+        assert_eq!(got, Err("busy".to_string()));
+        // Any other source fails as it is.
+        let mut n = 0;
+        let got = add_with_fallback(&RecordSource::SystemExceptSelf, &[], |_| {
+            n += 1;
+            Err("no".into())
+        });
+        assert_eq!((got, n), (Err("no".to_string()), 1));
+        assert_eq!(add_with_fallback(&RecordSource::Input, &[], |_| Ok(1)), Ok((1, None)));
+    }
+    // --- end p2-trans
 
     fn take(rate: u32, secs: f64, ch: usize) -> AudioBuffer {
         let n = (rate as f64 * secs) as usize;

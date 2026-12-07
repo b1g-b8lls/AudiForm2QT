@@ -766,7 +766,7 @@ impl Project {
                 (false, false) => "Move clip".into(),
             },
             (DragKind::Live, _) => "Mixer".into(),
-            (DragKind::MidiMove { .. }, _) => "Move MIDI clip".into(),
+            (DragKind::MidiMove { .. }, _) => "Move clip".into(),
             (DragKind::MidiTrim { .. }, _) => "Trim MIDI clip".into(),
             (DragKind::Notes { .. }, _) => "Edit notes".into(),
         };
@@ -1087,7 +1087,7 @@ impl Project {
         let before = self.session.clone();
         let id = self.session.add_track_of(kind);
         self.selected_track = Some(id);
-        self.commit(if kind == TrackKind::Bus { "Add bus" } else { "Add track" }, before);
+        self.commit("Add track", before);
         id
     }
 
@@ -1125,7 +1125,7 @@ impl Project {
     pub fn set_output(&mut self, id: TrackId, to: Option<TrackId>) -> bool {
         let before = self.session.clone();
         let ok = self.session.set_output(id, to);
-        self.commit("Track output", before);
+        self.commit("Output", before);
         ok
     }
 
@@ -1147,7 +1147,7 @@ impl Project {
     }
 
     pub fn remove_send(&mut self, id: TrackId, index: usize) -> bool {
-        self.edit("Remove send", |s| {
+        self.edit("Routing", |s| {
             if let Some(t) = s.track_mut(id) {
                 if index < t.sends.len() {
                     t.sends.remove(index);
