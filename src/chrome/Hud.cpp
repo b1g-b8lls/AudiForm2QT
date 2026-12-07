@@ -2,6 +2,10 @@
 // Copyright (c) The AudiForm2QT contributors.
 #include "chrome/Hud.h"
 
+#include <QJsonArray> // --- p2-look
+#include <QLabel>     // --- p2-look
+#include "chrome/Skin.h" // --- p2-look
+
 #include <QApplication>
 #include <QCursor>
 #include <QDockWidget>
@@ -71,6 +75,10 @@ Look readLook() {
     l.glow = t->lookNumber("glow");
     l.brackets = t->lookFlag("brackets");
     l.bevel = t->look().value(QLatin1String("bevel")).isArray();
+    // --- p2-look: the bevel's third colour, its panels' hard shadow
+    if (const QJsonArray b = t->look().value(QLatin1String("bevel")).toArray(); b.size() == 3 && b[2].toArray().size() >= 3)
+        l.bevelShadow = QColor(b[2][0].toInt(), b[2][1].toInt(), b[2][2].toInt());
+    // --- end p2-look
     l.mall = t->lookString("name").startsWith(QLatin1String("Mall Pastel"));
     l.pixel = t->lookFlag("pixel");
     // Visual effects (upstream's ui.rs): Lite draws no moving backdrop,
@@ -500,7 +508,7 @@ void Overlay::paintEvent(QPaintEvent *e) {
             continue;
         const bool on = m_hud->focused(c);
         HudPaint::frame(p, c.rect, th, fx, on, c.serial);
-        if (!c.tab.isEmpty() && !th.bevel) {
+        if (!c.tab.isEmpty()) { // --- p2-look: on bevelled themes too, as upstream
             const QRect t = c.tab.intersected(c.rect.adjusted(1, 0, -1, 0));
             if (t.width() > 2) {
                 p.save();
@@ -536,14 +544,102 @@ QFrame#TransportBar { background: transparent; }
 QWidget#HeaderStrip, QWidget#MasterHeader { background: %3; }
 QDockWidget QAbstractItemView, QDockWidget QAbstractScrollArea > QWidget#qt_scrollarea_viewport { background: transparent; }
 QDockWidget QScrollArea, QDockWidget QScrollArea > QWidget > QWidget { background: transparent; }
+/* p2-look: the Mixer tab's strips on the glass too, as upstream's (no ground of its own) */
+QWidget#MixerPanel QScrollArea, QWidget#MixerPanel QScrollArea > QWidget > QWidget { background: transparent; }
 QTabBar::tab:selected, Chrome--DockTitle QLabel { color: %4; }
 )")
         .arg(th.bottom.name(), rgba(th.background, bars), rgba(th.panel, th.glass), th.text.name());
 }
 
+// --- p2-look: the time display as upstream's hud::readout draws it. A
+// theme with a `clock`: the sunken face with bright digits, haloed in the
+// theme's neon when it has one. Otherwise, with glow: a chamfered dark
+// glass box, ghost segments ("8") behind the digits and the digits
+// glowing in the accent (the second accent while recording). Painted
+// only when the label repaints (its text changes), never per frame.
+namespace {
+class ClockGlow : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject *o, QEvent *e) override {
+        if (e->type() != QEvent::Paint)
+            return false;
+        const Look &th = look();
+        if (!th.on)
+            return false;
+        auto *label = static_cast<QLabel *>(o);
+        const Theme *t = Theme::instance();
+        const QJsonArray clock = t->look().value(QLatin1String("clock")).toArray();
+        const QColor neon = t->lookColor("neon");
+        const bool face = clock.size() == 2;
+        if (!face && th.glow <= 0)
+            return false;
+        auto rgbAt = [&clock](int i) {
+            const QJsonArray c = clock[i].toArray();
+            return QColor(c[0].toInt(), c[1].toInt(), c[2].toInt());
+        };
+        const QString text = label->text();
+        const QRectF rect = label->rect();
+        QPainter p(label);
+        p.setFont(label->font());
+        const QRectF at = rect.adjusted(8, 0, 0, 0);
+        const int align = Qt::AlignLeft | Qt::AlignVCenter;
+        if (face) {
+            const QColor digits = rgbAt(1);
+            p.fillRect(rect, rgbAt(0));
+            Skin::bevel(p, rect, true);
+            if (neon.isValid()) {
+                p.setPen(HudPaint::withAlpha(digits, 50));
+                for (const double d : {-1.0, 1.0})
+                    p.drawText(at.translated(d, 0), align, text);
+            }
+            p.setPen(digits);
+            p.drawText(at, align, text);
+            return true;
+        }
+        const bool rec = text.contains(QLatin1String("REC"));
+        const QColor digits = rec ? th.accentAlt : th.accent;
+        const HudPaint::Fx fx = HudPaint::currentFx();
+        p.setRenderHint(QPainter::Antialiasing);
+        const QPolygonF pts = HudPaint::chamfer(rect.adjusted(0.5, 0.5, -0.5, -0.5), 5.0);
+        QLinearGradient g(rect.topLeft(), rect.bottomLeft());
+        g.setColorAt(0, HudPaint::withAlpha(t->lookColor("wave_background"), 235));
+        g.setColorAt(1, HudPaint::withAlpha(th.panel, 235));
+        p.setPen(QPen(HudPaint::withAlpha(digits, rec ? 200 : 120), 1.0));
+        p.setBrush(g);
+        p.drawPolygon(pts);
+        QString ghost = text;
+        for (QChar &ch : ghost)
+            if (ch.isDigit())
+                ch = QLatin1Char('8');
+        p.setPen(HudPaint::withAlpha(digits, 20));
+        p.drawText(at, align, ghost);
+        {
+            p.save();
+            p.setCompositionMode(QPainter::CompositionMode_Plus);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(HudPaint::light(digits, 0.07 * th.glow), 4.0));
+            p.drawPolygon(pts);
+            p.setPen(HudPaint::light(digits, (0.2 + 0.2 * fx.pulse) * th.glow));
+            for (const double d : {-1.0, 1.0})
+                p.drawText(at.translated(d, 0), align, text);
+            p.restore();
+        }
+        p.setPen(HudPaint::mix(digits, Qt::white, 0.25));
+        p.drawText(at, align, text);
+        return true;
+    }
+};
+} // namespace
+// --- end p2-look
+
 void install(QMainWindow *window) {
     look(); // hooked to theme switches before anything that reads it
     new HudChrome(window);
+    // --- p2-look: the time display's own drawing
+    if (auto *clock = window->findChild<QLabel *>(QStringLiteral("Clock")))
+        clock->installEventFilter(new ClockGlow(clock));
+    // --- end p2-look
 }
 
 bool laser(QPainter &p, double x, double top, double bottom) {

@@ -348,6 +348,14 @@ void frame(QPainter &p, const QRectF &rect, const Hud::Look &th, const Fx &fx, b
     p.setRenderHint(QPainter::Antialiasing);
     if (th.bevel) {
         // The skin draws a bevelled theme's panels; the mall's sign is ours.
+        // --- p2-look: and their hard one-point shadow, right and below
+        // (upstream's skin::panel), outside the bevel the style sheet draws.
+        if (th.bevelShadow.isValid() && !rect.isEmpty()) {
+            const QRect r = rect.toAlignedRect();
+            p.fillRect(QRect(r.left() + r.width(), r.top() + 1, 1, r.height()), th.bevelShadow);
+            p.fillRect(QRect(r.left() + 1, r.top() + r.height(), r.width(), 1), th.bevelShadow);
+        }
+        // --- end p2-look
         if (th.mall && serial > 0 && rect.width() > 160 && rect.height() > 80) {
             QFont f = p.font();
             f.setPixelSize(9);

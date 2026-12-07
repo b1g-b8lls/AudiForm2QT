@@ -5,7 +5,10 @@
 // contributors, GPL-3.0-or-later.
 #include "chrome/Splash.h"
 
+#include "Prefs.h"
 #include "Theme.h"
+#include "chrome/HudCaustics.h" // --- p2-motion: caustics and wind in the splashes
+#include "chrome/HudPictures.h" // --- end p2-motion
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
@@ -151,6 +154,21 @@ QImage warp(const QImage &src, QSize out, int nx, int ny, const std::function<QP
     });
     return img;
 }
+
+// --- p2-motion: the caustic light for `job`, worked out a band per core
+// (upstream's caustics::paint for the splash's slot); the last kept, for
+// still water.
+const QImage &causticLight(const HudCaustics::Job &job) {
+    static HudCaustics::Job last;
+    static QImage img;
+    if (img.isNull() || !(last == job)) {
+        img = QImage(job.size, QImage::Format_ARGB32_Premultiplied);
+        parallelRows(job.size.height(), [&](int from, int to) { HudCaustics::renderRows(job, from, to, img); });
+        last = job;
+    }
+    return img;
+}
+// --- end p2-motion
 
 // The output's pixels per point.
 double dprOf(QPainter &p) { return p.device() ? p.device()->devicePixelRatioF() : 1.0; }
@@ -591,6 +609,69 @@ void waterTitle(QPainter &p, const QRectF &screen, const QRectF &r, float t, flo
     p.restore();
 }
 
+// --- p2-motion: a title without a mask (`src`, premultiplied) bent and
+// riding the swell as upstream's warped mesh does: the picture point (u, v)
+// moves to r's point plus a bend while it rises and the water's swell.
+// Worked out per pixel (each output pixel finds the point that lands on
+// it), into an image for `out` (r with room for the movement).
+QImage bendTitle(const QImage &src, const QRectF &screen, const QRectF &r, float t, float bend, double dpr, QRectF &out) {
+    const double sw = screen.width(), sh = screen.height();
+    const double room = bend + 0.012 * std::max(sw, sh) / 0.86 + 2.0;
+    out = r.adjusted(-room, -room, room, room);
+    const double scale = std::min(dpr, 1600.0 / std::max(1.0, out.width()));
+    const QSize size(std::max(1, int(std::ceil(out.width() * scale))), std::max(1, int(std::ceil(out.height() * scale))));
+    QImage img(size, QImage::Format_ARGB32_Premultiplied);
+    img.bits(); // detached before the bands write to it
+    const int iw = src.width(), ih = src.height();
+    if (iw < 2 || ih < 2) {
+        img.fill(Qt::transparent);
+        return img;
+    }
+    // Where picture point (u, v) is moved by (upstream's undercurrent mesh).
+    auto moved = [&](double u, double v, double &dx, double &dy) {
+        const double x = r.left() + u * r.width(), y = r.top() + v * r.height();
+        const float s = waterSwell(float((x - screen.left()) / sw), float((y - screen.top()) / sh), t);
+        dx = bend * std::sin(v * 8.0 + t * 2.6 + u * 3.0) - s / 0.86 * sw;
+        dy = bend * 0.5 * std::cos(u * 6.5 + t * 2.1) - s * 0.7 / 0.86 * sh;
+    };
+    parallelRows(size.height(), [&](int from, int to) {
+        for (int py = from; py < to; ++py) {
+            auto *line = reinterpret_cast<QRgb *>(img.scanLine(py));
+            const double y = out.top() + (py + 0.5) / scale;
+            for (int px = 0; px < size.width(); ++px) {
+                const double x = out.left() + (px + 0.5) / scale;
+                double u = (x - r.left()) / r.width(), v = (y - r.top()) / r.height();
+                // The point landing here: a few steps settle it (the bend
+                // changes slowly across the title).
+                for (int k = 0; k < 3; ++k) {
+                    double dx, dy;
+                    moved(u, v, dx, dy);
+                    u = (x - dx - r.left()) / r.width();
+                    v = (y - dy - r.top()) / r.height();
+                }
+                const double fx = u * iw - 0.5, fy = v * ih - 0.5;
+                const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+                if (x0 < -1 || y0 < -1 || x0 >= iw || y0 >= ih) {
+                    line[px] = 0;
+                    continue;
+                }
+                const double ax = fx - x0, ay = fy - y0;
+                auto at = [&](int xx, int yy) -> QRgb {
+                    return (xx < 0 || yy < 0 || xx >= iw || yy >= ih) ? 0 : reinterpret_cast<const QRgb *>(src.constScanLine(yy))[xx];
+                };
+                const QRgb c00 = at(x0, y0), c10 = at(x0 + 1, y0), c01 = at(x0, y0 + 1), c11 = at(x0 + 1, y0 + 1);
+                auto ch = [&](int (*f)(QRgb)) {
+                    const double top = f(c00) * (1 - ax) + f(c10) * ax, bot = f(c01) * (1 - ax) + f(c11) * ax;
+                    return std::clamp(int(top * (1 - ay) + bot * ay + 0.5), 0, 255);
+                };
+                line[px] = qRgba(ch(qRed), ch(qGreen), ch(qBlue), ch(qAlpha));
+            }
+        }
+    });
+    return img;
+}
+// --- end p2-motion
+
 } // namespace
 
 void undercurrent(QPainter &p, const QRectF &screen, const QJsonObject &look, double t, double fade) {
@@ -598,7 +679,27 @@ void undercurrent(QPainter &p, const QRectF &screen, const QJsonObject &look, do
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     const double a = fade;
     const QString theme = themeName(look);
-    p.fillRect(screen, rgba({2, 5, 20}, a));
+    // --- p2-motion: with light playing through the water (upstream's
+    // caustics, none in Lite) the water is drawn into a layer first, for
+    // the light to be laid over it by multiplying, as upstream's shader
+    // does: lighting the bright, shallow parts and fading over the deep.
+    const double caustics = Prefs::liteEffects() ? 0.0 : look.value(QLatin1String("caustics")).toDouble();
+    const bool lit = caustics > 0 && a > 0;
+    QImage layer;
+    QPainter layerPainter;
+    if (lit) {
+        const double scale = std::min(dprOf(p), 1920.0 / std::max(1.0, screen.width()));
+        layer = QImage(std::max(1, int(std::ceil(screen.width() * scale))), std::max(1, int(std::ceil(screen.height() * scale))),
+                       QImage::Format_ARGB32_Premultiplied);
+        layer.fill(Qt::transparent);
+        layerPainter.begin(&layer);
+        layerPainter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        layerPainter.scale(layer.width() / screen.width(), layer.height() / screen.height());
+        layerPainter.translate(-screen.topLeft());
+    }
+    QPainter &wp = lit ? layerPainter : p;
+    // --- end p2-motion
+    wp.fillRect(screen, rgba({2, 5, 20}, a));
     const float aspect = float(screen.width() / std::max(1.0, screen.height()));
     const float tf = float(t);
     // Worked out at about half the screen's points (soft, moving water).
@@ -608,9 +709,9 @@ void undercurrent(QPainter &p, const QRectF &screen, const QJsonObject &look, do
     const QImage water = loadPicture(look.value(QLatin1String("picture")).toString(), theme, 960);
     if (!water.isNull()) {
         const QImage w = warp(water, low, 128, 80, [&](double u, double v) { return waterUv(float(u), float(v), tf, aspect); });
-        p.setOpacity(std::clamp(a * 235.0 / 255.0, 0.0, 1.0));
-        p.drawImage(screen, w);
-        p.setOpacity(1.0);
+        wp.setOpacity(std::clamp(a * 235.0 / 255.0, 0.0, 1.0));
+        wp.drawImage(screen, w);
+        wp.setOpacity(1.0);
     }
     // Depth: the water darkens away from the middle, as if very deep.
     const QPointF c = screen.center();
@@ -618,8 +719,8 @@ void undercurrent(QPainter &p, const QRectF &screen, const QJsonObject &look, do
     QRadialGradient depth(c, rr);
     depth.setColorAt(0.0, rgba({1, 3, 16}, 0.0));
     depth.setColorAt(1.0, rgba({1, 3, 16}, 0.85 * a));
-    p.fillRect(screen, depth);
-    p.fillRect(screen, rgba({2, 6, 28}, 0.25 * a));
+    wp.fillRect(screen, depth);
+    wp.fillRect(screen, rgba({2, 6, 28}, 0.25 * a));
     // Colour flaring through the water, drifting with the swell; light.
     {
         const QSize fl(std::max(16, low.width() / 2), std::max(16, low.height() / 2));
@@ -630,11 +731,45 @@ void undercurrent(QPainter &p, const QRectF &screen, const QJsonObject &look, do
                                   return QPointF(0.08 + u * 0.84 + s * 1.6 + t * 0.012, 0.08 + v * 0.84 + s * 1.1 - t * 0.008);
                               },
                               a * 120.0 / 255.0);
-        p.save();
-        p.setCompositionMode(QPainter::CompositionMode_Plus);
-        p.drawImage(screen, f);
-        p.restore();
+        wp.save();
+        wp.setCompositionMode(QPainter::CompositionMode_Plus);
+        wp.drawImage(screen, f);
+        wp.restore();
     }
+    // --- p2-motion: the light, under the title (held still when the theme
+    // has no motion).
+    if (lit) {
+        layerPainter.end();
+        const bool pixel = look.value(QLatin1String("pixel")).toBool();
+        const double chunk = pixel ? 4.0 : 3.0;
+        HudCaustics::Job job;
+        job.size = QSize(std::max(1, int(std::ceil(screen.width() / chunk))), std::max(1, int(std::ceil(screen.height() / chunk))));
+        job.stepX = screen.width() / job.size.width();
+        job.stepY = screen.height() / job.size.height();
+        job.t = look.value(QLatin1String("motion")).toDouble() > 0 ? t * 0.5 : 0.0;
+        // Softer than on the backdrop (no glass lies over it here), and
+        // stronger for being multiplied, as upstream's.
+        job.strength = std::min(caustics * a * 0.55 * 2.6, 4.0);
+        const Rgb ca = rgbOf(look, "accent", {0, 200, 220}), cb = rgbOf(look, "accent_alt", {255, 200, 80});
+        job.a = QColor(ca[0], ca[1], ca[2]);
+        job.b = QColor(cb[0], cb[1], cb[2]);
+        const QImage &light = causticLight(job);
+        // Each pixel of the water plus itself times the light over it.
+        const int lw = layer.width(), lh = layer.height(), cw = light.width(), ch = light.height();
+        parallelRows(lh, [&](int from, int to) {
+            for (int y = from; y < to; ++y) {
+                auto *row = reinterpret_cast<QRgb *>(layer.scanLine(y));
+                const auto *src = reinterpret_cast<const QRgb *>(light.constScanLine(std::min(ch - 1, y * ch / lh)));
+                for (int x = 0; x < lw; ++x) {
+                    const QRgb l = src[std::min(cw - 1, x * cw / lw)], d = row[x];
+                    auto add = [](int dc, int lc) { return std::min(255, dc + dc * lc / 255); };
+                    row[x] = qRgba(add(qRed(d), qRed(l)), add(qGreen(d), qGreen(l)), add(qBlue(d), qBlue(l)), qAlpha(d));
+                }
+            }
+        });
+        p.drawImage(screen, layer);
+    }
+    // --- end p2-motion
 
     // The title rises from the deep: dim, blue and bent by the water at
     // first, clearing and steadying as it reaches the surface. A theme
@@ -662,8 +797,7 @@ void undercurrent(QPainter &p, const QRectF &screen, const QJsonObject &look, do
             // Pale cyan light, as the cover's letters.
             waterTitle(p, screen, r, tf, float(bend), mask, mix(col, {150, 215, 240}, 0.55), float(alpha), water);
         } else if (alpha > 0) {
-            // A theme file's title without a mask: bent in bands, riding the
-            // swell (upstream warps it on a 60 x 20 mesh).
+            // A theme file's title without a mask: bent, riding the swell.
             QImage tinted = tex.convertToFormat(QImage::Format_ARGB32_Premultiplied);
             {
                 QPainter tp(&tinted);
@@ -672,21 +806,15 @@ void undercurrent(QPainter &p, const QRectF &screen, const QJsonObject &look, do
                 tp.setCompositionMode(QPainter::CompositionMode_DestinationIn);
                 tp.drawImage(0, 0, tex);
             }
+            // --- p2-motion: bent smoothly, each pixel where upstream's 60 x 20
+            // mesh puts it.
+            const double dpr = dprOf(p);
+            QRectF out;
+            const QImage bent = bendTitle(tinted, screen, r, tf, float(bend), dpr, out);
             p.setOpacity(alpha);
-            const int bands = 20;
-            for (int j = 0; j < bands; ++j) {
-                const double v = (j + 0.5) / bands;
-                const double y = r.top() + v * r.height();
-                const double su = (r.center().x() - screen.left()) / screen.width(), sv = (y - screen.top()) / screen.height();
-                const double s = waterSwell(float(su), float(sv), tf);
-                const double dx = bend * std::sin(v * 8.0 + t * 2.6 + 1.5) - s / 0.86 * screen.width();
-                const double dy = bend * 0.5 * std::cos(3.25 + t * 2.1) - s * 0.7 / 0.86 * screen.height();
-                const QRectF src(0, double(j) / bands * tinted.height(), tinted.width(), double(tinted.height()) / bands);
-                const QRectF dst(r.left() + dx, r.top() + double(j) / bands * r.height() + dy - 0.5, r.width(),
-                                 r.height() / bands + 1.0);
-                p.drawImage(dst, tinted, src);
-            }
+            p.drawImage(out, bent);
             p.setOpacity(1.0);
+            // --- end p2-motion
         }
     }
     p.restore();
@@ -727,6 +855,21 @@ QPointF letterCentre(const QString &key, const QImage &img) {
     return c;
 }
 
+// --- p2-motion: the wind's layers of theme `theme`'s picture `name` (made
+// once and kept; upstream's wind::layers), or null when there is none.
+const HudPictures::Wind *windFor(const QString &name, const QString &theme) {
+    static QHash<QString, HudPictures::Wind> made;
+    const QString key = theme + QLatin1Char('/') + name;
+    auto it = made.find(key);
+    if (it == made.end()) {
+        HudPictures::Wind w;
+        w.prepare(picture(name, theme), 1280);
+        it = made.insert(key, w);
+    }
+    return it->ready() ? &*it : nullptr;
+}
+// --- end p2-motion
+
 // Its size through a pop: from nothing past full size, back, settling.
 double popScale(double s, double d) {
     if (s <= 0.0)
@@ -761,7 +904,19 @@ void pop(QPainter &p, const QRectF &screen, const QJsonObject &look, double t, d
         const QRectF src((0.5 - uw / 2) * back.width(), (0.5 - vh / 2) * back.height(), uw * back.width(),
                          vh * back.height());
         p.setOpacity(std::clamp(a, 0.0, 1.0));
-        p.drawImage(screen, back, src);
+        // The hedge in the breeze, as behind the app (none in Lite).
+        const double wind = Prefs::liteEffects() ? 0.0 : look.value(QLatin1String("wind")).toDouble();
+        const HudPictures::Wind *breeze = wind > 0 ? windFor(pic, theme) : nullptr;
+        if (breeze) {
+            const QImage plain = picture(pic, theme);
+            const QRectF from((0.5 - uw / 2) * plain.width(), (0.5 - vh / 2) * plain.height(), uw * plain.width(),
+                              vh * plain.height());
+            const double k = double(breeze->canopy().width()) / std::max(1, plain.width());
+            p.drawImage(screen, breeze->canopy(), QRectF(from.topLeft() * k, from.size() * k));
+            breeze->drawTips(p, screen, from, wind, t);
+        } else {
+            p.drawImage(screen, back, src);
+        }
         p.setOpacity(1.0);
         p.fillRect(screen, rgba(rgbOf(look, "backdrop_top", {0, 0, 0}), 0.35 * a));
     }

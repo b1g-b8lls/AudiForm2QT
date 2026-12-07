@@ -387,6 +387,7 @@ private:
 };
 
 MixerPanel::MixerPanel(Project *project, QWidget *parent) : QWidget(parent), m_project(project) {
+    setObjectName(QStringLiteral("MixerPanel")); // --- p2-look: the HUD's style sheet finds it
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(0, 0, 0, 0);
     auto *scroll = new QScrollArea(this);

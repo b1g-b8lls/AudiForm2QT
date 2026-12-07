@@ -39,6 +39,12 @@
 namespace Retro {
 namespace {
 
+// --- p2-motion: a disabled widget's ink (its text, check mark, arrows):
+// black faded halfway to the face, as egui greys out a disabled widget
+// (upstream draws no etched text).
+const QColor kOffInk{96, 96, 96};
+// --- end p2-motion
+
 // The four colours of an edge: outer top-left, outer bottom-right, inner
 // top-left, inner bottom-right (inner invalid: one pixel only).
 struct Colours {
@@ -279,9 +285,9 @@ public:
         case PE_IndicatorCheckBox: {
             const QRect r = opt->rect;
             const bool inMenu = isMenu(w);
-            const QColor ink = inMenu && (opt->state & State_Selected) ? kWhite : enabled ? kDark : kShadow;
+            const QColor ink = inMenu && (opt->state & State_Selected) ? kWhite : enabled ? kDark : kOffInk;
             if (!inMenu)
-                paintPanel(*p, r, enabled && !sunken ? kWhite : kFace, Edge::Well);
+                paintPanel(*p, r, !enabled ? kLight : !sunken ? kWhite : kFace, Edge::Well); // disabled: faded white (p2-motion)
             if (checked || (opt->state & State_NoChange)) {
                 // The tick: three pixels thick, seven wide.
                 const QColor c = opt->state & State_NoChange ? kShadow : ink;
@@ -315,7 +321,7 @@ public:
             }
             if (checked) {
                 p->setPen(Qt::NoPen);
-                p->setBrush(inMenu && (opt->state & State_Selected) ? kWhite : enabled ? kDark : kShadow);
+                p->setBrush(inMenu && (opt->state & State_Selected) ? kWhite : enabled ? kDark : kOffInk);
                 p->drawEllipse(r.center(), 2.0, 2.0);
             }
             p->restore();
@@ -330,7 +336,7 @@ public:
                                     : pe == PE_IndicatorArrowLeft ? Qt::LeftArrow
                                                                   : Qt::RightArrow;
             const bool white = isMenu(w) && (opt->state & State_Selected);
-            arrow(*p, opt->rect, a, white ? kWhite : enabled ? kDark : kShadow);
+            arrow(*p, opt->rect, a, white ? kWhite : enabled ? kDark : kOffInk);
             return;
         }
         default:
@@ -424,7 +430,7 @@ public:
                 tr.setLeft(tr.left() + is.width() + 4);
             }
             p->save();
-            p->setPen((tab->state & State_Enabled) ? kDark : kShadow);
+            p->setPen((tab->state & State_Enabled) ? kDark : kOffInk);
             p->setFont(w ? w->font() : QApplication::font());
             p->drawText(tr.translated(0, 1), Qt::AlignCenter | Qt::TextShowMnemonic | Qt::TextDontClip, tab->text);
             p->restore();
@@ -497,7 +503,10 @@ public:
             // Icons in black (the chosen one's in white, on its navy bar).
             QStyleOptionToolButton o = *tb;
             const bool navy = (o.state & State_AutoRaise) && (o.state & State_On) && !isPushLike(w);
-            const QColor ink = navy ? kWhite : (o.state & State_Enabled) ? kDark : kShadow;
+            // --- p2-motion: or a button on a navy row (`onNavy`, the Files list's close cross)
+            const bool onRow = w && w->property("onNavy").toBool();
+            const QColor ink = navy || onRow ? kWhite : (o.state & State_Enabled) ? kDark : kOffInk;
+            // --- end p2-motion
             o.palette.setColor(QPalette::ButtonText, ink);
             o.palette.setColor(QPalette::WindowText, ink);
             if (!o.icon.isNull()) {
@@ -524,7 +533,7 @@ public:
             if (!b)
                 break;
             QStyleOptionButton o = *b;
-            o.palette.setColor(QPalette::ButtonText, (o.state & State_Enabled) ? kDark : kShadow);
+            o.palette.setColor(QPalette::ButtonText, (o.state & State_Enabled) ? kDark : kOffInk);
             if (o.state & (State_Sunken | State_On))
                 o.rect.translate(1, 1);
             o.state &= ~(State_Sunken | State_On);
@@ -607,7 +616,7 @@ public:
                 const bool down = (s->activeSubControls & sc) && (opt->state & State_Sunken);
                 paintPanel(*p, r, kFace, down ? Edge::Pressed : Edge::Button);
                 arrow(*p, r.translated(down ? 1 : 0, down ? 1 : 0), dir,
-                      enabled && (s->stepEnabled & flag) ? kDark : kShadow);
+                      enabled && (s->stepEnabled & flag) ? kDark : kOffInk);
             }
             return;
         }
@@ -624,7 +633,7 @@ public:
             const QRect r = subControlRect(cc, c, SC_ComboBoxArrow, w);
             const bool down = (c->activeSubControls & SC_ComboBoxArrow) && (opt->state & State_Sunken);
             paintPanel(*p, r, kFace, down ? Edge::Pressed : Edge::Button);
-            arrow(*p, r.translated(down ? 1 : 0, down ? 1 : 0), Qt::DownArrow, enabled ? kDark : kShadow);
+            arrow(*p, r.translated(down ? 1 : 0, down ? 1 : 0), Qt::DownArrow, enabled ? kDark : kOffInk);
             return;
         }
         default:
@@ -1186,6 +1195,13 @@ QFrame#TransportBar QLabel#Readout {
         .arg(desk.name());
 }
 
+// --- p2-motion: colour `c` in a disabled widget: halfway to the face, as
+// egui's tint_color_towards (each channel halved, plus half the face's).
+static QColor faded(const QColor &c) {
+    return QColor(c.red() / 2 + kFace.red() / 2, c.green() / 2 + kFace.green() / 2, c.blue() / 2 + kFace.blue() / 2);
+}
+// --- end p2-motion
+
 void applyPalettes() {
     // Item views' viewports don't inherit their view's class palette (under
     // a style sheet nothing is inherited): theirs is set while the chrome
@@ -1201,14 +1217,31 @@ void applyPalettes() {
         viewports();
         return;
     }
+    // --- p2-motion: text on a navy highlight white (upstream's restyle turns
+    // any text over one white), and a disabled widget's colours faded
+    // halfway to the face as egui fades them (black text to grey 96, a white
+    // field to 223). First: setting the application palette clears the
+    // class palettes set below.
+    const QColor offText = faded(kDark), offField = faded(kWhite);
+    {
+        QPalette app = QApplication::palette();
+        for (QPalette::ColorGroup g : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
+            app.setColor(g, QPalette::Highlight, kNavy);
+            app.setColor(g, QPalette::HighlightedText, kWhite);
+        }
+        for (QPalette::ColorRole r : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
+            app.setColor(QPalette::Disabled, r, offText);
+        QApplication::setPalette(app);
+    }
+    // --- end p2-motion
     QPalette field = QApplication::palette();
     for (QPalette::ColorGroup g : {QPalette::Active, QPalette::Inactive, QPalette::Disabled}) {
         const bool off = g == QPalette::Disabled;
-        field.setColor(g, QPalette::Base, off ? kFace : kWhite);
-        field.setColor(g, QPalette::Text, off ? kShadow : kDark);
+        field.setColor(g, QPalette::Base, off ? offField : kWhite); // --- p2-motion: faded, as upstream's
+        field.setColor(g, QPalette::Text, off ? offText : kDark);
         field.setColor(g, QPalette::Window, kFace);
         field.setColor(g, QPalette::Button, kFace);
-        field.setColor(g, QPalette::ButtonText, off ? kShadow : kDark);
+        field.setColor(g, QPalette::ButtonText, off ? offText : kDark); // --- end p2-motion
         field.setColor(g, QPalette::Highlight, kNavy);
         field.setColor(g, QPalette::HighlightedText, kWhite);
         field.setColor(g, QPalette::PlaceholderText, kShadow);

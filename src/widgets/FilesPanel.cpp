@@ -20,6 +20,9 @@
 #include "Project.h"
 #include "Session.h"
 #include "TimeFormat.h"
+#include "chrome/Retro.h" // --- p2-motion
+#include "Theme.h"
+#include <QTimer> // --- end p2-motion
 
 #include <algorithm>
 #include <functional>
@@ -100,9 +103,13 @@ FilesPanel::FilesPanel(Session *session, Project *project, QWidget *parent)
     m_list->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_list->setSelectionRectVisible(true);
     connect(m_list, &QListWidget::itemSelectionChanged, this, &FilesPanel::paintPicked);
+    // --- p2-motion: and again in a new theme's colours (once its palettes are in)
+    connect(Theme::instance(), &Theme::changed, this, [this] { QTimer::singleShot(0, this, &FilesPanel::paintPicked); });
+    // --- end p2-motion
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
     m_list->installEventFilter(this);
     m_list->viewport()->installEventFilter(this);
+    m_sessions->viewport()->installEventFilter(this); // --- p2-sess // --- end p2-sess
 
     connect(session, &Session::documentsChanged, this, &FilesPanel::refresh);
     connect(session, &Session::currentChanged, this, &FilesPanel::refresh);
@@ -123,6 +130,30 @@ FilesPanel::FilesPanel(Session *session, Project *project, QWidget *parent)
 }
 
 bool FilesPanel::eventFilter(QObject *watched, QEvent *event) {
+    // --- p2-sess: a set-aside session drags onto the tracks as a session
+    // clip (upstream files_panel.rs); the one in front does not.
+    if (watched == m_sessions->viewport()) {
+        if (event->type() == QEvent::MouseButtonPress) {
+            const auto *m = static_cast<QMouseEvent *>(event);
+            const int row = m_sessions->indexAt(m->position().toPoint()).row();
+            m_dragSession = m->button() == Qt::LeftButton && row > 0 ? row : -1;
+            m_dragFrom = m->position().toPoint();
+        } else if (event->type() == QEvent::MouseMove && m_dragSession > 0) {
+            const auto *m = static_cast<QMouseEvent *>(event);
+            if ((m->buttons() & Qt::LeftButton) &&
+                (m->position().toPoint() - m_dragFrom).manhattanLength() >= QApplication::startDragDistance()) {
+                auto *mime = new QMimeData;
+                mime->setData(kSessionMime, QByteArray::number(m_dragSession));
+                mime->setText(m_project->sessionTitle(m_dragSession));
+                auto *drag = new QDrag(this);
+                drag->setMimeData(mime);
+                m_dragSession = -1;
+                drag->exec(Qt::CopyAction);
+                return true;
+            }
+        }
+    }
+    // --- end p2-sess
     // Drag a file onto a track in the Multitrack to place it there.
     if (watched == m_list->viewport()) {
         if (event->type() == QEvent::MouseButtonPress) {
@@ -201,7 +232,11 @@ void FilesPanel::refreshSessions() {
             f.setBold(true);
             label->setFont(f);
         }
-        item->setToolTip(i == 0 ? tr("In front in the Multitrack") : tr("Set aside: click to bring it to the front"));
+        // --- p2-sess: upstream's words for a set-aside one
+        item->setToolTip(i == 0 ? tr("In front in the Multitrack")
+                                : tr("Set aside with its unsaved changes. Double-click to bring it to the front, or "
+                                     "drag it onto a track to put its mix in as a session clip."));
+        // --- end p2-sess
         auto *close = new QToolButton(row);
         close->setText(QStringLiteral("\u2715"));
         close->setAutoRaise(true);
@@ -283,9 +318,24 @@ void FilesPanel::paintPicked() {
                 l->setForegroundRole(picked ? QPalette::HighlightedText : QPalette::WindowText);
             } else {
                 // The dim columns too (the theme's style colours them).
-                l->setStyleSheet(picked ? QStringLiteral("color: rgba(%1, %2, %3, 200);").arg(on.red()).arg(on.green()).arg(on.blue())
+                l->setStyleSheet(picked ? QStringLiteral("color: rgba(%1, %2, %3, %4);").arg(on.red()).arg(on.green()).arg(on.blue())
+                                              .arg(Retro::on() ? 255 : 200) // --- p2-motion: all white on win95's navy // --- end p2-motion
                                         : QString());
             }
         }
+        // --- p2-motion: on Grey Desktop '95's navy row the close button's
+        // cross turns white too (upstream's retro.rs whitens all text there;
+        // Retro's style reads `onNavy`).
+        for (QToolButton *b : row->findChildren<QToolButton *>()) {
+            QPalette pal;
+            if (picked && Retro::on()) {
+                pal = b->palette();
+                pal.setColor(QPalette::ButtonText, Retro::kWhite);
+            }
+            b->setPalette(pal);
+            b->setProperty("onNavy", picked && Retro::on()); // the win95 style's own label colour
+            b->update();
+        }
+        // --- end p2-motion
     }
 }

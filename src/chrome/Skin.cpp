@@ -7,6 +7,9 @@
 
 #include "Theme.h"
 #include "chrome/ChromeFx.h"
+#include "rust/cxx.h"           // --- p2-look
+#include "af2_bridge_cxx/lib.h" // --- p2-look: theme_file_bytes
+#include "chrome/Marker.h"      // --- p2-look
 #include "chrome/MallLife.h"
 
 #include <QApplication>
@@ -134,7 +137,9 @@ QColor mix(const QColor &a, const QColor &b, double t) {
 // once; null when there is none.
 const QImage &image(const QString &name) {
     static QHash<QString, QImage> cache;
-    auto it = cache.find(name);
+    // --- p2-look: by theme too (theme files may share picture names)
+    const QString key = Theme::instance()->current() + QLatin1Char('|') + name;
+    auto it = cache.find(key);
     if (it == cache.end()) {
         QImage img;
         if (!name.isEmpty())
@@ -143,9 +148,26 @@ const QImage &image(const QString &name) {
                 if (!img.isNull())
                     break;
             }
+        // --- p2-look: a theme file's own pictures (its columns, lane art,
+        // bars): carried in its assets or beside it, by file name or the
+        // made-up name + .png, as upstream's pictures.rs
+        if (img.isNull() && !name.isEmpty()) {
+            const QByteArray data = Theme::dataDir().toUtf8(), th = Theme::instance()->current().toUtf8();
+            for (const QString &n : {name, name.contains(QLatin1Char('.')) ? QString() : name + QStringLiteral(".png")}) {
+                if (n.isEmpty() || !img.isNull())
+                    continue;
+                const QByteArray nb = n.toUtf8();
+                const rust::Vec<uint8_t> b = af2::theme_file_bytes(rust::Str(data.constData(), size_t(data.size())),
+                                                                   rust::Str(th.constData(), size_t(th.size())),
+                                                                   rust::Str(nb.constData(), size_t(nb.size())));
+                if (!b.empty())
+                    img.loadFromData(b.data(), int(b.size()));
+            }
+        }
+        // --- end p2-look
         if (!img.isNull())
             img = img.convertToFormat(QImage::Format_ARGB32_Premultiplied);
-        it = cache.insert(name, img);
+        it = cache.insert(key, img); // --- p2-look: key
     }
     return *it;
 }
@@ -162,7 +184,7 @@ double ratio(const QString &name, double fallback) {
 QPixmap scaled(const QString &name, QSizeF size, qreal dpr) {
     static QHash<QString, QPixmap> cache;
     const QSize px(std::max(1, int(std::lround(size.width() * dpr))), std::max(1, int(std::lround(size.height() * dpr))));
-    const QString key = QStringLiteral("%1|%2x%3").arg(name).arg(px.width()).arg(px.height());
+    const QString key = QStringLiteral("%1|%2|%3x%4").arg(Theme::instance()->current(), name).arg(px.width()).arg(px.height()); // --- p2-look: by theme
     auto it = cache.find(key);
     if (it == cache.end()) {
         if (cache.size() > 64)
@@ -859,8 +881,9 @@ void paintLaneArt(QPainter &p, QWidget *view, bool empty) {
     const Look &L = look();
     if (!L.on || L.laneArt.isEmpty())
         return;
-    // A theme file's own art shows only while the editor is empty.
-    if (!empty && L.laneArt.contains('.'))
+    // A theme file's own art, or a marker theme's (bold drawings), shows
+    // only while the editor is empty, never under a waveform or clips.
+    if (!empty && (L.laneArt.contains('.') || MarkerChrome::on())) // --- p2-look: marker
         return;
     // The editor: the page of the editor stack this view is part of.
     QWidget *editor = view;

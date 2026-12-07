@@ -119,8 +119,6 @@ All of AudiForm 2's features are in, but a few details still differ:
 - **No installers or packages yet**, only building from source.
 - **Small visual differences:**
   - some effect windows and theme effects are close approximations;
-  - on themes with a background picture, a few panels still paint a solid
-    background over it;
   - Japanese text in the Mall themes needs a Japanese font installed.
 - **Less tested:** live input monitoring, MIDI keyboards, and jingles haven't
   been checked by ear on real hardware yet.

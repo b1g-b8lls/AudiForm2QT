@@ -3,6 +3,7 @@
 // Adapted from AudiForm 2's app/src/visualizer.rs (`panel`), © The
 // Audiform2 contributors, GPL-3.0-or-later.
 #include "widgets/VisualizerPanel.h"
+#include "widgets/AnalysisPanels.h" // --- p2-look: PhaseColors
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -151,9 +152,13 @@ af2::VizColors VisualizerPanel::colors() const {
         return c.isValid() ? c : fallback;
     };
     const QPalette &pal = palette();
-    return af2::VizColors{rgb(pick("accent", pal.color(QPalette::Highlight))),
-                          rgb(pick("accent_alt", pal.color(QPalette::Link))),
+    // --- p2-look: the user's own Phase Wheel colours come first, as
+    // upstream's Palette::for_theme (only Theme colors uses the two ends).
+    const QColor low = PhaseColors::userLow(), high = PhaseColors::userHigh();
+    return af2::VizColors{rgb(low.isValid() ? low : pick("accent", pal.color(QPalette::Highlight))),
+                          rgb(high.isValid() ? high : pick("accent_alt", pal.color(QPalette::Link))),
                           rgb(pick("wave_background", pal.color(QPalette::Base)))};
+    // --- end p2-look
 }
 
 void VisualizerPanel::tick() {

@@ -212,10 +212,22 @@ Roughly by how much they'd matter to a user.
   sunset, blue hour and twilight, with day and night pictures
   cross-fading), checked twice a minute; Mall Pastel '95 can be held at a
   phase (View > Theme > Phase, as upstream's Settings > Appearance >
-  Phase). Not yet: the user's own coordinates for the sun (the time
-  zone's place is used), pictures a theme file carries for its columns,
-  the panels' one-point hard shadow (a 2 px bevel only), the halo on the
-  clock digits and the active tab
+  Phase). <!-- p2-motion -->The sun is worked out where the time zone is,
+  or at the user's own coordinates (Preferences > Appearance > Live
+  themes, upstream's group: Follow the sun where my time zone (…) / at
+  these coordinates, Latitude and Longitude, today's sunrise and sunset
+  there).<!-- end p2-motion --> <!-- p2-look -->A theme file's own pictures (its columns'
+  capital, shaft and base, lane art, bar marble: carried in its `assets` or
+  beside it); each panel's one-point hard shadow right and below in the
+  bevel's third colour; the light under the active tab on the bevelled
+  themes too; the time display drawn as upstream's readout (a `clock`
+  theme's sunken face, its digits haloed in the theme's `neon`; otherwise
+  a chamfered glass box with ghost segments behind digits glowing in the
+  accent, the second accent while recording); a marker theme's lane art
+  only while the editor is empty, as upstream; the Mixer's strips on the
+  glass (the picture shows through, as upstream's Mixer has no ground of
+  its own; the editors, meters, room and piano grid keep upstream's solid
+  ground)<!-- end p2-look -->
 
 - ✅ **Start-up and pointers** (`hud.rs` boot, `splash.rs`, `jingles.rs`,
   `pointers.rs`, `hwcursor.rs`; `src/chrome/Boot`, `Splash`, `Jingles`,
@@ -234,10 +246,15 @@ Roughly by how much they'd matter to a user.
   screens and jingles off and sets the jingle's level (with Play to hear
   it). The theme's own mouse pointers (glass, phosphor, mall) replace every
   standard cursor app-wide as real cursors at the screen's scale, with
-  upstream's hotspots (View > Theme Pointers turns them off). Not yet:
-  caustic light and wind in the splashes (drawn by the HUD backdrop only),
-  hand-drawn boil and an untextured title bent in bands rather than on a
-  fine mesh; trim-left/right pointers (no cursor asks for them, as upstream)
+  upstream's hotspots (View > Theme Pointers turns them off).
+  <!-- p2-motion -->Undercurrent's light playing through the water under
+  the title (its caustics, multiplied over the water as upstream's shader
+  lays them, still when the theme has no motion), wind in a `pop:` /
+  `scribble:` splash's picture, and a title without a letter mask bent
+  smoothly pixel by pixel as upstream's mesh bends it; none of the
+  caustics or wind in Lite.<!-- end p2-motion --> Not yet: hand-drawn boil
+  bent in bands rather than on a fine mesh; trim-left/right pointers (no
+  cursor asks for them, as upstream)
 
 - ✅ **The retro chrome** (`retro.rs`, `backlit.rs`, `skin.rs` fonts,
   `phasewheel.rs` pixel; `src/chrome/Retro`, `Backlit`, `Fonts`): Grey
@@ -260,9 +277,12 @@ Roughly by how much they'd matter to a user.
   behind in their colour when on or held, light thrown round them) and
   its other buttons in the same smoky plastic; a `pixel` theme's Phase
   Wheel drawn coarse, three screen pixels to a drawn one. Switching to
-  another theme puts the style, font and style sheet back. Not yet: text
-  in a list row's own widgets turning white on the navy row (the Files
-  list), Win95's etched grey disabled text
+  another theme puts the style, font and style sheet back.
+  <!-- p2-motion -->Every word on a navy row white, a list row's own
+  widgets too (the Files list's name, status, length and close cross),
+  and a disabled widget greyed as egui greys it (black text, ticks and
+  arrows to grey 96, a white field or check box to 223; upstream draws
+  no etched text).<!-- end p2-motion -->
 
 ## New in 2.4–2.5.2
 
@@ -400,10 +420,28 @@ Features upstream had that the port had not carried over, all in now:
   devices as starting a recording does (Linux) <!-- p2-trans -->
 - ✅ **Undo names** as upstream's (wording and capitals), translated in the
   Edit menu as in the History panel <!-- p2-trans -->
-- Still differs: OTIO export is its own menu item; no dragging a set-aside
-  session out of the Files panel as a clip; the Inspector has no File info
-  section; the marker theme's lane art; the Visualizer's Theme colours don't
-  take the user's Phase Wheel colours; VST3/VST2/CLAP still load on Windows
+- ✅ **Session clips from the Files panel** (`files_panel.rs` DragSession,
+  `linked.rs` insert_parked, `multitrack.rs` file_drop): a set-aside
+  session drags onto the lanes; its mix as it is here (unsaved edits
+  included) goes in on the audio track under the pointer (else a new
+  track) as one "Insert Session as Clip" step; a session never saved asks
+  to be saved first. Every drop on the lanes now lands as upstream's:
+  snapped as a dragged edge, and onto the start within 18 px of it
+  <!-- p2-sess -->
+- ✅ **The Inspector's FILE INFO** (`inspector.rs` file_info): in the
+  Waveform view, the open file's tags (Title, Artist, Album, Year, Genre,
+  Comment, Cover art, BWF fields) and "From the file: 2 cues, 1 chapter",
+  folding, open at first <!-- p2-sess -->
+- ✅ **The .otio copy in Save As** (`session_save.rs`): Save Session As
+  lists "OpenTimelineIO (*.otio), a copy" with the session's own formats;
+  File › Export Timeline for Video Editors (.otio) opens it with that
+  picked; the session keeps its file <!-- p2-sess -->
+- ✅ **Phase Wheel colours** (right-click the wheel > Colors...: Low notes,
+  High notes, Reset to the theme's colors; kept in `phase_wheel.json` as
+  upstream), the dots running from one to the other up the colour wheel
+  (else the theme's `phase_low` / `phase_high`, else red to magenta), and
+  the Visualizer's Theme colors taking them first <!-- p2-look -->
+- Still differs: VST3/VST2/CLAP still load on Windows
   only, as upstream
 
 ### Deliberately not carried over

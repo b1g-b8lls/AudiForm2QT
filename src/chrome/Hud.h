@@ -28,6 +28,7 @@ struct Look {
     double pictureTile = 0, pictureVeil = 0, vignette = 0, caustics = 0, wind = 0, glow = 0;
     bool brackets = false;
     bool bevel = false; // a skinned (bevelled) theme: its panels are the skin's
+    QColor bevelShadow; // --- p2-look: its panels' one-point hard shadow
     bool mall = false;  // Mall Pastel '95: a directory sign for the serial
     bool pixel = false;
 };

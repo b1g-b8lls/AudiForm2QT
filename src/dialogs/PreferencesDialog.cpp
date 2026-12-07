@@ -7,6 +7,7 @@
 #include "Translator.h"
 #include "Session.h"
 #include "chrome/Jingles.h" // Start-up: splash screens and jingles
+#include "chrome/LiveTheme.h" // --- p2-motion: Live themes' place // --- end p2-motion
 #include <QDoubleSpinBox>
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
@@ -344,6 +345,63 @@ QWidget *PreferencesDialog::appearancePage() {
         pg->layout()->addWidget(note(pg, tr("While nothing else is moving. Lower rates save power; playing, recording and using the app run at full speed.")));
     }
     // --- end theme performance
+    // --- p2-motion: Live themes (upstream's Settings > Appearance group of
+    // that name): where the sun is worked out for.
+    {
+        QGroupBox *lg = group(page, v, tr("Live themes"));
+        QString where;
+        const QPointF zone = LiveTheme::zonePlace(&where);
+        where.replace(QLatin1String("your "), QLatin1String("my "));
+        auto *placeGroup = new QButtonGroup(lg);
+        placeGroup->setObjectName("PrefLivePlace");
+        auto *byZone = new QRadioButton(tr("Follow the sun where %1").arg(where), lg);
+        auto *byCoords = new QRadioButton(tr("Follow the sun at these coordinates"), lg);
+        byZone->setObjectName("PrefLivePlaceZone");
+        byCoords->setObjectName("PrefLivePlaceCoords");
+        placeGroup->addButton(byZone, 0);
+        placeGroup->addButton(byCoords, 1);
+        lg->layout()->addWidget(byZone);
+        lg->layout()->addWidget(byCoords);
+        auto *coords = new QWidget(lg);
+        auto *cr = new QHBoxLayout(coords);
+        cr->setContentsMargins(0, 0, 0, 0);
+        auto degrees = [coords](const char *name, double range) {
+            auto *d = new QDoubleSpinBox(coords);
+            d->setObjectName(QLatin1String(name));
+            d->setRange(-range, range);
+            d->setDecimals(2);
+            d->setSingleStep(0.05);
+            d->setSuffix(QStringLiteral("°"));
+            return d;
+        };
+        QDoubleSpinBox *lat = degrees("PrefLiveLat", 90.0), *lon = degrees("PrefLiveLon", 180.0);
+        cr->addWidget(new QLabel(tr("Latitude"), coords));
+        cr->addWidget(lat);
+        cr->addWidget(new QLabel(tr("Longitude"), coords));
+        cr->addWidget(lon);
+        cr->addStretch();
+        lg->layout()->addWidget(coords);
+        auto *hint = note(lg, tr("North and east are positive: Denver is 39.74, -104.99."));
+        lg->layout()->addWidget(hint);
+        auto *today = note(lg, QString());
+        today->setObjectName("PrefLiveToday");
+        lg->layout()->addWidget(today);
+        // Today's sunrise and sunset at the place shown, as it is edited.
+        auto update = [=] {
+            const bool custom = byCoords->isChecked();
+            coords->setVisible(custom);
+            hint->setVisible(custom);
+            const QPointF at = custom ? QPointF(lat->value(), lon->value()) : zone;
+            today->setText(LiveTheme::todayThere(at) + QLatin1Char(' ') +
+                           tr("Mall Pastel '95 Live turns from day to night as the sun goes from 4° up to 9° below the horizon, so dusk and dawn last as long as they do there, on this date. This stays on your computer."));
+        };
+        // (Coordinates not set yet start from the time zone's place: load.)
+        connect(byCoords, &QRadioButton::toggled, this, update);
+        connect(lat, &QDoubleSpinBox::valueChanged, this, update);
+        connect(lon, &QDoubleSpinBox::valueChanged, this, update);
+        update();
+    }
+    // --- end p2-motion
     // --- Language (upstream's Settings > Appearance > Language): AudiForm
     // 2's own translations, through src/Translator.
     {
@@ -730,6 +788,13 @@ void PreferencesDialog::load() {
         const bool motion = Prefs::themeMotion();
         fps->setEnabled(motion);
     }
+    if (auto *places = findChild<QButtonGroup *>(QStringLiteral("PrefLivePlace"))) { // --- p2-motion: Live themes
+        const std::optional<QPointF> at = LiveTheme::place();
+        const QPointF shown = at.value_or(LiveTheme::zonePlace());
+        findChild<QDoubleSpinBox *>(QStringLiteral("PrefLiveLat"))->setValue(shown.x());
+        findChild<QDoubleSpinBox *>(QStringLiteral("PrefLiveLon"))->setValue(shown.y());
+        places->button(at ? 1 : 0)->setChecked(true);
+    } // --- end p2-motion
     // The device choice as saved: listed first so it's selected.
     const af2::DeviceSetup d = savedSetup();
     m_output->addItem(QString(), qs(d.output));
@@ -755,6 +820,13 @@ bool PreferencesDialog::apply() {
     s.setValue("prefs/onefile", m_storageGroup->checkedId() == 1);
     s.setValue("prefs/mediaFolder", m_mediaFolder->text().trimmed().isEmpty() ? QStringLiteral("Audio") : m_mediaFolder->text().trimmed());
     configureMedia(m_session);
+    if (auto *places = findChild<QButtonGroup *>(QStringLiteral("PrefLivePlace"))) { // --- p2-motion: Live themes
+        if (places->checkedId() == 1)
+            LiveTheme::setPlace(QPointF(findChild<QDoubleSpinBox *>(QStringLiteral("PrefLiveLat"))->value(),
+                                        findChild<QDoubleSpinBox *>(QStringLiteral("PrefLiveLon"))->value()));
+        else
+            LiveTheme::setPlace(std::nullopt);
+    } // --- end p2-motion
     if (auto *lang = findChild<QComboBox *>(QStringLiteral("PrefLanguage"))) // the language
         Translator::setPreference(lang->currentData().toString());
     const QString theme = m_theme->currentData().toString();

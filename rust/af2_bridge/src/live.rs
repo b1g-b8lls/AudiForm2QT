@@ -9,7 +9,7 @@
 
 use std::sync::Mutex;
 
-use af2_appcore::live;
+use af2_appcore::{live, sun};
 use af2_appcore::theme::{load_all, user_dir, Theme};
 
 /// The sun's height and the held phase's key the themes show for.
@@ -22,8 +22,40 @@ fn phase_of(key: &str) -> Option<f64> {
 /// The sun's height (degrees) for the Live themes at `unix` seconds, the
 /// clock `offset_min` from UTC, in time zone `zone` (IANA name) or
 /// `windows_key` (its Windows zone); `AF2_LIVE_ELEVATION` overrides.
+/// At the user's place when they set one (`theme_set_place`).
 pub fn theme_sun_elevation(unix_secs: f64, offset_min: f64, zone: &str, windows_key: &str) -> f64 {
-    live::elevation_now(unix_secs, offset_min, zone, windows_key, None)
+    let user = PLACE.lock().map(|p| *p).unwrap_or(None);
+    live::elevation_now(unix_secs, offset_min, zone, windows_key, user)
+}
+
+/// The user's coordinates for the sun (upstream's `live_place`), if set.
+static PLACE: Mutex<Option<[f64; 2]>> = Mutex::new(None);
+
+/// Works the sun out at `lat`, `lon` (`on`), else where the time zone is.
+pub fn theme_set_place(on: bool, lat: f64, lon: f64) {
+    let p = (on && lat.is_finite() && lon.is_finite()).then(|| [lat.clamp(-90.0, 90.0), lon.clamp(-180.0, 180.0)]);
+    if let Ok(mut s) = PLACE.lock() {
+        *s = p;
+    }
+}
+
+/// The time zone's place, for Preferences ("Follow the sun where ...").
+pub fn theme_sun_place(offset_min: f64, zone: &str, windows_key: &str) -> crate::ffi::SunPlace {
+    let (lat, lon, label) = sun::place(None, offset_min, zone, windows_key);
+    crate::ffi::SunPlace { lat, lon, label }
+}
+
+/// Today's sunrise and sunset at `lat`, `lon`, in upstream's words.
+pub fn theme_sun_today(lat: f64, lon: f64, unix_secs: f64, offset_min: f64) -> String {
+    match sun::rise_and_set(lat, lon, unix_secs, offset_min) {
+        (Some(r), Some(s)) => {
+            format!("Today there: sunrise {}, sunset {}.", sun::clock_text(r), sun::clock_text(s))
+        }
+        (None, None) if sun::elevation(lat, lon, unix_secs) > 0.0 => "Today there: the sun doesn't set.".into(),
+        (None, None) => "Today there: the sun doesn't rise.".into(),
+        (Some(r), None) => format!("Today there: sunrise {}, no sunset.", sun::clock_text(r)),
+        (None, Some(s)) => format!("Today there: no sunrise, sunset {}.", sun::clock_text(s)),
+    }
 }
 
 /// Shows the themes for the sun `elevation` degrees up, and Mall Pastel
@@ -79,4 +111,25 @@ mod tests {
         assert!(held.live_blended);
         theme_set_sky(90.0, "");
     }
+
+    // --- p2-motion
+    #[test]
+    fn the_users_place_moves_the_sun() {
+        if std::env::var_os("AF2_LIVE_ELEVATION").is_some() {
+            return;
+        }
+        // Midsummer noon (UTC): day near the North Pole, night near the South.
+        let noon = 1_782_043_200.0;
+        theme_set_place(true, 89.0, 0.0);
+        assert!(theme_sun_elevation(noon, 0.0, "Europe/London", "") > 20.0);
+        theme_set_place(true, -89.0, 0.0);
+        assert!(theme_sun_elevation(noon, 0.0, "Europe/London", "") < -20.0);
+        theme_set_place(false, 0.0, 0.0);
+        let zone = theme_sun_place(0.0, "Europe/London", "");
+        assert!(zone.label.starts_with("your "), "{}", zone.label);
+        assert_eq!(theme_sun_today(89.0, 0.0, noon, 0.0), "Today there: the sun doesn't set.");
+        assert_eq!(theme_sun_today(-89.0, 0.0, noon, 0.0), "Today there: the sun doesn't rise.");
+        assert!(theme_sun_today(39.74, -104.99, noon, -360.0).starts_with("Today there: sunrise "));
+    }
+    // --- end p2-motion
 }

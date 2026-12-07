@@ -2,6 +2,7 @@
 // Copyright (c) The AudiForm2QT contributors.
 #pragma once
 
+#include <QColor> // --- p2-look
 #include <QPixmap>
 #include <QWidget>
 #include <functional>
@@ -58,6 +59,21 @@ private:
     int m_rate = 48000;
 };
 
+// --- p2-look: the user's own Phase Wheel colours (upstream's PhasePrefs
+// `low` / `high`, kept in phase_wheel.json in the data folder). None
+// chosen: the theme's (`phase_low` / `phase_high`), else red to magenta.
+// The Visualizer's Theme colors take the user's own too.
+namespace PhaseColors {
+QColor userLow(); // invalid: none chosen
+QColor userHigh();
+void setUser(const QColor &low, const QColor &high); // invalid: back to the theme's
+QColor low();
+QColor high();
+// From `low` to `high` up the colour wheel (hue rising), t in 0..1.
+QColor ramp(const QColor &low, const QColor &high, double t);
+} // namespace PhaseColors
+// --- end p2-look
+
 // Phase Wheel: each dot a band of frequencies, its distance from the
 // centre the frequency, its angle the phase of "Compare to" against
 // "Signal", its size the level; the bar under it the correlation.
@@ -71,6 +87,8 @@ protected:
     void refresh() override;
     void paintEvent(QPaintEvent *) override;
     QSize sizeHint() const override { return {260, 300}; }
+
+    void contextMenuEvent(QContextMenuEvent *) override; // --- p2-look: Colors...
 
 private:
     QComboBox *m_a, *m_b;

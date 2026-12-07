@@ -47,10 +47,14 @@ mod i18n; // the interface's languages, upstream's translations (src/Translator)
 use i18n::{i18n_current, i18n_init, i18n_languages, i18n_system, i18n_tr};
 mod live; // live themes: day into night by the sun (src/Theme.cpp, src/chrome/Skin)
 mod session_files; // --- sessions: backups, archives, session clips, .otio, New Multitrack Session
+use session_files::file_info; // --- p2-sess: the Inspector's File Info // --- end p2-sess
 // --- multi: the Multitrack's 2.4-2.5.2 additions (layers, box, resets, live takes)
 mod multi3;
 // --- end multi
 use live::{theme_live_key, theme_set_sky, theme_sun_elevation};
+// --- p2-motion: the user's own place for the sun (Preferences > Appearance > Live themes)
+use live::{theme_set_place, theme_sun_place, theme_sun_today};
+// --- end p2-motion
 // --- shell-guide: the Getting Started guide (src/dialogs/GuideDialog)
 mod guide;
 use guide::{guide_sections, guide_tour};
@@ -1065,6 +1069,14 @@ mod ffi {
     }
     // --- end shell
 
+    // --- p2-motion: a place for the sun (live.rs)
+    struct SunPlace {
+        lat: f64,
+        lon: f64,
+        label: String,
+    }
+    // --- end p2-motion
+
     /// A language: its code ("de", "pt-BR") and its name in itself.
     struct LangEntry {
         code: String,
@@ -1803,6 +1815,17 @@ mod ffi {
         /// The sun's height theme `name`'s blend would be for (NaN when
         /// it shows as it is): apply again when it changes.
         fn theme_live_key(data: &str, name: &str, elevation: f64, phase: &str) -> f64;
+        // --- p2-motion: the user's own place for the sun (upstream's live_place)
+        /// Where the Live themes work the sun out for from now on: the
+        /// user's coordinates (`on`), else the time zone's place.
+        fn theme_set_place(on: bool, lat: f64, lon: f64);
+        /// The time zone's place (the user's ignored), with a few words on
+        /// where that is ("your time zone (Berlin)").
+        fn theme_sun_place(offset_min: f64, zone: &str, windows_key: &str) -> SunPlace;
+        /// Upstream's "Today there: sunrise 7:41, sunset 16:12." for the
+        /// place at `lat`, `lon`.
+        fn theme_sun_today(lat: f64, lon: f64, unix_secs: f64, offset_min: f64) -> String;
+        // --- end p2-motion
 
         // --- Languages: upstream's translations (src/Translator) ---
         /// Sets the data folder and shows `code` ("" = the system's language).
@@ -2346,6 +2369,17 @@ mod ffi {
         label: String,
     }
 
+    // --- p2-sess: the Inspector's File Info
+    /// A file's tags (label, value in turn) and the markers found in it.
+    #[derive(Default)]
+    struct FileInfoRows {
+        rows: Vec<String>,
+        cues: u32,
+        ranges: u32,
+        chapters: u32,
+    }
+    // --- end p2-sess
+
     /// What the .otio copy left out or moved.
     struct OtioCounts {
         tracks_left_out: u32,
@@ -2397,6 +2431,16 @@ mod ffi {
         /// The session written as a template at `path`; the toast.
         fn sess_save_template(self: &mut Editor, path: &str) -> Result<String>;
         // --- end p2-tmpl
+        // --- p2-sess: a set-aside session dragged out of the Files panel
+        /// Set-aside session `i` (as mt_session_title counts) as a session
+        /// clip on `track` (0: a new track) at `at`; the toast.
+        fn sess_linked_insert_parked(self: &mut Editor, i: u32, track: u64, at: f64) -> Result<String>;
+        /// Where a drop at `t` lands: snapped (edges when `objects`, ruler
+        /// marks `step` apart, within `tol`), then onto the session start.
+        fn mt_drop_time(self: &Editor, t: f64, tol: f64, step: f64, objects: bool, px_per_sec: f64) -> f64;
+        /// The tags and markers found in the file at `path` (Inspector).
+        fn file_info(path: &str, rate: u32) -> FileInfoRows;
+        // --- end p2-sess
         fn sess_folder_name(self: &Editor, name: &str) -> String;
         /// Makes the session; the file to save it to (in its new folder).
         fn sess_new_session(

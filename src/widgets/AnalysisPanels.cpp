@@ -13,6 +13,15 @@
 #include "rust/cxx.h"
 #include "af2_bridge_cxx/lib.h"
 
+#include <QColorDialog>     // --- p2-look
+#include <QContextMenuEvent> // --- p2-look
+#include <QDialog>          // --- p2-look
+#include <QDir>             // --- p2-look
+#include <QFile>            // --- p2-look
+#include <QJsonArray>       // --- p2-look
+#include <QJsonDocument>    // --- p2-look
+#include <QJsonObject>      // --- p2-look
+#include <QMenu>            // --- p2-look
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QGridLayout>
@@ -25,6 +34,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -127,6 +137,166 @@ void SpectrumPanel::paintEvent(QPaintEvent *) {
 
 // --- Phase Wheel ------------------------------------------------------------------------
 
+// --- p2-look: the Phase Wheel's colours (upstream's phasewheel.rs)
+namespace PhaseColors {
+namespace {
+const QColor kLow(0xff, 0x2a, 0x2a), kHigh(0xe0, 0x2a, 0xff);
+
+QString path() { return Theme::dataDir() + QStringLiteral("/phase_wheel.json"); }
+
+struct User {
+    QColor low, high;
+    bool read = false;
+};
+User &user() {
+    static User u;
+    if (!u.read) {
+        u.read = true;
+        QFile f(path());
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            auto colour = [](const QJsonValue &v) {
+                const QJsonArray a = v.toArray();
+                return a.size() == 3 ? QColor(a[0].toInt(), a[1].toInt(), a[2].toInt()) : QColor();
+            };
+            u.low = colour(o.value("low"));
+            u.high = colour(o.value("high"));
+        }
+    }
+    return u;
+}
+
+// Upstream's rgb_to_hsl / hsl_to_rgb: hue in degrees, s and l 0..1.
+void toHsl(const QColor &c, double &h, double &s, double &l) {
+    const double r = c.red() / 255.0, g = c.green() / 255.0, b = c.blue() / 255.0;
+    const double mx = std::max({r, g, b}), mn = std::min({r, g, b});
+    l = (mx + mn) / 2;
+    if (mx == mn) {
+        h = s = 0;
+        return;
+    }
+    const double d = mx - mn;
+    s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    h = mx == r ? (g - b) / d + (g < b ? 6 : 0) : mx == g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h *= 60;
+}
+
+QColor fromHsl(double h, double s, double l) {
+    const double hue = std::fmod(std::fmod(h, 360.0) + 360.0, 360.0) / 360.0;
+    if (s == 0)
+        return QColor::fromRgbF(float(l), float(l), float(l));
+    const double q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q;
+    auto f = [p, q](double t) {
+        const double u = t - std::floor(t);
+        return u < 1.0 / 6 ? p + (q - p) * 6 * u : u < 0.5 ? q : u < 2.0 / 3 ? p + (q - p) * (2.0 / 3 - u) * 6 : p;
+    };
+    auto byte = [](double v) { return std::clamp(int(std::lround(v * 255)), 0, 255); };
+    return QColor(byte(f(hue + 1.0 / 3)), byte(f(hue)), byte(f(hue - 1.0 / 3)));
+}
+} // namespace
+
+QColor userLow() { return user().low; }
+QColor userHigh() { return user().high; }
+
+void setUser(const QColor &low, const QColor &high) {
+    User &u = user();
+    u.low = low;
+    u.high = high;
+    // Kept beside upstream's other Phase Wheel choices in the same file.
+    QJsonObject o;
+    QFile f(path());
+    if (f.open(QIODevice::ReadOnly)) {
+        o = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+    }
+    auto value = [](const QColor &c) {
+        return c.isValid() ? QJsonValue(QJsonArray{c.red(), c.green(), c.blue()}) : QJsonValue(QJsonValue::Null);
+    };
+    o.insert("low", value(low));
+    o.insert("high", value(high));
+    QDir().mkpath(Theme::dataDir());
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(o).toJson());
+}
+
+QColor low() {
+    if (user().low.isValid())
+        return user().low;
+    const QColor t = Theme::instance()->lookColor("phase_low");
+    return t.isValid() ? t : kLow;
+}
+
+QColor high() {
+    if (user().high.isValid())
+        return user().high;
+    const QColor t = Theme::instance()->lookColor("phase_high");
+    return t.isValid() ? t : kHigh;
+}
+
+QColor ramp(const QColor &lo, const QColor &hi, double t) {
+    double h0, s0, l0, h1, s1, l1;
+    toHsl(lo, h0, s0, l0);
+    toHsl(hi, h1, s1, l1);
+    if (h1 < h0)
+        h1 += 360;
+    const double u = std::clamp(t, 0.0, 1.0);
+    return fromHsl(h0 + (h1 - h0) * u, s0 + (s1 - s0) * u, l0 + (l1 - l0) * u);
+}
+} // namespace PhaseColors
+
+namespace {
+// The colour buttons show the colours in use.
+void showSwatches(QDialog *dlg) {
+    for (const bool isLow : {true, false})
+        if (auto *b = dlg->findChild<QPushButton *>(isLow ? QStringLiteral("PhaseLowColor") : QStringLiteral("PhaseHighColor")))
+            b->setStyleSheet(QStringLiteral("background: %1;").arg((isLow ? PhaseColors::low() : PhaseColors::high()).name()));
+}
+} // namespace
+
+void PhaseWheelPanel::contextMenuEvent(QContextMenuEvent *e) {
+    QMenu menu(this);
+    menu.addAction(tr("Colors..."), this, [this] {
+        // Upstream's "Phase Wheel colors" window: the two ends, or the theme's.
+        auto *dlg = findChild<QDialog *>(QStringLiteral("PhaseWheelColors"));
+        if (!dlg) {
+            dlg = new QDialog(this);
+            dlg->setObjectName(QStringLiteral("PhaseWheelColors"));
+            dlg->setWindowTitle(tr("Phase Wheel colors"));
+            auto *grid = new QGridLayout(dlg);
+            auto swatch = [this, dlg, grid](int row, const QString &label, bool isLow) {
+                grid->addWidget(new QLabel(label, dlg), row, 0);
+                auto *b = new QPushButton(dlg);
+                b->setObjectName(isLow ? QStringLiteral("PhaseLowColor") : QStringLiteral("PhaseHighColor"));
+                b->setFixedSize(40, 20);
+                connect(b, &QPushButton::clicked, this, [this, dlg, b, isLow] {
+                    const QColor c = QColorDialog::getColor(isLow ? PhaseColors::low() : PhaseColors::high(), b);
+                    if (!c.isValid())
+                        return;
+                    PhaseColors::setUser(isLow ? c : PhaseColors::userLow(), isLow ? PhaseColors::userHigh() : c);
+                    showSwatches(dlg);
+                    update();
+                });
+                grid->addWidget(b, row, 1);
+            };
+            swatch(0, tr("Low notes (20 Hz)"), true);
+            swatch(1, tr("High notes (20 kHz)"), false);
+            auto *reset = new QPushButton(tr("Reset to the theme's colors"), dlg);
+            reset->setObjectName(QStringLiteral("PhaseColorsReset"));
+            connect(reset, &QPushButton::clicked, this, [this, dlg] {
+                PhaseColors::setUser({}, {});
+                showSwatches(dlg);
+                update();
+            });
+            grid->addWidget(reset, 2, 0, 1, 2);
+        }
+        showSwatches(dlg);
+        dlg->show();
+        dlg->raise();
+    });
+    menu.exec(e->globalPos());
+}
+// --- end p2-look
+
 PhaseWheelPanel::PhaseWheelPanel(Session *session, QWidget *parent) : LivePanel(session, 30, parent) {
     setObjectName("PhaseWheelPanel");
     setMinimumSize(160, 200);
@@ -178,6 +348,14 @@ void PhaseWheelPanel::paintEvent(QPaintEvent *) {
         q.setPen(QPen(palette().color(QPalette::Highlight), pixel ? kPixel : 1.5));
         q.drawEllipse(c, R, R);
     };
+    // --- p2-look: the dots' 64 colours
+    QColor pal[64];
+    {
+        const QColor lo = PhaseColors::low(), hi = PhaseColors::high();
+        for (int i = 0; i < 64; ++i)
+            pal[i] = PhaseColors::ramp(lo, hi, i / 63.0);
+    }
+    // --- end p2-look
     auto drawWheel = [&](QPainter &q) {
         if (pixel) {
             drawGrid(q);
@@ -201,8 +379,9 @@ void PhaseWheelPanel::paintEvent(QPaintEvent *) {
             const float phase = m_bins[i], level = m_bins[i + 1], pitch = m_bins[i + 2], coh = m_bins[i + 3];
             const double r = (0.04 + 0.96 * pitch) * R;
             const QPointF pt(c.x() + r * std::sin(phase), c.y() - r * std::cos(phase));
-            // Red (low) round to magenta (high), as upstream's default.
-            QColor col = QColor::fromHsvF(std::fmod(0.0 + pitch * 0.83, 1.0), 0.85, 1.0);
+            // --- p2-look: low to high up the colour wheel (red to magenta
+            // unless the user or the theme chose others), 64 steps as upstream.
+            QColor col = pal[std::clamp(int(std::lround(pitch * 63)), 0, 63)];
             col.setAlphaF(std::min(0.85, (0.15 + 1.1 * level) * (0.5 + 0.5 * coh)));
             if (pixel) {
                 // A square on the coarse grid.

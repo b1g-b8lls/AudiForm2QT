@@ -11,6 +11,11 @@ class QLineEdit;
 class QListWidget;
 class Session;
 
+// --- p2-sess: what dragging a set-aside session carries (its index among
+// the open sessions), to go in as a session clip (upstream's DragSession).
+inline constexpr char kSessionMime[] = "application/x-af2qt-session";
+// --- end p2-sess
+
 // The open sessions and audio files (a dock panel, after upstream's Files
 // panel): the session in front and the file in the editor are current;
 // clicking another brings it to the front.
@@ -49,4 +54,5 @@ private:
     QLabel *m_hint;
     int m_dragRow = -1;
     QPoint m_dragFrom;
+    int m_dragSession = -1; // --- p2-sess // --- end p2-sess
 };

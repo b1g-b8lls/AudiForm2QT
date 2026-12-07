@@ -12,6 +12,7 @@
 #include <QSettings>
 #include <QTimeZone>
 #include <QTimer>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -30,17 +31,73 @@ double g_key = std::nan("");
 
 namespace LiveTheme {
 
-double elevation() {
+namespace {
+struct Clock {
+    double secs, offset;
+    QByteArray zone, win;
+};
+Clock clockNow() {
     const QDateTime now = QDateTime::currentDateTime();
-    const double secs = now.toMSecsSinceEpoch() / 1000.0;
-    const double offset = now.offsetFromUtc() / 60.0;
-    const QByteArray zone = QTimeZone::systemTimeZoneId();
+    Clock c{now.toMSecsSinceEpoch() / 1000.0, now.offsetFromUtc() / 60.0, QTimeZone::systemTimeZoneId(), {}};
 #ifdef Q_OS_WIN
-    const QByteArray win = QTimeZone::ianaIdToWindowsId(zone);
-#else
-    const QByteArray win;
+    c.win = QTimeZone::ianaIdToWindowsId(c.zone);
 #endif
-    return af2::theme_sun_elevation(secs, offset, Utf8(QString::fromUtf8(zone)), Utf8(QString::fromUtf8(win)));
+    return c;
+}
+// The saved place, handed to the core once.
+void sendPlace(const std::optional<QPointF> &p) { af2::theme_set_place(p.has_value(), p ? p->x() : 0, p ? p->y() : 0); }
+} // namespace
+
+double elevation() {
+    static const bool sent = (sendPlace(place()), true);
+    Q_UNUSED(sent);
+    const Clock c = clockNow();
+    return af2::theme_sun_elevation(c.secs, c.offset, Utf8(QString::fromUtf8(c.zone)), Utf8(QString::fromUtf8(c.win)));
+}
+
+std::optional<QPointF> place() {
+    const QVariantList v = QSettings().value("prefs/livePlace").toList();
+    if (v.size() != 2)
+        return std::nullopt;
+    bool okLat = false, okLon = false;
+    const double lat = v[0].toDouble(&okLat), lon = v[1].toDouble(&okLon);
+    if (!okLat || !okLon || !std::isfinite(lat) || !std::isfinite(lon))
+        return std::nullopt;
+    return QPointF(std::clamp(lat, -90.0, 90.0), std::clamp(lon, -180.0, 180.0));
+}
+
+void setPlace(std::optional<QPointF> latLon) {
+    if (latLon)
+        latLon = QPointF(std::clamp(latLon->x(), -90.0, 90.0), std::clamp(latLon->y(), -180.0, 180.0));
+    if (latLon == place())
+        return;
+    QSettings s;
+    if (latLon)
+        s.setValue("prefs/livePlace", QVariantList{latLon->x(), latLon->y()});
+    else
+        s.remove("prefs/livePlace");
+    sendPlace(latLon);
+    // A live theme shows the sky of the new place at once.
+    Theme *th = Theme::instance();
+    const double key =
+        af2::theme_live_key(Utf8(Theme::dataDir()), Utf8(th->current()), elevation(), Utf8(phase()));
+    const bool same = (std::isnan(key) && std::isnan(g_key)) || key == g_key;
+    if (!same)
+        th->apply(th->current());
+}
+
+QPointF zonePlace(QString *label) {
+    const Clock c = clockNow();
+    const af2::SunPlace p = af2::theme_sun_place(c.offset, Utf8(QString::fromUtf8(c.zone)), Utf8(QString::fromUtf8(c.win)));
+    if (label)
+        *label = QString::fromUtf8(p.label.data(), static_cast<qsizetype>(p.label.size()));
+    return QPointF(p.lat, p.lon);
+}
+
+QString todayThere(QPointF latLon) {
+    const Clock c = clockNow();
+    const rust::String t = af2::theme_sun_today(latLon.x(), latLon.y(), c.secs, c.offset);
+    return QString::fromUtf8(t.data(), static_cast<qsizetype>(t.size()));
 }
 
 QString phase() { return QSettings().value("theme/mallPhase", QStringLiteral("day")).toString(); }

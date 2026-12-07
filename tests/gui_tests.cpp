@@ -23,6 +23,8 @@
 #include <QDir>
 #include <QFrame>
 #include <QJsonObject>
+#include <QJsonArray>  // --- p2-look
+#include <QScrollArea> // --- p2-look
 #include <QCheckBox>
 #include <QLabel>
 #include <QListWidget>
@@ -119,6 +121,8 @@
 #include "chrome/Jingles.h"  // jingles and theme pointers
 #include "chrome/Pointers.h"
 #include "chrome/Splash.h"
+#include "chrome/LiveTheme.h" // --- p2-motion
+#include <QVBoxLayout> // --- end p2-motion
 #include <QPointer>
 #include "chrome/HudCaustics.h"
 #include "views/WaveformEditor.h"
@@ -225,6 +229,13 @@ private:
         if (!dir.isEmpty())
             m_win->grab().save(QStringLiteral("%1/%2.png").arg(dir, QLatin1String(name)));
     }
+
+    // --- p2-motion: with AF2QT_TEST_SHOTS=<dir>, saves `img` there.
+    static void motionShot(const QImage &img, const char *name) {
+        if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+            img.save(QStringLiteral("%1/%2.png").arg(dir, QLatin1String(name)));
+    }
+    // --- end p2-motion
 
     void key(int k, Qt::KeyboardModifiers mods = Qt::NoModifier) {
         QTest::keyClick(m_win, static_cast<Qt::Key>(k), mods);
@@ -5873,6 +5884,322 @@ private Q_SLOTS:
         QVERIFY(!running());
     }
     // --- end step2-jobs
+    // --- p2-look: theme look details (src/chrome Skin, Hud; the Phase
+    // Wheel's colours in the Visualizer)
+    // With AF2QT_TEST_SHOTS set, a picture of the window in each theme.
+    void lookThemeShots() {
+        if (qEnvironmentVariable("AF2QT_TEST_SHOTS").isEmpty())
+            QSKIP("AF2QT_TEST_SHOTS not set");
+        const QString before = Theme::instance()->current();
+        m_win->resize(1280, 800);
+        QStringList names;
+        for (const auto &e : Theme::instance()->list())
+            names << e.name;
+        names << QStringLiteral("Undercurrent") << QString::fromUtf8("Mall Pastel '95 Night (モール・パステル '95 ナイト)");
+        for (const QString &name : std::as_const(names)) {
+            QVERIFY(Theme::instance()->apply(name));
+            QTest::qWait(300);
+            QString n = name;
+            n.replace(QRegularExpression("[^A-Za-z0-9]+"), "-");
+            shot(qPrintable("look-" + n));
+        }
+        // Close-ups: the clock, a panel's corner, the editor's tab.
+        for (const QString &name : {QString::fromUtf8("Mall Pastel '95 Night (モール・パステル '95 ナイト)"),
+                                    QString::fromUtf8("Mall Pastel '95 (モール・パステル '95)"), QStringLiteral("Zero Point"),
+                                    QStringLiteral("Analog")}) {
+            QVERIFY(Theme::instance()->apply(name));
+            QTest::qWait(300);
+            QString n = name;
+            n.replace(QRegularExpression("[^A-Za-z0-9]+"), "-");
+            const QString d = qEnvironmentVariable("AF2QT_TEST_SHOTS");
+            auto *clock = m_win->findChild<QLabel *>("Clock");
+            clock->grab().scaled(clock->size() * 4).save(d + "/zoom-clock-" + n + ".png");
+            auto *files = m_win->findChild<QDockWidget *>("FilesDock");
+            const QRect g(files->mapTo(m_win, QPoint(0, 0)), files->size());
+            m_win->grab(QRect(g.bottomRight() - QPoint(60, 40), QSize(80, 60))).scaled(QSize(320, 240)).save(d + "/zoom-corner-" + n + ".png");
+            auto *tabs = m_win->findChild<QTabWidget *>("CenterTabs");
+            const QRect t = tabs->tabBar()->tabRect(0).translated(tabs->tabBar()->mapTo(m_win, QPoint(0, 0)));
+            m_win->grab(t.adjusted(-4, -4, 4, 4)).scaled((t.size() + QSize(8, 8)) * 3).save(d + "/zoom-tab-" + n + ".png");
+        }
+        // Each panel of a picture theme, to see the picture through it.
+        QVERIFY(Theme::instance()->apply("Moonlight Aero"));
+        const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS");
+        if (QWidget *b = m_win->findChild<QWidget *>("HudBackdrop"))
+            b->grab().save(dir + "/backdrop-moonlight.png");
+        QList<QPair<QString, QPixmap>> grabs;
+        for (QDockWidget *d : m_win->findChildren<QDockWidget *>()) {
+            d->show();
+            d->raise();
+            QTest::qWait(150);
+            grabs << qMakePair(d->objectName(), m_win->grab(QRect(d->mapTo(m_win, QPoint(0, 0)), d->size())));
+        }
+        if (auto *tabs = m_win->findChild<QTabWidget *>("CenterTabs"))
+            for (int i = 0; i < tabs->count(); ++i) {
+                tabs->setCurrentIndex(i);
+                QTest::qWait(150);
+                grabs << qMakePair(tabs->tabText(i), m_win->grab(QRect(tabs->mapTo(m_win, QPoint(0, 0)), tabs->size())));
+            }
+        // All in one picture, each scaled into a cell.
+        const QSize cell(400, 300);
+        QImage sheet(cell.width() * 5, cell.height() * int((grabs.size() + 4) / 5), QImage::Format_RGB32);
+        sheet.fill(Qt::black);
+        {
+            QPainter p(&sheet);
+            for (int i = 0; i < grabs.size(); ++i) {
+                const QRect r(QPoint((i % 5) * cell.width(), (i / 5) * cell.height()), cell);
+                const QPixmap pm = grabs[i].second.scaled(cell - QSize(4, 18), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                p.drawPixmap(r.topLeft() + QPoint(2, 16), pm);
+                p.setPen(Qt::yellow);
+                p.drawText(r.adjusted(2, 0, 0, 0), grabs[i].first);
+            }
+        }
+        sheet.save(dir + "/panels-moonlight.png");
+        for (const char *name : {"Moonlight Aero", "Undercurrent"}) {
+            QVERIFY(Theme::instance()->apply(name));
+            multitrackWithClip();
+            QTest::qWait(300);
+            shot(qPrintable(QStringLiteral("mt-%1").arg(QString(name).replace(' ', '-'))));
+            key(Qt::Key_1, Qt::AltModifier);
+            if (auto *tabs = m_win->findChild<QTabWidget *>("CenterTabs")) {
+                tabs->setCurrentIndex(1);
+                QTest::qWait(300);
+                shot(qPrintable(QStringLiteral("mixer-%1").arg(QString(name).replace(' ', '-'))));
+                tabs->setCurrentIndex(0);
+            }
+        }
+        QVERIFY(Theme::instance()->apply(before));
+    }
+
+    // How much of `w` paints a solid ground of its own (0..1), its
+    // children left out.
+    static double solidShare(QWidget *w) {
+        QImage img(w->size(), QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        w->render(&img, QPoint(), QRegion(), QWidget::RenderFlags());
+        int solid = 0, n = 0;
+        for (int y = 0; y < img.height(); y += 2)
+            for (int x = 0; x < img.width(); x += 2, ++n)
+                solid += qAlpha(img.pixel(x, y)) == 255;
+        return n ? solid / double(n) : 0.0;
+    }
+
+    // A theme file in the user's themes folder carrying `pictures` in its
+    // assets (each a solid colour, of the given size).
+    static void writeLookTheme(const QString &file, QJsonObject theme, const QList<std::tuple<QString, QSize, QColor>> &pictures) {
+        QJsonObject assets;
+        for (const auto &[name, size, colour] : pictures) {
+            QImage pic(size, QImage::Format_RGB32);
+            pic.fill(colour);
+            QByteArray png;
+            QBuffer buf(&png);
+            buf.open(QIODevice::WriteOnly);
+            pic.save(&buf, "PNG");
+            assets.insert(name, QString::fromLatin1("data:image/png;base64," + png.toBase64()));
+        }
+        theme.insert("assets", assets);
+        const QString dirT = Theme::dataDir() + "/themes";
+        QDir().mkpath(dirT);
+        QFile f(dirT + "/" + file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QJsonDocument(theme).toJson());
+    }
+
+    void lookMixerShowsThePicture() {
+        // On a picture theme the Mixer's strips stand on the glass, as
+        // upstream's (it has no ground of its own); the editor keeps its.
+        const QString before = Theme::instance()->current();
+        QVERIFY(Theme::instance()->apply("Moonlight Aero"));
+        auto *tabs = m_win->findChild<QTabWidget *>("CenterTabs");
+        auto *mixer = m_win->findChild<MixerPanel *>();
+        QVERIFY(tabs && mixer);
+        tabs->setCurrentWidget(mixer);
+        QApplication::processEvents();
+        auto *scroll = mixer->findChild<QScrollArea *>();
+        QVERIFY(scroll);
+        QVERIFY2(solidShare(scroll->viewport()) < 0.1, "the Mixer paints no ground over the picture");
+        QVERIFY2(solidShare(scroll->widget()) < 0.1, "nor do its strips' row");
+        QVERIFY(Theme::instance()->apply("System"));
+        QApplication::processEvents();
+        QVERIFY2(solidShare(scroll->viewport()) > 0.9, "the System theme keeps the desktop's ground");
+        QVERIFY(Theme::instance()->apply(before));
+    }
+
+    void lookColumnPicturesFromTheThemeFile() {
+        // A theme file's own columns: `<columns>-capital`, `-shaft` and
+        // `-base` pictures carried in its assets, drawn down both edges.
+        const QString before = Theme::instance()->current();
+        writeLookTheme("look-columns.af2theme",
+                       QJsonObject{{"name", "Look Columns"}, {"columns", "lookcol"}, {"column_width", 30}, {"realistic", false}},
+                       {{"lookcol-capital.png", QSize(30, 30), QColor(0, 200, 0)},
+                        {"lookcol-shaft.png", QSize(30, 12), QColor(220, 0, 0)},
+                        {"lookcol-base.png", QSize(30, 20), QColor(0, 0, 230)}});
+        QVERIFY(Theme::instance()->apply("Look Columns"));
+        QApplication::processEvents();
+        auto *col = m_win->findChild<QWidget *>("SkinColumnLeft");
+        QVERIFY(col && col->isVisible());
+        QCOMPARE(col->width(), 30);
+        const QImage img = col->grab().toImage();
+        const int x = img.width() / 2;
+        // Whatever bars run over its ends, the shaft fills the middle.
+        QCOMPARE(img.pixelColor(x, img.height() / 2), QColor(220, 0, 0));
+        int green = 0, blue = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            green += img.pixelColor(x, y) == QColor(0, 200, 0);
+            blue += img.pixelColor(x, y) == QColor(0, 0, 230);
+        }
+        QVERIFY2(green >= 20, "the capital at the top");
+        QVERIFY2(blue >= 12, "the base at the foot");
+        QVERIFY(m_win->findChild<QWidget *>("SkinColumnRight")->isVisible());
+        QVERIFY(Theme::instance()->apply(before));
+        QFile::remove(Theme::dataDir() + "/themes/look-columns.af2theme");
+    }
+
+    void lookMarkerLaneArtOnlyWhileEmpty() {
+        // A marker theme's lane art (bold drawings) shows only while the
+        // editor is empty, never under a waveform; a built-in theme's (the
+        // Mall's sun) shows under it.
+        const QString before = Theme::instance()->current();
+        writeLookTheme("look-marker.af2theme",
+                       QJsonObject{{"name", "Look Marker"}, {"chrome", "marker"}, {"lane_art", "lookart"}},
+                       {{"lookart.png", QSize(64, 44), QColor(255, 0, 255)}});
+        QVERIFY(Theme::instance()->apply("Look Marker"));
+        QVERIFY(MarkerChrome::on());
+        auto paint = [this](bool empty) {
+            QImage img(wave()->size(), QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            Skin::paintLaneArt(p, wave(), empty);
+            p.end();
+            int pink = 0;
+            for (int y = 0; y < img.height(); y += 2)
+                for (int x = 0; x < img.width(); x += 2) {
+                    const QColor c = img.pixelColor(x, y);
+                    pink += c.red() > 30 && c.blue() > 30 && c.green() < 10;
+                }
+            return pink;
+        };
+        QVERIFY2(paint(true) > 500, "drawn while the editor is empty");
+        QCOMPARE(paint(false), 0);
+        QVERIFY(Theme::instance()->apply(QString::fromUtf8("Mall Pastel '95 (モール・パステル '95)")));
+        QVERIFY(!MarkerChrome::on());
+        QImage img(wave()->size(), QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::black);
+        {
+            QPainter p(&img);
+            Skin::paintLaneArt(p, wave(), false);
+        }
+        QVERIFY2(img != [&] { QImage b(img.size(), img.format()); b.fill(Qt::black); return b; }(),
+                 "the Mall's sun under the waveform");
+        QVERIFY(Theme::instance()->apply(before));
+        QFile::remove(Theme::dataDir() + "/themes/look-marker.af2theme");
+    }
+
+    void lookHardShadowTabLightAndClockHalo() {
+        // Mall Pastel '95: each panel's one-point hard shadow right and
+        // below in the bevel's third colour, the light under the active
+        // tab, and (Night, with its neon) the halo round the clock digits.
+        const QString before = Theme::instance()->current();
+        QVERIFY(Theme::instance()->apply(QString::fromUtf8("Mall Pastel '95 (モール・パステル '95)")));
+        QTest::qWait(200);
+        const QImage win = m_win->grab().toImage();
+        const qreal dpr = win.devicePixelRatio();
+        auto at = [&](QPoint p) { return win.pixelColor(QPointF(p * dpr).toPoint()); };
+        int shadows = 0, docks = 0;
+        for (QDockWidget *d : m_win->findChildren<QDockWidget *>()) {
+            if (!d->isVisible() || d->isFloating())
+                continue;
+            ++docks;
+            const QRect g(d->mapTo(m_win, QPoint(0, 0)), d->size());
+            if (at(QPoint(g.right() + 1, g.center().y())) == QColor(93, 75, 134) &&
+                at(QPoint(g.center().x(), g.bottom() + 1)) == QColor(93, 75, 134))
+                ++shadows;
+        }
+        QVERIFY(docks > 2);
+        QVERIFY2(shadows >= docks / 2, qPrintable(QStringLiteral("%1 of %2 panels with their shadow").arg(shadows).arg(docks)));
+        // The light under the editor's tab: its accent added along the
+        // tab's foot.
+        auto *tabs = m_win->findChild<QTabWidget *>("CenterTabs");
+        QVERIFY(tabs);
+        const QRect tab = tabs->tabBar()->tabRect(tabs->currentIndex()).translated(tabs->tabBar()->mapTo(m_win, QPoint(0, 0)));
+        const QColor foot = at(QPoint(tab.center().x(), tab.bottom() - 1));
+        const QColor accent = Theme::instance()->lookColor("accent");
+        const QColor plain = at(QPoint(tab.center().x(), tab.top() + 2));
+        QVERIFY2(std::abs(foot.hsvHue() - accent.hsvHue()) < 30 && foot.value() > plain.value(),
+                 qPrintable(QStringLiteral("tab foot %1, accent %2").arg(foot.name(), accent.name())));
+        // The clock: its face, and the halo only with the theme's neon.
+        auto *clock = m_win->findChild<QLabel *>("Clock");
+        QVERIFY(clock);
+        auto halo = [clock](const QColor &face, const QColor &digits) {
+            const QImage img = clock->grab().toImage();
+            // Pixels a faint step from the face toward the digits: the
+            // halo (and the letters' soft edges).
+            int n = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x) {
+                    const QColor c = img.pixelColor(x, y);
+                    const double t = (c.greenF() - face.greenF()) / (digits.greenF() - face.greenF());
+                    n += t > 0.1 && t < 0.3;
+                }
+            return std::pair{img.pixelColor(img.width() - 6, img.height() / 2), n};
+        };
+        const auto [dayFace, dayHalo] = halo(QColor(59, 42, 92), QColor(159, 240, 214));
+        QCOMPARE(dayFace, QColor(59, 42, 92));
+        QVERIFY(Theme::instance()->apply(QString::fromUtf8("Mall Pastel '95 Night (モール・パステル '95 ナイト)")));
+        QTest::qWait(100);
+        const auto [nightFace, nightHalo] = halo(QColor(11, 7, 24), QColor(159, 240, 214));
+        QCOMPARE(nightFace, QColor(11, 7, 24));
+        QVERIFY2(nightHalo > dayHalo * 3 / 2 + 10, qPrintable(QStringLiteral("halo %1 vs %2").arg(nightHalo).arg(dayHalo)));
+        QVERIFY(Theme::instance()->apply(before));
+    }
+
+    void lookVisualizerTakesThePhaseWheelColours() {
+        // The user's own Phase Wheel colours: kept in phase_wheel.json, the
+        // wheel's dots run from one to the other, and the Visualizer's
+        // Theme colors take them before the theme's accents.
+        const QString before = Theme::instance()->current();
+        QVERIFY(Theme::instance()->apply("Solar Flare"));
+        PhaseColors::setUser({}, {});
+        QCOMPARE(PhaseColors::low(), QColor(0xff, 0x2a, 0x2a));
+        QCOMPARE(PhaseColors::ramp(PhaseColors::low(), PhaseColors::high(), 1.0), QColor(0xe0, 0x2a, 0xff));
+        auto *viz = m_win->findChild<VisualizerPanel *>();
+        auto *dock = m_win->findChild<QDockWidget *>("VisualizerDock");
+        QVERIFY(viz && dock);
+        dock->show();
+        dock->raise();
+        auto *scheme = viz->findChild<QComboBox *>("VizColors");
+        QVERIFY(scheme);
+        const int themeIndex = scheme->findData(QStringLiteral("theme"));
+        QVERIFY(themeIndex >= 0);
+        scheme->setCurrentIndex(themeIndex);
+        auto greenShare = [viz] {
+            QTest::qWait(400);
+            const QImage img = viz->grab().toImage();
+            int green = 0, coloured = 0;
+            for (int y = 0; y < img.height(); y += 2)
+                for (int x = 0; x < img.width(); x += 2) {
+                    const QColor c = img.pixelColor(x, y);
+                    if (c.hsvSaturation() < 120 || c.value() < 80)
+                        continue;
+                    ++coloured;
+                    green += std::abs(c.hsvHue() - 120) < 30;
+                }
+            return coloured ? green / double(coloured) : 0.0;
+        };
+        const double themeGreen = greenShare();
+        PhaseColors::setUser(QColor(0, 255, 0), QColor(0, 220, 40));
+        QFile f(Theme::dataDir() + "/phase_wheel.json");
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+        QCOMPARE(o.value("low").toArray(), (QJsonArray{0, 255, 0}));
+        QCOMPARE(PhaseColors::low(), QColor(0, 255, 0));
+        const double ownGreen = greenShare();
+        QVERIFY2(ownGreen > 0.8 && ownGreen > themeGreen + 0.3,
+                 qPrintable(QStringLiteral("green %1 (theme's %2)").arg(ownGreen).arg(themeGreen)));
+        PhaseColors::setUser({}, {});
+        QVERIFY(!PhaseColors::userLow().isValid());
+        QVERIFY(Theme::instance()->apply(before));
+    }
+    // --- end p2-look
     // --- step3-mtpaint: the Multitrack's clip layer is kept until what it shows changes
     void multitrackClipLayerFollowsEdits() {
         multitrackWithClip();
@@ -6212,6 +6539,380 @@ private Q_SLOTS:
         }
     }
     // --- end p2-plug
+
+    // --- p2-sess: a set-aside session dragged out of the Files panel as a
+    // session clip, the Inspector's File Info, the .otio copy in Save
+    // Session As (upstream linked.rs, inspector.rs, session_save.rs).
+    // A 16-bit mono WAV with two cues and title / artist tags.
+    static bool sessTaggedWav(const QString &path) {
+        QByteArray fmt, data, cue, info;
+        auto u32 = [](QByteArray &b, quint32 v) { b.append(reinterpret_cast<const char *>(&v), 4); };
+        auto u16 = [](QByteArray &b, quint16 v) { b.append(reinterpret_cast<const char *>(&v), 2); };
+        auto chunk = [&](QByteArray &out, const char *id, const QByteArray &body) {
+            out.append(id, 4);
+            u32(out, static_cast<quint32>(body.size()));
+            out.append(body);
+            if (body.size() % 2)
+                out.append('\0');
+        };
+        u16(fmt, 1), u16(fmt, 1), u32(fmt, 8000), u32(fmt, 16000), u16(fmt, 2), u16(fmt, 16);
+        data.fill('\0', 8000 * 2 * 2); // 2 s of silence
+        u32(cue, 2);
+        for (quint32 i = 0; i < 2; ++i) {
+            u32(cue, i + 1), u32(cue, 0);
+            cue.append("data", 4);
+            u32(cue, 0), u32(cue, 0), u32(cue, 4000 * (i + 1));
+        }
+        info.append("INFO", 4);
+        chunk(info, "INAM", QByteArray("Field Recording", 16));
+        chunk(info, "IART", QByteArray("The Tester", 11));
+        QByteArray body("WAVE");
+        chunk(body, "fmt ", fmt);
+        chunk(body, "data", data);
+        chunk(body, "cue ", cue);
+        chunk(body, "LIST", info);
+        QByteArray file;
+        chunk(file, "RIFF", body);
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(file) == file.size();
+    }
+
+    static void sessShot(QWidget *w, const QString &name) {
+        const QString dir = QStringLiteral("/tmp/claude-1000/s/007031503752/scratchpad/sess");
+        if (QFileInfo(dir).isDir())
+            w->grab().save(dir + QLatin1Char('/') + name + QStringLiteral(".png"));
+    }
+
+    void sessDragSetAsideSessionAsClip() {
+        multitrackWithClip();
+        QDir().mkpath(m_dir.filePath("aside"));
+        QString err;
+        QVERIFY2(pr()->save(m_dir.filePath("aside/Aside.audfrm"), &err), qPrintable(err));
+        pr()->addTrack(false); // unsaved: the mix comes from the session as it is here
+        pr()->newSession();
+        QVERIFY2(pr()->save(m_dir.filePath("aside/Host.audfrm"), &err), qPrintable(err));
+        QCOMPARE(pr()->sessionCount(), 2);
+        QApplication::processEvents();
+        // The set-aside row says it drags onto a track; the one in front not.
+        auto *list = m_win->findChild<FilesPanel *>()->sessions();
+        QCOMPARE(list->count(), 2);
+        QVERIFY(list->item(1)->toolTip().contains(QStringLiteral("drag it onto a track")));
+        QVERIFY(!list->item(0)->toolTip().contains(QStringLiteral("drag")));
+        // Let go of on the lanes near the session start: it lands on 0.
+        pr()->addTrack(false);
+        m_win->multitrack()->timeView()->setRange(0, 10);
+        QApplication::processEvents();
+        auto drop = [&](double t, int row) {
+            auto *mime = new QMimeData;
+            mime->setData(kSessionMime, QByteArray::number(1));
+            const QPointF p = at(t, row);
+            auto enter = dragEvent<QDragEnterEvent>(p, mime);
+            QApplication::sendEvent(lanes(), &enter);
+            QVERIFY(enter.isAccepted());
+            QDropEvent dropped(p, Qt::CopyAction, mime, Qt::LeftButton, {});
+            QApplication::sendEvent(lanes(), &dropped);
+            QVERIFY(dropped.isAccepted());
+            delete mime;
+        };
+        const double nearStart = lanes()->xToTime(lanes()->timeToX(0.0) + 6.0); // 6 px in
+        drop(nearStart, 0);
+        QVERIFY(QTest::qWaitFor([&] { return pr()->clips().size() == 1; }, 20000));
+        const MtClip c = pr()->clips()[0];
+        QCOMPARE(c.name, QStringLiteral("Aside"));
+        QVERIFY(std::abs(c.start) < kEps);
+        QCOMPARE(c.track, 0);
+        QVERIFY(SessionFiles::of(m_win)->isSessionClip(c.id));
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Insert Session as Clip"));
+        QCOMPARE(pr()->sessionCount(), 2); // it stays set aside
+        QVERIFY(s()->isMultitrack());
+        // A drop 3 px beside a clip's end lands on it (edges on by default).
+        Snapping::setObjects(true);
+        const double end = c.start + c.length;
+        const double t = lanes()->xToTime(lanes()->timeToX(end) + 3.0);
+        QCOMPARE(s()->editor().mt_drop_time(t, lanes()->snapTol(), lanes()->rulerStep(), true,
+                                            lanes()->width() / 10.0),
+                 end);
+        pr()->undo();
+        QVERIFY(pr()->clips().isEmpty());
+    }
+
+    void sessInspectorFileInfo() {
+        const QString wav = m_dir.filePath("tagged.wav");
+        QVERIFY(sessTaggedWav(wav));
+        QVERIFY(m_win->openFile(wav));
+        QVERIFY(QTest::qWaitFor([&] { return s()->path() == wav; }, 10000));
+        auto *dock = m_win->findChild<QDockWidget *>("InspectorDock");
+        dock->show();
+        auto *ins = m_win->findChild<Inspector *>();
+        QApplication::processEvents();
+        auto *head = ins->findChild<QToolButton *>("InspectorSection:fileinfo");
+        QVERIFY(head);
+        QCOMPARE(head->text(), tr("FILE INFO"));
+        QVERIFY(head->isChecked()); // open at first, as upstream's
+        QStringList labels, values;
+        for (QLabel *l : ins->findChildren<QLabel *>("InspectorFileInfoLabel"))
+            labels << l->text();
+        for (QLabel *l : ins->findChildren<QLabel *>("InspectorFileInfoValue"))
+            values << l->text();
+        QVERIFY2(labels.contains("Title") && labels.contains("Artist"), qPrintable(labels.join(',')));
+        QVERIFY(values.contains("Field Recording") && values.contains("The Tester"));
+        auto *found = ins->findChild<QLabel *>("InspectorFileInfoFound");
+        QVERIFY(found);
+        QCOMPARE(found->text(), QStringLiteral("From the file: 2 cues"));
+        dock->setFloating(true);
+        dock->resize(320, 460);
+        QApplication::processEvents();
+        sessShot(dock, "inspector-file-info");
+        // A file with nothing to tell: no section.
+        QVERIFY(m_win->openFile(m_wav));
+        QVERIFY(QTest::qWaitFor([&] { return s()->path() == m_wav; }, 10000));
+        QApplication::processEvents();
+        QVERIFY(!ins->findChild<QToolButton *>("InspectorSection:fileinfo"));
+        // Back to the tagged file, then the Multitrack: only in the Waveform view.
+        for (int i = 0; i < s()->documentCount(); ++i)
+            if (s()->documentPath(i) == wav)
+                s()->setCurrentIndex(i);
+        QApplication::processEvents();
+        QVERIFY(ins->findChild<QToolButton *>("InspectorSection:fileinfo"));
+        key(Qt::Key_2, Qt::AltModifier);
+        QApplication::processEvents();
+        QVERIFY(!ins->findChild<QToolButton *>("InspectorSection:fileinfo"));
+    }
+
+    void sessOtioInSaveSessionAs() {
+        multitrackWithClip();
+        QDir().mkpath(m_dir.filePath("otio"));
+        const QString file = m_dir.filePath("otio/Show.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(file, &err), qPrintable(err));
+        pr()->addTrack(false);
+        QVERIFY(pr()->isDirty());
+        // File > Export's item: Save Session As with the .otio copy picked.
+        bool seen = false;
+        sessionsOnModal("SaveSessionAsDialog", [&](QDialog *d) {
+            seen = true;
+            auto *f = static_cast<QFileDialog *>(d);
+            QCOMPARE(f->nameFilters().size(), 3);
+            QCOMPARE(f->selectedNameFilter(), tr("OpenTimelineIO (*.otio), a copy"));
+            QVERIFY(f->selectedFiles().value(0).endsWith("Show.otio"));
+            sessShot(d, "save-session-as-otio");
+            f->selectFile(m_dir.filePath("otio/Cut.otio"));
+            d->accept();
+        });
+        auto *exp = m_win->findChild<QAction *>("ExportOtio");
+        QVERIFY(exp);
+        exp->trigger();
+        QVERIFY(seen);
+        QVERIFY(QFileInfo::exists(m_dir.filePath("otio/Cut.otio")));
+        // A copy: the session keeps its own file and its unsaved changes.
+        QCOMPARE(QFileInfo(pr()->path()).absoluteFilePath(), QFileInfo(file).absoluteFilePath());
+        QVERIFY(pr()->isDirty());
+        // Save Session As offers it among the session's own formats.
+        QAction *saveAs = nullptr;
+        for (QAction *a : m_win->findChildren<QAction *>())
+            if (a->text() == tr("Save Session As…"))
+                saveAs = a;
+        QVERIFY(saveAs);
+        seen = false;
+        sessionsOnModal("SaveSessionAsDialog", [&](QDialog *d) {
+            seen = true;
+            auto *f = static_cast<QFileDialog *>(d);
+            QCOMPARE(f->selectedNameFilter(), tr("Audiform session, audio in its folder (*.audfrm)"));
+            QVERIFY(f->nameFilters().contains(tr("OpenTimelineIO (*.otio), a copy")));
+            f->selectFile(m_dir.filePath("otio/Second.otio"));
+            d->accept();
+        });
+        saveAs->trigger();
+        QVERIFY(seen);
+        QVERIFY(QFileInfo::exists(m_dir.filePath("otio/Second.otio")));
+        QCOMPARE(QFileInfo(pr()->path()).absoluteFilePath(), QFileInfo(file).absoluteFilePath());
+        QVERIFY(pr()->isDirty());
+        // The session's own file still saves as before.
+        seen = false;
+        sessionsOnModal("SaveSessionAsDialog", [&](QDialog *d) {
+            seen = true;
+            static_cast<QFileDialog *>(d)->selectFile(m_dir.filePath("otio/Renamed.audfrm"));
+            d->accept();
+        });
+        saveAs->trigger();
+        QVERIFY(seen);
+        QCOMPARE(QFileInfo(pr()->path()).absoluteFilePath(),
+                 QFileInfo(m_dir.filePath("otio/Renamed.audfrm")).absoluteFilePath());
+        QVERIFY(!pr()->isDirty());
+    }
+    // --- end p2-sess
+
+    // --- p2-motion: theme motion and details (the sun's place, the
+    // splashes' caustics, wind and title bend, Grey Desktop '95's rows and
+    // disabled text). With AF2QT_TEST_SHOTS=<dir>, pictures go there.
+    void motionLivePlaceInPreferences() {
+        {
+            PreferencesDialog dlg(s(), m_win);
+            dlg.showPage(tr("Appearance"));
+            dlg.resize(820, 900);
+            dlg.show();
+            QApplication::processEvents();
+            auto *zone = dlg.findChild<QRadioButton *>("PrefLivePlaceZone");
+            auto *coords = dlg.findChild<QRadioButton *>("PrefLivePlaceCoords");
+            auto *lat = dlg.findChild<QDoubleSpinBox *>("PrefLiveLat");
+            auto *lon = dlg.findChild<QDoubleSpinBox *>("PrefLiveLon");
+            auto *today = dlg.findChild<QLabel *>("PrefLiveToday");
+            QVERIFY(zone && coords && lat && lon && today);
+            // The time zone's place by default, its coordinates ready to edit.
+            QVERIFY(zone->isChecked() && !LiveTheme::place());
+            QVERIFY(zone->text().startsWith(QStringLiteral("Follow the sun where my ")));
+            QVERIFY(!lat->isVisible());
+            QVERIFY(today->text().startsWith(QStringLiteral("Today there: ")));
+            QCOMPARE(QPointF(lat->value(), lon->value()), QPointF(std::round(LiveTheme::zonePlace().x() * 100) / 100,
+                                                                  std::round(LiveTheme::zonePlace().y() * 100) / 100));
+            coords->setChecked(true);
+            QVERIFY(lat->isVisible());
+            lat->setValue(89.0);
+            lon->setValue(0.0);
+            QVERIFY(today->text().startsWith(QStringLiteral("Today there: the sun doesn't")));
+            motionShot(dlg.grab().toImage(), "motion-prefs-live-themes");
+            QVERIFY(dlg.apply());
+        }
+        QCOMPARE(LiveTheme::place(), std::optional<QPointF>(QPointF(89.0, 0.0)));
+        const double north = LiveTheme::elevation();
+        LiveTheme::setPlace(QPointF(-89.0, 0.0));
+        const double south = LiveTheme::elevation();
+        if (!qEnvironmentVariableIsSet("AF2_LIVE_ELEVATION"))
+            QVERIFY(north != south); // the sun worked out at the place set
+        LiveTheme::setPlace(QPointF(89.0, 0.0));
+        {
+            // Back as saved; the time zone's place again.
+            PreferencesDialog dlg(s(), m_win);
+            auto *coords = dlg.findChild<QRadioButton *>("PrefLivePlaceCoords");
+            QVERIFY(coords->isChecked());
+            QCOMPARE(dlg.findChild<QDoubleSpinBox *>("PrefLiveLat")->value(), 89.0);
+            dlg.findChild<QRadioButton *>("PrefLivePlaceZone")->setChecked(true);
+            QVERIFY(dlg.apply());
+        }
+        QVERIFY(!LiveTheme::place());
+        QVERIFY(!QSettings().contains("prefs/livePlace"));
+    }
+
+    void motionSplashCausticsWindAndBend() {
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Undercurrent")));
+        const QJsonObject look = Boot::currentLook();
+        QVERIFY(look.value("caustics").toDouble() > 0);
+        auto frame = [](const QJsonObject &l, double t) {
+            QImage img(960, 600, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter p(&img);
+            Boot::paint(p, QRectF(img.rect()), l, t, 1.0);
+            return img;
+        };
+        auto light = [](const QImage &img) {
+            qint64 sum = 0;
+            for (int y = 0; y < img.height(); y += 3)
+                for (int x = 0; x < img.width(); x += 3)
+                    sum += qGray(img.pixel(x, y));
+            return sum;
+        };
+        QJsonObject still = look;
+        still["caustics"] = 0.0;
+        for (double t : {0.3, 1.0, 1.8, 2.5}) {
+            const QImage with = frame(look, t);
+            motionShot(with, QStringLiteral("motion-splash-undercurrent-%1").arg(int(t * 1000), 4, 10, QLatin1Char('0')).toUtf8());
+            // Light playing through the water: brighter than without it.
+            QVERIFY2(light(with) > light(frame(still, t)), "caustics add light");
+        }
+        // It moves with the splash.
+        QVERIFY(frame(look, 1.0) != frame(look, 1.1));
+        // None in Lite.
+        Prefs::setVisualsMode(Prefs::VisualsLite);
+        QCOMPARE(frame(look, 1.0), frame(still, 1.0));
+        Prefs::setVisualsMode(Prefs::VisualsFull);
+
+        // A title without a letter mask, bent smoothly while it rises.
+        QJsonObject plain = look;
+        plain["title_picture"] = "title-undercurrent";
+        plain["caustics"] = 0.0;
+        const QImage bent = frame(plain, 0.6), settled = frame(plain, 2.4);
+        motionShot(bent, "motion-splash-title-bending");
+        motionShot(settled, "motion-splash-title-settled");
+        // No band seams: neighbouring rows of the title never jump apart.
+        int worst = 0;
+        for (int y = 200; y < 400; ++y) {
+            int d = 0;
+            for (int x = 280; x < 680; ++x)
+                d += std::abs(qGray(settled.pixel(x, y)) - qGray(settled.pixel(x, y + 1)));
+            worst = std::max(worst, d / 400);
+        }
+        QVERIFY2(worst < 60, QByteArray::number(worst));
+
+        // Wind in a pop splash's picture (a theme file's), only out of Lite.
+        QJsonObject pop{{"name", ""}, {"splash", "pop:none"}, {"picture", "moonlight"}, {"wind", 1.0}};
+        QJsonObject calm = pop;
+        calm["wind"] = 0.0;
+        const QImage windy = frame(pop, 1.2);
+        motionShot(windy, "motion-splash-pop-wind");
+        QVERIFY(windy != frame(calm, 1.2));
+        QVERIFY(frame(pop, 1.2) != frame(pop, 1.3));
+        Prefs::setVisualsMode(Prefs::VisualsLite);
+        QCOMPARE(frame(pop, 1.2), frame(calm, 1.2));
+        Prefs::setVisualsMode(Prefs::VisualsFull);
+    }
+
+    void motionGreyDesktopRowsAndDisabledText() {
+        const QString second = m_dir.filePath("second.wav");
+        QVERIFY(writeWav(second, 8000, 1.0));
+        QVERIFY(m_win->openFile(second));
+        m_win->resize(1300, 800);
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Grey Desktop '95")));
+        QApplication::processEvents();
+        QTest::qWait(50);
+        auto *files = m_win->findChild<FilesPanel *>()->list();
+        files->setCurrentRow(1);
+        QApplication::processEvents();
+        QTest::qWait(20);
+        motionShot(m_win->findChild<QDockWidget *>("FilesDock")->grab().toImage(), "motion-grey-files-list");
+        // The picked row's own words white on navy, the other row's black.
+        auto inks = [](QWidget *row) {
+            const QImage img = row->grab().toImage();
+            int white = 0, black = 0;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x) { // the close button too
+                    const QColor c = img.pixelColor(x, y);
+                    white += c.lightness() > 230;
+                    black += c.lightness() < 40;
+                }
+            return std::pair{white, black};
+        };
+        const auto [pw, pb] = inks(files->itemWidget(files->item(1)));
+        const auto [uw, ub] = inks(files->itemWidget(files->item(0)));
+        QVERIFY2(pw > 20 && pb == 0, QByteArray::number(pw) + " " + QByteArray::number(pb));
+        QVERIFY2(ub > 20 && uw == 0, QByteArray::number(uw) + " " + QByteArray::number(ub));
+        // Disabled text greyed as upstream's (black faded halfway to the face).
+        QWidget box;
+        box.setStyleSheet(QString());
+        auto *lay = new QVBoxLayout(&box);
+        auto *button = new QPushButton(QStringLiteral("Disabled Button"), &box);
+        auto *check = new QCheckBox(QStringLiteral("Disabled Check"), &box);
+        auto *label = new QLabel(QStringLiteral("Disabled Label"), &box);
+        for (QWidget *w : {static_cast<QWidget *>(button), static_cast<QWidget *>(check), static_cast<QWidget *>(label)}) {
+            lay->addWidget(w);
+            w->setEnabled(false);
+        }
+        lay->addWidget(new QPushButton(QStringLiteral("Enabled Button"), &box));
+        box.resize(240, 140);
+        box.show();
+        QApplication::processEvents();
+        motionShot(box.grab().toImage(), "motion-grey-disabled");
+        for (QWidget *w : {static_cast<QWidget *>(button), static_cast<QWidget *>(check), static_cast<QWidget *>(label)}) {
+            const QImage img = w->grab().toImage();
+            int darkest = 255;
+            for (int y = 0; y < img.height(); ++y)
+                for (int x = 0; x < img.width(); ++x)
+                    if (QColor c = img.pixelColor(x, y); c.red() == c.green() && c.green() == c.blue() && c.red() > 60)
+                        darkest = std::min(darkest, c.red());
+            QVERIFY2(std::abs(darkest - 96) <= 8, w->metaObject()->className());
+        }
+        QVERIFY(Theme::instance()->apply(QStringLiteral("Studio Lite")));
+    }
+    // --- end p2-motion
 };
 
 QTEST_MAIN(GuiTests)

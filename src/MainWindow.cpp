@@ -1167,22 +1167,13 @@ bool MainWindow::saveSession(bool askPath) {
         return false;
     QString path = m_project->path();
     if (askPath || path.isEmpty()) {
-        const QString dir = QSettings().value("files/lastSessionDir", QSettings().value("files/lastDir")).toString();
-        // New sessions save as the Session Media preference says; a session
-        // keeps its own kind.
-        const bool pack = m_project->path().isEmpty() ? QSettings().value("prefs/onefile", false).toBool()
-                                                      : m_project->path().endsWith(".audpack", Qt::CaseInsensitive);
-        const QString folderKind = tr("Audiform session, audio in its folder (*.audfrm)");
-        const QString packKind = tr("One-file session, audio inside (*.audpack)");
-        QString filter = pack ? packKind : folderKind;
-        path = QFileDialog::getSaveFileName(this, tr("Save Session As"),
-                                            dir + '/' + m_project->name() + (pack ? ".audpack" : ".audfrm"),
-                                            folderKind + ";;" + packKind, &filter);
+        // --- p2-sess: Save Session As's dialog, with the .otio copy among its
+        // formats as upstream's Save As has it (SessionFiles); the copy
+        // leaves the session unsaved.
+        path = SessionFiles::of(this)->askSaveSessionPath();
         if (path.isEmpty())
             return false;
-        const QString suffix = QFileInfo(path).suffix().toLower();
-        if (suffix != "audfrm" && suffix != "audpack")
-            path += filter == packKind ? ".audpack" : ".audfrm";
+        // --- end p2-sess
     }
     QString error;
     if (!m_project->save(path, &error)) {

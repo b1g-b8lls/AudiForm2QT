@@ -58,7 +58,19 @@ public:
     void saveTemplate();
     void restoreFromBackup();
     void exportSessionAudio();
+    // --- p2-sess: File > Export > Timeline for Video Editors (.otio): Save
+    // Session As with the .otio copy picked (upstream's open_as).
     void exportOtio();
+    // Save Session As's file dialog (upstream session_save.rs's formats):
+    // the session's own file (.audfrm, .audpack), or the .otio copy, written
+    // here while the session keeps its file. The path for the session to be
+    // saved at; "" when cancelled or when the copy was written.
+    QString askSaveSessionPath(bool otio = false);
+    // A set-aside session (its index among the open sessions) dragged out
+    // of the Files panel onto `track` (0: a new one) at `at`: its mix as a
+    // session clip (upstream linked.rs insert_parked).
+    void insertParkedSession(int index, quint64 track, double at);
+    // --- end p2-sess
     void insertSessionClipDialog();
 
     // An .audarc unpacked beside it: the session file to open ("" when it
@@ -89,6 +101,7 @@ private:
     void showNotes();
     void error(const QString &text);
     void insertSessionClip(const QString &path, quint64 track, double at);
+    void writeOtio(const QString &path); // --- p2-sess // --- end p2-sess
 
     MainWindow *m_window;
     Project *m_project;

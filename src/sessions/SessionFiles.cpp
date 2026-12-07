@@ -26,6 +26,8 @@
 #include "Session.h"
 #include "SessionDialogs.h"
 
+#include <algorithm> // --- p2-sess // --- end p2-sess
+
 namespace {
 QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), static_cast<qsizetype>(s.size())); }
 
@@ -387,18 +389,54 @@ QString SessionFiles::unpackArchive(const QString &path) {
 
 // --- The .otio copy (session_save.rs) ---------------------------------------------
 
-void SessionFiles::exportOtio() {
+// --- p2-sess: the .otio copy as one of Save Session As's formats, as
+// upstream's Save As offers it; File > Export's item opens Save Session As
+// with it picked (session_save.rs open_as).
+
+QString SessionFiles::askSaveSessionPath(bool otio) {
     if (!m_project->hasSession())
-        return;
-    const QString dir = QFileInfo(m_project->path()).absolutePath();
-    const QString start = (m_project->path().isEmpty() ? QSettings().value("files/lastSessionDir").toString() : dir) +
-                          QLatin1Char('/') + m_project->name() + QStringLiteral(".otio");
-    QString path = QFileDialog::getSaveFileName(m_window, tr("Export Timeline for Video Editors (.otio)…"), start,
-                                                tr("OpenTimelineIO (*.otio), a copy"));
-    if (path.isEmpty())
-        return;
-    if (QFileInfo(path).suffix().compare(QLatin1String("otio"), Qt::CaseInsensitive) != 0)
-        path += QStringLiteral(".otio");
+        return {};
+    const QString dir =
+        m_project->path().isEmpty()
+            ? QSettings().value("files/lastSessionDir", QSettings().value("files/lastDir")).toString()
+            : QFileInfo(m_project->path()).absolutePath();
+    // New sessions save as the Session Media preference says; a session
+    // keeps its own kind.
+    const bool pack = m_project->path().isEmpty() ? QSettings().value("prefs/onefile", false).toBool()
+                                                  : m_project->path().endsWith(".audpack", Qt::CaseInsensitive);
+    const QString folderKind = tr("Audiform session, audio in its folder (*.audfrm)");
+    const QString packKind = tr("One-file session, audio inside (*.audpack)");
+    const QString otioKind = tr("OpenTimelineIO (*.otio), a copy");
+    const QString kind = otio ? otioKind : pack ? packKind : folderKind;
+    auto suffixOf = [&](const QString &k) {
+        return k == otioKind ? QStringLiteral("otio") : k == packKind ? QStringLiteral("audpack") : QStringLiteral("audfrm");
+    };
+    QFileDialog dlg(m_window, tr("Save Session As"), dir, folderKind + QStringLiteral(";;") + packKind +
+                                                             QStringLiteral(";;") + otioKind);
+    dlg.setObjectName("SaveSessionAsDialog");
+    dlg.setAcceptMode(QFileDialog::AcceptSave);
+    dlg.selectNameFilter(kind);
+    dlg.setDefaultSuffix(suffixOf(kind));
+    dlg.selectFile(m_project->name() + QLatin1Char('.') + suffixOf(kind));
+    connect(&dlg, &QFileDialog::filterSelected, &dlg, [&dlg, suffixOf](const QString &k) { dlg.setDefaultSuffix(suffixOf(k)); });
+    if (dlg.exec() != QDialog::Accepted || dlg.selectedFiles().isEmpty())
+        return {};
+    QString path = dlg.selectedFiles().constFirst();
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != QLatin1String("audfrm") && suffix != QLatin1String("audpack") && suffix != QLatin1String("otio"))
+        path += QLatin1Char('.') + suffixOf(dlg.selectedNameFilter());
+    if (QFileInfo(path).suffix().compare(QLatin1String("otio"), Qt::CaseInsensitive) == 0) {
+        // A copy: the session keeps its own file.
+        writeOtio(path);
+        QSettings().setValue("files/lastSessionDir", QFileInfo(path).absolutePath());
+        return {};
+    }
+    return path;
+}
+
+void SessionFiles::exportOtio() { askSaveSessionPath(true); }
+
+void SessionFiles::writeOtio(const QString &path) {
     const QByteArray b = path.toUtf8();
     QApplication::setOverrideCursor(Qt::WaitCursor);
     try {
@@ -420,6 +458,7 @@ void SessionFiles::exportOtio() {
         error(QString::fromUtf8(x.what()));
     }
 }
+// --- end p2-sess
 
 // --- Session clips (linked.rs) -----------------------------------------------------
 
@@ -450,6 +489,20 @@ void SessionFiles::insertSessionClip(const QString &path, quint64 track, double 
     }
     startPolling();
 }
+
+// --- p2-sess: a set-aside session let go of on the Multitrack
+void SessionFiles::insertParkedSession(int index, quint64 track, double at) {
+    try {
+        const QString t = qs(m_session->editor().sess_linked_insert_parked(static_cast<uint32_t>(std::max(0, index)), track, at));
+        if (!t.isEmpty())
+            Q_EMIT toast(t);
+    } catch (const rust::Error &x) {
+        error(QString::fromUtf8(x.what()));
+        return;
+    }
+    startPolling();
+}
+// --- end p2-sess
 
 QStringList SessionFiles::takeDroppedSessions(const QStringList &paths, int row, double t) {
     QStringList rest;

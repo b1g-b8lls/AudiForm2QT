@@ -18,6 +18,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGridLayout> // --- p2-sess // --- end p2-sess
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -125,6 +126,12 @@ Inspector::Inspector(Project *project, QWidget *parent) : QWidget(parent), m_pro
     connect(project, &Project::changed, this, &Inspector::refresh);
     connect(project, &Project::loaded, this, &Inspector::refresh);
     connect(project, &Project::historyChanged, this, &Inspector::refresh);
+    // --- p2-sess: File Info follows the file in front and the view
+    Session *session = project->session();
+    connect(session, &Session::currentChanged, this, &Inspector::refresh);
+    connect(session, &Session::loaded, this, &Inspector::refresh);
+    connect(session, &Session::modeChanged, this, &Inspector::refresh);
+    // --- end p2-sess
     rebuild();
 }
 
@@ -132,6 +139,10 @@ QString Inspector::signature() const {
     // What decides the panel's shape: values only update in place.
     QStringList s;
     s << QString::number(m_track);
+    // --- p2-sess
+    if (const Session *ses = m_project->session(); !ses->isMultitrack() && ses->isLoaded())
+        s << QStringLiteral("file:%1:%2").arg(ses->currentId()).arg(ses->path());
+    // --- end p2-sess
     af2::Editor &ed = m_project->session()->editor();
     s << qs(ed.mt_space().layout);
     if (m_track) {
@@ -186,6 +197,7 @@ void Inspector::rebuild() {
     m_rows.clear();
     clear(m_box);
     m_sig = signature();
+    buildFileInfo(); // --- p2-sess // --- end p2-sess
     if (m_project->hasSession() && m_track && trackOf(m_project, m_track))
         buildTrack();
     else
@@ -287,6 +299,79 @@ void Inspector::rackLink(int kind) {
     row->addWidget(open);
     m_box->addLayout(row);
 }
+
+// --- p2-sess: FILE INFO --------------------------------------------------------------------
+
+void Inspector::buildFileInfo() {
+    // Upstream's file_info: read-only tags of the open file and what was
+    // found in it (markers, chapters), shown in the Waveform view.
+    Session *ses = m_project->session();
+    if (ses->isMultitrack() || !ses->isLoaded())
+        return;
+    const QString key = QStringLiteral("%1:%2").arg(ses->currentId()).arg(ses->path());
+    if (key != m_infoKey) {
+        // Read when the file comes in front, as upstream reads it on opening.
+        m_infoKey = key;
+        const QByteArray b = ses->path().toUtf8();
+        const af2::FileInfoRows info =
+            af2::file_info(rust::Str(b.constData(), static_cast<size_t>(b.size())), static_cast<uint32_t>(ses->rate()));
+        m_infoRows.clear();
+        for (const rust::String &r : info.rows)
+            m_infoRows << qs(r);
+        m_infoCues = static_cast<int>(info.cues);
+        m_infoRanges = static_cast<int>(info.ranges);
+        m_infoChapters = static_cast<int>(info.chapters);
+    }
+    const int found = m_infoCues + m_infoRanges + m_infoChapters;
+    if (m_infoRows.size() < 2 && found == 0)
+        return;
+    QVBoxLayout *v = section(m_box, QStringLiteral("fileinfo"), tr("FILE INFO"), true);
+    if (auto *head = m_body->findChild<QToolButton *>(QStringLiteral("InspectorSection:fileinfo"))) {
+        // Its heading as the panel's others (MASTER): strong, in the accent.
+        QFont f = head->font();
+        f.setBold(true);
+        head->setFont(f);
+        head->setForegroundRole(QPalette::Highlight);
+        // A heading, not a button (egui's CollapsingHeader): no box behind it.
+        head->setStyleSheet(QStringLiteral("QToolButton { color: palette(highlight); background: transparent; "
+                                           "border: none; padding: 1px 0px; }"));
+    }
+    auto *grid = new QGridLayout;
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setHorizontalSpacing(8);
+    grid->setVerticalSpacing(2);
+    grid->setColumnStretch(1, 1);
+    for (int i = 0; i + 1 < m_infoRows.size(); i += 2) {
+        auto *k = dim(m_infoRows[i], m_body);
+        k->setWordWrap(false);
+        k->setObjectName("InspectorFileInfoLabel");
+        auto *val = new QLabel(m_infoRows[i + 1], m_body);
+        val->setObjectName("InspectorFileInfoValue");
+        val->setWordWrap(true);
+        val->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        grid->addWidget(k, i / 2, 0, Qt::AlignLeft | Qt::AlignTop);
+        grid->addWidget(val, i / 2, 1, Qt::AlignTop);
+    }
+    v->addLayout(grid);
+    if (found > 0) {
+        // "1 cue", "3 chapters": upstream's words, as it writes them.
+        QStringList parts;
+        const struct {
+            int n;
+            const char *one, *many;
+        } kinds[] = {{m_infoCues, "cue", "cues"}, {m_infoRanges, "range", "ranges"}, {m_infoChapters, "chapter", "chapters"}};
+        for (const auto &k : kinds)
+            if (k.n == 1)
+                parts << QStringLiteral("1 %1").arg(QLatin1String(k.one));
+            else if (k.n > 1)
+                parts << QStringLiteral("%1 %2").arg(k.n).arg(QLatin1String(k.many));
+        auto *l = dim(tr("From the file: %1").arg(parts.join(QStringLiteral(", "))), m_body);
+        l->setObjectName("InspectorFileInfoFound");
+        v->addWidget(l);
+    }
+    m_box->addWidget(line(m_body));
+}
+// --- end p2-sess
 
 void Inspector::buildMaster() {
     auto *title = new QLabel(tr("MASTER"), m_body);

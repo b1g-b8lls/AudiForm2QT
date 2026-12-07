@@ -5,6 +5,7 @@
 #pragma once
 
 #include <QSet>
+#include <QStringList> // --- p2-sess // --- end p2-sess
 #include <QWidget>
 #include <functional>
 #include <memory>
@@ -51,6 +52,13 @@ private:
     void rebuild();
     QString signature() const;
     void buildMaster();
+    // --- p2-sess: FILE INFO (upstream's file_info): in the Waveform view,
+    // the open file's tags and the markers found in it, read once per file.
+    void buildFileInfo();
+    QString m_infoKey;
+    QStringList m_infoRows; // label, value in turn
+    int m_infoCues = 0, m_infoRanges = 0, m_infoChapters = 0;
+    // --- end p2-sess
     void buildTrack();
     void buildSends(QVBoxLayout *box);
     void buildSpace(QVBoxLayout *box);

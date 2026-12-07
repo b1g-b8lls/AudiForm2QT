@@ -35,6 +35,10 @@ public:
 
     // One whole image at once (tests).
     static QImage render(const Job &job);
+    // --- p2-motion: rows from..to of `job`'s image into `out` (its size),
+    // for drawing it a band per core (the splash).
+    static void renderRows(const Job &job, int from, int to, QImage &out) { rows(job, from, to, out); }
+    // --- end p2-motion
 
 private:
     static void rows(const Job &job, int from, int to, QImage &out);

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Theme.h"
+#include "af2_bridge_cxx/lib.h" // theme_file_bytes
 
 namespace HudPictures {
 namespace {
@@ -49,6 +50,16 @@ QImage load(const QString &name) {
         if (!img.isNull())
             return img;
     }
+    // The theme file's assets as the core reads them (theme_json doesn't
+    // carry them), then the file beside it.
+    const QByteArray data = Theme::dataDir().toUtf8(), th = Theme::instance()->current().toUtf8(),
+                     nb = file.toUtf8();
+    const rust::Vec<uint8_t> b = af2::theme_file_bytes(rust::Str(data.constData(), size_t(data.size())),
+                                                       rust::Str(th.constData(), size_t(th.size())),
+                                                       rust::Str(nb.constData(), size_t(nb.size())));
+    QImage img;
+    if (!b.empty() && img.loadFromData(b.data(), int(b.size())))
+        return img;
     return QImage(Theme::dataDir() + QStringLiteral("/themes/") + file);
 }
 
@@ -66,9 +77,11 @@ QImage picture(const QString &name) {
     static QHash<QString, QImage> cache;
     if (name.isEmpty())
         return {};
-    auto it = cache.find(name);
+    // Keyed by theme too: theme files can share picture names.
+    const QString key = Theme::instance()->current() + QLatin1Char('\n') + name;
+    auto it = cache.find(key);
     if (it == cache.end())
-        it = cache.insert(name, load(name).convertToFormat(QImage::Format_ARGB32_Premultiplied));
+        it = cache.insert(key, load(name).convertToFormat(QImage::Format_ARGB32_Premultiplied));
     return *it;
 }
 

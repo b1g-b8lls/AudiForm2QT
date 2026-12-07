@@ -31,6 +31,7 @@
 #include "views/WheelInput.h"
 #include "multitrack/Snapping.h"
 #include "sessions/SessionFiles.h" // --- sessions: session clips
+#include "widgets/FilesPanel.h" // --- p2-sess: kSessionMime // --- end p2-sess
 
 namespace {
 // Room under the last track.
@@ -1344,7 +1345,8 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
 // --- Drops -----------------------------------------------------------------------------
 
 void MultitrackView::dragEnterEvent(QDragEnterEvent *e) {
-    if (m_project->hasSession() && (e->mimeData()->hasFormat(kDocMime) || e->mimeData()->hasUrls()))
+    if (m_project->hasSession() && (e->mimeData()->hasFormat(kDocMime) || e->mimeData()->hasUrls() ||
+                                    e->mimeData()->hasFormat(kSessionMime))) // --- p2-sess // --- end p2-sess
         e->acceptProposedAction();
 }
 
@@ -1352,7 +1354,22 @@ void MultitrackView::dragMoveEvent(QDragMoveEvent *e) { e->acceptProposedAction(
 
 void MultitrackView::dropEvent(QDropEvent *e) {
     const int row = std::max(0, rowAt(e->position().y()));
-    const double t = std::max(0.0, xToTime(e->position().x()));
+    // --- p2-sess: where it lands as upstream's file_drop has it: snapped as
+    // a dragged edge, then onto the session start when close to it.
+    const double t = m_project->session()->editor().mt_drop_time(
+        xToTime(e->position().x()), snapTol(), rulerStep(), Snapping::objects(),
+        width() / std::max(1e-9, m_view->length()));
+    // A set-aside session from the Files panel goes in as a session clip:
+    // on the audio track under the pointer, else on a new track.
+    if (e->mimeData()->hasFormat(kSessionMime)) {
+        const int at = rowAt(e->position().y());
+        const quint64 track = at >= 0 && at < m_tracks.size() ? m_tracks[at].id : 0;
+        if (SessionFiles *f = SessionFiles::forWidget(this))
+            f->insertParkedSession(e->mimeData()->data(kSessionMime).toInt(), track, t);
+        e->acceptProposedAction();
+        return;
+    }
+    // --- end p2-sess
     if (e->mimeData()->hasFormat(kDocMime)) {
         const int doc = e->mimeData()->data(kDocMime).toInt();
         m_project->addFileClip(doc, row, t);

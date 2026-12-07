@@ -929,6 +929,90 @@ fn otio_session(
     Ok(s)
 }
 
+// --- p2-sess: a set-aside session dragged out of the Files panel, where a
+// drop lands, and the open file's tags for the Inspector's File Info.
+
+impl Editor {
+    /// A session set aside (`i` among the open sessions as
+    /// mt_session_title counts them, the one in front 0) let go of on the
+    /// Multitrack: its mix as it is here, unsaved edits included, on
+    /// `track` (0, or not an audio track: a new one) at `at`. Returns the
+    /// toast. (upstream linked.rs insert_parked)
+    pub(crate) fn sess_linked_insert_parked(&mut self, i: u32, track: u64, at: f64) -> Result<String, String> {
+        let front = self.multi.project.as_ref().ok_or("No session is open.")?;
+        let parked = (i as usize).checked_sub(1).and_then(|k| self.multi.parked.get(k)).ok_or("No such session.")?;
+        let path = parked
+            .project
+            .path
+            .clone()
+            .ok_or("Save that session first: a session clip follows its session's file.")?;
+        let track = Some(track)
+            .filter(|t| front.session.tracks.iter().any(|x| x.id == *t && x.kind == TrackKind::Audio));
+        let session = parked.project.session.clone();
+        let bufs = parked
+            .media_docs
+            .iter()
+            .filter_map(|(m, d)| self.docs.iter().find(|x| x.id == *d).map(|x| (*m, x.buf().clone())))
+            .collect();
+        Ok(self.linked_spawn(path, Then::Place { track, at: at.max(0.0) }, Some((session, bufs))))
+    }
+
+    /// Where something let go of on the lanes at `t` lands (upstream
+    /// multitrack.rs file_drop's land): snapped as a dragged edge is, to
+    /// the markers, the playhead and clip edges when `objects`, else to
+    /// ruler marks `step` apart, within `tol` seconds; then onto the
+    /// session start when within three times ruler::EDGE_PX of it at
+    /// `px_per_sec` (sessions.rs snap_drop_start).
+    pub(crate) fn mt_drop_time(&self, t: f64, tol: f64, step: f64, objects: bool, px_per_sec: f64) -> f64 {
+        let t = t.max(0.0);
+        let t = match self.multi.project.as_ref() {
+            Some(p) => {
+                let mut edges: Vec<f64> = p.session.markers.iter().map(|m| m.time).collect();
+                edges.push(p.cursor());
+                for tr in &p.session.tracks {
+                    for c in &tr.clips {
+                        edges.push(c.start);
+                        edges.push(c.end());
+                    }
+                }
+                let snap = af2_appcore::Snap { tol: tol.max(0.0), ruler_step: (step > 0.0).then_some(step), objects };
+                Project::snap_time(t, &edges, snap).unwrap_or(t).max(0.0)
+            }
+            None => t,
+        };
+        // Upstream's ruler::EDGE_PX, 6 px.
+        if t * px_per_sec <= 3.0 * 6.0 {
+            0.0
+        } else {
+            t
+        }
+    }
+}
+
+/// The tags of the file at `path` (label and value in turn, empty fields
+/// left out) and how many cues, ranges and chapters it holds: the
+/// Inspector's File Info (upstream inspector.rs file_info, over
+/// af2_io::meta). `rate` is the decoded rate, for files whose header has
+/// none.
+pub fn file_info(path: &str, rate: u32) -> crate::ffi::FileInfoRows {
+    use af2_io::meta::MarkerKind;
+    let mut out = crate::ffi::FileInfoRows::default();
+    if path.is_empty() {
+        return out;
+    }
+    let info = af2_io::meta::read_info(Path::new(path), rate);
+    for (k, v) in info.tags.rows() {
+        out.rows.push(k);
+        out.rows.push(v);
+    }
+    let n = |k| info.markers.iter().filter(|m| m.kind == k).count() as u32;
+    out.cues = n(MarkerKind::Cue);
+    out.ranges = n(MarkerKind::Range);
+    out.chapters = n(MarkerKind::Chapter);
+    out
+}
+// --- end p2-sess
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1139,4 +1223,70 @@ mod tests {
         assert!(e.sess_mix_layouts().contains(&"2.0".to_string()));
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    // --- p2-sess
+    #[test]
+    fn a_set_aside_session_goes_in_as_a_session_clip_with_its_unsaved_edits() {
+        let d = dir("parked");
+        let mut e = crate::new_editor_for_tests();
+        saved_session(&mut e, &d, "Aside");
+        e.mt_add_track(false); // unsaved: its mix still comes from here
+        let host = d.join("Front.audfrm");
+        e.park_front();
+        e.mt_new_session(48_000);
+        e.mt_save_session(host.to_str().unwrap()).unwrap();
+        assert_eq!(e.mt_session_count(), 2);
+        assert_eq!(e.mt_session_title(1), "Aside");
+        assert!(e.sess_linked_insert_parked(0, 0, 0.0).is_err(), "the one in front");
+        assert!(e.sess_linked_insert_parked(5, 0, 0.0).is_err());
+        let toast = e.sess_linked_insert_parked(1, 0, 1.5).unwrap();
+        assert!(toast.starts_with("Rendering Aside"), "{toast}");
+        let poll = wait(|| Some(e.sess_linked_poll()).filter(|p| p.changed || !p.errors.is_empty()));
+        assert!(poll.errors.is_empty(), "{:?}", poll.errors);
+        let clips = e.mt_clips();
+        assert_eq!(clips.len(), 1);
+        assert!((clips[0].start - 1.5).abs() < 1e-9);
+        assert!(e.sess_clip_session(clips[0].id).ends_with("Aside.audfrm"));
+        assert_eq!(e.mt_undo_label(), "Insert Session as Clip");
+        assert_eq!(e.mt_session_count(), 2, "it stays set aside");
+        // Never saved: asked to save it first.
+        e.park_front();
+        e.mt_new_session(48_000);
+        e.mt_switch_session(1);
+        assert!(e.sess_linked_insert_parked(1, 0, 0.0).unwrap_err().starts_with("Save that session first"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_drop_snaps_to_edges_marks_and_the_session_start() {
+        let d = dir("droptime");
+        let mut e = crate::new_editor_for_tests();
+        saved_session(&mut e, &d, "Snap"); // a 1 s clip at 0.5
+        e.mt_set_cursor(4.0);
+        assert!(e.mt_add_marker(3.0, 0));
+        let px = 100.0; // pixels a second
+        assert_eq!(e.mt_drop_time(1.53, 0.05, 0.0, true, px), 1.5, "a clip's end");
+        assert_eq!(e.mt_drop_time(2.97, 0.05, 0.0, true, px), 3.0, "a marker");
+        assert_eq!(e.mt_drop_time(3.96, 0.05, 0.0, true, px), 4.0, "the playhead");
+        assert_eq!(e.mt_drop_time(2.97, 0.05, 0.0, false, px), 2.97, "edges off");
+        assert_eq!(e.mt_drop_time(2.27, 0.05, 0.25, false, px), 2.25, "a ruler mark");
+        assert_eq!(e.mt_drop_time(2.37, 0.05, 0.0, true, px), 2.37, "nothing near");
+        assert_eq!(e.mt_drop_time(0.15, 0.0, 0.0, false, px), 0.0, "within 18 px of the start");
+        assert_eq!(e.mt_drop_time(0.2, 0.0, 0.0, false, px), 0.2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn file_info_reads_a_wav_files_cues_and_tags() {
+        let d = dir("fileinfo");
+        let wav = d.join("plain.wav");
+        af2_io::write_wav(&wav, &tone(48_000, 0.5), af2_io::WavFormat::Float32).unwrap();
+        let i = file_info(wav.to_str().unwrap(), 48_000);
+        assert!(i.rows.len().is_multiple_of(2));
+        assert_eq!((i.cues, i.ranges, i.chapters), (0, 0, 0));
+        assert!(file_info("", 48_000).rows.is_empty());
+        assert!(file_info(d.join("none.wav").to_str().unwrap(), 48_000).rows.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    // --- end p2-sess
 }
