@@ -1555,9 +1555,11 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
             });
         }
         menu.addSeparator();
-        menu.addAction(tr("Add Track"), this, [p] { p->addTrack(false); });
-        menu.addAction(tr("Add MIDI Track"), this, [p] { p->addMidiTrack(); });
-        menu.addAction(tr("Add Bus"), this, [p] { p->addTrack(true); });
+        // Right below the track under the pointer (past the last: at the bottom).
+        const int at = row >= 0 && row < m_tracks.size() ? row + 1 : static_cast<int>(m_tracks.size());
+        menu.addAction(tr("Add Track"), this, [p, at] { p->addTrackAt(Project::AudioTrack, at); });
+        menu.addAction(tr("Add MIDI Track"), this, [p, at] { p->addTrackAt(Project::MidiTrack, at); });
+        menu.addAction(tr("Add Bus"), this, [p, at] { p->addTrackAt(Project::BusTrack, at); });
     }
     menu.exec(e->globalPos());
 }

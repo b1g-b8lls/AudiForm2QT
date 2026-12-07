@@ -1418,9 +1418,10 @@ void TrackHeader::fillMenu(QMenu &menu, Project *p, const MtTrack &t, int row, Q
     menu.addAction(QObject::tr("Move Down"), parent, [p, id, row] { p->moveTrack(id, row + 1); })->setEnabled(row < n - 1);
     menu.addAction(QObject::tr("Duplicate Track"), parent, [p, id] { p->duplicateTrack(id); });
     menu.addSeparator();
-    menu.addAction(QObject::tr("Add Track"), parent, [p] { p->addTrack(false); });
-    menu.addAction(QObject::tr("Add MIDI Track"), parent, [p] { p->addMidiTrack(); });
-    menu.addAction(QObject::tr("Add Bus"), parent, [p] { p->addTrack(true); });
+    // Right below this track.
+    menu.addAction(QObject::tr("Add Track"), parent, [p, row] { p->addTrackAt(Project::AudioTrack, row + 1); });
+    menu.addAction(QObject::tr("Add MIDI Track"), parent, [p, row] { p->addTrackAt(Project::MidiTrack, row + 1); });
+    menu.addAction(QObject::tr("Add Bus"), parent, [p, row] { p->addTrackAt(Project::BusTrack, row + 1); });
     menu.addSeparator();
     menu.addAction(QObject::tr("Delete Track"), parent, [p, id] { p->deleteTrack(id); });
     menu.addAction(QObject::tr("Delete Empty Tracks"), parent, [p] { p->deleteEmptyTracks(); });

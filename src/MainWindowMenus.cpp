@@ -657,19 +657,19 @@ void MainWindow::buildMultitrackMenu() {
         tracks->setToolTipsVisible(true);
         item(tracks, tr("Add Mono Audio Track"), {}, this, [this] {
             if (needSession())
-                m_project->addTrack(false);
+                m_project->addTrackAt(Project::AudioTrack);
         });
         item(tracks, tr("Add Stereo Audio Track"), {}, this, [this] {
             if (needSession())
-                m_project->addTrack(false);
+                m_project->addTrackAt(Project::AudioTrack);
         });
         item(tracks, tr("Add MIDI Track"), {}, this, [this] {
             if (needSession())
-                m_project->addMidiTrack();
+                m_project->addTrackAt(Project::MidiTrack);
         });
         item(tracks, tr("Add Bus Track"), {}, this, [this] {
             if (needSession())
-                m_project->addTrack(true);
+                m_project->addTrackAt(Project::BusTrack);
         });
         tracks->addSeparator();
         m_trackActions << item(tracks, tr("Duplicate Selected Track"), {}, this, [this, selectedTrack] {
@@ -688,12 +688,13 @@ void MainWindow::buildMultitrackMenu() {
         });
     }
     // The keys for adding tracks (upstream's AddAudioTrack, AddBusTrack and,
-    // from PR #23, AddMidiTrack): no menu item of their own.
+    // from PR #23, AddMidiTrack): no menu item of their own. These and the
+    // Tracks menu put the new track right below the one you're on.
     keyAction(QStringLiteral("Multitrack/Add Audio Track"), tr("Add Audio Track"),
               QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), [this] {
                   if (needSession()) {
                       m_session->setMultitrack(true);
-                      m_project->addTrack(false);
+                      m_project->addTrackAt(Project::AudioTrack);
                   }
               })
         ->setProperty("af2Cmd", QStringLiteral("AddAudioTrack"));
@@ -701,7 +702,7 @@ void MainWindow::buildMultitrackMenu() {
               [this] {
                   if (needSession()) {
                       m_session->setMultitrack(true);
-                      m_project->addTrack(true);
+                      m_project->addTrackAt(Project::BusTrack);
                   }
               })
         ->setProperty("af2Cmd", QStringLiteral("AddBusTrack"));
@@ -709,7 +710,7 @@ void MainWindow::buildMultitrackMenu() {
               QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M), [this] {
                   if (needSession()) {
                       m_session->setMultitrack(true);
-                      m_project->addMidiTrack();
+                      m_project->addTrackAt(Project::MidiTrack);
                   }
               })
         ->setProperty("af2Cmd", QStringLiteral("AddMidiTrack"));

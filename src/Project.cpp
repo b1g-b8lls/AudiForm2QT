@@ -461,6 +461,12 @@ quint64 Project::addTrack(bool bus) {
     return id;
 }
 
+quint64 Project::addTrackAt(NewTrack kind, int row) {
+    const quint64 id = m_s->editor().mt_add_track_at(static_cast<uint8_t>(kind), row);
+    edited(true);
+    return id;
+}
+
 quint64 Project::addMidiTrack() {
     const quint64 id = m_s->editor().mt_add_midi_track();
     edited(true);

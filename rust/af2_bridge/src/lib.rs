@@ -1494,6 +1494,9 @@ mod ffi {
         /// The open file a clip plays, or -1.
         fn mt_clip_doc(&self, clip: u64) -> i32;
         fn mt_add_track(&mut self, bus: bool) -> u64;
+        /// A new track (0 audio, 1 bus, 2 MIDI) at `row`, or (-1) right
+        /// below the selected track, else at the bottom.
+        fn mt_add_track_at(&mut self, kind: u8, row: i32) -> u64;
         fn mt_delete_track(&mut self, track: u64) -> bool;
         fn mt_move_track(&mut self, track: u64, to: u32) -> bool;
         fn mt_duplicate_track(&mut self, track: u64) -> bool;

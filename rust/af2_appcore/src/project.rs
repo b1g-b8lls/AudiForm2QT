@@ -35,7 +35,9 @@ pub struct ClipBoard {
 #[derive(Debug, Clone)]
 pub(crate) enum DragKind {
     Move { clip: ClipId, grab: f64 },
-    Trim { clip: ClipId, left: bool },
+    /// `others`: the rest of the selection, trimmed at the same edge by
+    /// the same amount.
+    Trim { clip: ClipId, left: bool, others: Vec<ClipId> },
     Fade { clip: ClipId, fade_in: bool, skew0: f32, partner: Option<ClipId> },
     Gain { clip: ClipId, db0: f32 },
     /// Several clips together: each (id, track index, start) as the drag
@@ -606,8 +608,19 @@ impl Project {
             Some(c) if !c.props.locked => {}
             _ => return false,
         }
-        self.select(Some(clip));
-        self.start_drag(DragKind::Trim { clip, left });
+        // Grabbed among several selected clips: their same edge moves with
+        // it (locked and MIDI clips stay as they are).
+        let others: Vec<ClipId> = if self.selected.len() > 1 && self.selected.contains(&clip) {
+            self.selected
+                .iter()
+                .copied()
+                .filter(|&id| id != clip && self.clip(id).is_some_and(|c| !c.props.locked))
+                .collect()
+        } else {
+            self.select(Some(clip));
+            Vec::new()
+        };
+        self.start_drag(DragKind::Trim { clip, left, others });
         true
     }
 
@@ -618,12 +631,45 @@ impl Project {
             self.drag_midi_trim(clip, left, t);
             return;
         }
-        let DragKind::Trim { clip, left } = drag.kind else { return };
-        let edges = self.snap_edges(&[clip]);
+        let DragKind::Trim { clip, left, others } = drag.kind else { return };
+        let mut fixed = others.clone();
+        fixed.push(clip);
+        let edges = self.snap_edges(&fixed);
         let (t, line) = match Self::snap_time(t, &edges, snap) {
             Some(x) => (x, Some(x)),
             None => (t, None),
         };
+        // How far the grabbed edge moved from where it began: the others'
+        // edges move as far (each within its own audio).
+        let edge0 = |id: ClipId| {
+            drag.before
+                .find_clip(id)
+                .map(|(ti, ci)| {
+                    let c = &drag.before.tracks[ti].clips[ci];
+                    if left { c.start } else { c.end() }
+                })
+        };
+        let Some(e0) = edge0(clip) else { return };
+        self.trim_clip_to(clip, left, t);
+        for &id in &others {
+            if let Some(e) = edge0(id) {
+                self.trim_clip_to(id, left, e + (t - e0));
+            }
+        }
+        if self.auto_crossfade {
+            for &id in &fixed {
+                overlap::auto_crossfade_drag(&mut self.session, &drag.before, id);
+            }
+        }
+        if let Some(d) = &mut self.drag {
+            d.snap = line;
+        }
+        self.version += 1;
+    }
+
+    /// One clip's start (`left`) or end to time `t`, kept within its
+    /// source audio and at least 10 ms long.
+    fn trim_clip_to(&mut self, clip: ClipId, left: bool, t: f64) {
         let Some((ti, ci)) = self.session.find_clip(clip) else { return };
         let media_len = {
             let m = self.session.tracks[ti].clips[ci].media;
@@ -663,13 +709,6 @@ impl Project {
         }
         c.fade_in = c.fade_in.min(c.length);
         c.fade_out = c.fade_out.min(c.length - c.fade_in);
-        if self.auto_crossfade {
-            overlap::auto_crossfade_drag(&mut self.session, &drag.before, clip);
-        }
-        if let Some(d) = &mut self.drag {
-            d.snap = line;
-        }
-        self.version += 1;
     }
 
     /// Starts dragging the clip's fade-in (or fade-out) handle.
@@ -756,6 +795,7 @@ impl Project {
         let label = match (&d.kind, label.is_empty()) {
             (_, false) => label.to_owned(),
             (DragKind::Move { .. }, _) => "Move clip".into(),
+            (DragKind::Trim { others, .. }, _) if !others.is_empty() => "Trim clips".into(),
             (DragKind::Trim { .. }, _) => "Trim clip".into(),
             (DragKind::Fade { .. }, _) => "Fade".into(),
             (DragKind::Gain { .. }, _) => "Clip gain".into(),
@@ -1084,11 +1124,30 @@ impl Project {
 
     /// A new track at the end (audio or bus), selected.
     pub fn add_track(&mut self, kind: TrackKind) -> TrackId {
+        self.add_track_at(kind, None)
+    }
+
+    /// A new track at row `at` (None, or past the last: at the bottom),
+    /// selected; one undo step.
+    pub fn add_track_at(&mut self, kind: TrackKind, at: Option<usize>) -> TrackId {
         let before = self.session.clone();
         let id = self.session.add_track_of(kind);
+        if let Some(i) = at {
+            self.session.move_track(id, i);
+        }
         self.selected_track = Some(id);
         self.commit("Add track", before);
         id
+    }
+
+    /// A new track right below the one you're on (the selected track),
+    /// else at the bottom: the Add Track commands and keys.
+    pub fn add_track_here(&mut self, kind: TrackKind) -> TrackId {
+        let at = self
+            .selected_track
+            .and_then(|t| self.session.tracks.iter().position(|x| x.id == t))
+            .map(|i| i + 1);
+        self.add_track_at(kind, at)
     }
 
     pub fn delete_track(&mut self, id: TrackId) -> bool {
@@ -1286,6 +1345,46 @@ mod tests {
         p.end_drag("");
         assert!((first(&p, 0).end() - 5.0).abs() < 1e-9);
         assert_eq!(p.undo_label(), Some("Trim clip"));
+    }
+
+    #[test]
+    fn trimming_one_of_several_selected_clips_trims_them_all() {
+        let (mut p, _) = project();
+        let a = first(&p, 0).id; // 1..5 s, a 4 s file
+        let b = first(&p, 1).id; // 0..2 s, a 2 s file
+        p.select_many(vec![a, b]);
+        // The ends in by half a second, grabbing a's.
+        assert!(p.begin_trim(a, false));
+        p.drag_trim(4.5, NO_SNAP);
+        assert!(p.end_drag(""));
+        assert_eq!(p.undo_label(), Some("Trim clips"));
+        assert!((first(&p, 0).end() - 4.5).abs() < 1e-9);
+        assert!((first(&p, 1).end() - 1.5).abs() < 1e-9);
+        assert_eq!(p.selected().len(), 2, "the selection stays");
+        // The starts in by a second: each offset follows its own clip.
+        assert!(p.begin_trim(b, true));
+        p.drag_trim(1.0, NO_SNAP);
+        p.end_drag("");
+        let (ca, cb) = (first(&p, 0), first(&p, 1));
+        assert!((ca.start - 2.0).abs() < 1e-9 && (ca.offset - 1.0).abs() < 1e-9);
+        assert!((cb.start - 1.0).abs() < 1e-9 && (cb.offset - 1.0).abs() < 1e-9);
+        // Out past b's audio: b stops at its file's end, a goes on.
+        p.begin_trim(a, false);
+        p.drag_trim(5.0, NO_SNAP);
+        p.end_drag("");
+        assert!((first(&p, 0).end() - 5.0).abs() < 1e-9);
+        assert!((first(&p, 1).end() - 2.0).abs() < 1e-9);
+        // One undo step each.
+        p.undo();
+        assert!((first(&p, 0).end() - 4.5).abs() < 1e-9);
+        assert!((first(&p, 1).end() - 1.5).abs() < 1e-9);
+        // Grabbing a clip outside the selection trims that clip alone.
+        p.select(Some(b));
+        p.begin_trim(a, false);
+        p.drag_trim(4.0, NO_SNAP);
+        p.end_drag("");
+        assert_eq!(p.undo_label(), Some("Trim clip"));
+        assert!((first(&p, 1).end() - 1.5).abs() < 1e-9);
     }
 
     #[test]

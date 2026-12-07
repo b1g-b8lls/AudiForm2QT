@@ -2275,16 +2275,29 @@ private Q_SLOTS:
     void addTrackKeys() {
         multitrackWithClip();
         const auto mods = Qt::ControlModifier | Qt::ShiftModifier;
-        const size_t n = pr()->tracks().size();
+        // The track added: the one not there before, and its row.
+        auto added = [this](const QList<MtTrack> &before) {
+            const QList<MtTrack> now = pr()->tracks();
+            for (int i = 0; i < now.size(); ++i)
+                if (std::none_of(before.begin(), before.end(), [&](const MtTrack &t) { return t.id == now[i].id; }))
+                    return i;
+            return -1;
+        };
+        QList<MtTrack> before = pr()->tracks();
         key(Qt::Key_T, mods);
-        QCOMPARE(pr()->tracks().size(), n + 1);
-        QVERIFY(!pr()->tracks().back().isMidi() && !pr()->tracks().back().isBus());
+        int row = added(before);
+        QVERIFY(row >= 0);
+        QVERIFY(!pr()->tracks()[row].isMidi() && !pr()->tracks()[row].isBus());
+        // Each new track is selected, so the next goes right under it.
+        before = pr()->tracks();
         key(Qt::Key_B, mods);
-        QCOMPARE(pr()->tracks().size(), n + 2);
-        QVERIFY(pr()->tracks().back().isBus());
+        QCOMPARE(added(before), row + 1);
+        QVERIFY(pr()->tracks()[row + 1].isBus());
+        before = pr()->tracks();
         key(Qt::Key_M, mods);
-        QCOMPARE(pr()->tracks().size(), n + 3);
-        QVERIFY(pr()->tracks().back().isMidi());
+        QCOMPARE(added(before), row + 2);
+        QVERIFY(pr()->tracks()[row + 2].isMidi());
+        QCOMPARE(pr()->tracks().size(), before.size() + 1);
     }
 
     void midiClipsAndThePianoRoll() {
@@ -3407,6 +3420,56 @@ private Q_SLOTS:
         QVERIFY(std::abs(pr()->lanes(owner)[0].points[0].x() - (c.start + 2.5)) < 1e-3);
         QApplication::processEvents();
         shot("clip-lane");
+    }
+
+    void newTrackGoesBelowTheOneYoureOn() {
+        multitrackWithClip();
+        const int n = static_cast<int>(pr()->tracks().size());
+        QVERIFY(n >= 3);
+        const quint64 second = pr()->tracks()[1].id;
+        // On track 2: Ctrl+Shift+T puts the new track right under it.
+        QTest::mouseClick(lanes(), Qt::LeftButton, {}, at(8.0, 1));
+        key(Qt::Key_T, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(int(pr()->tracks().size()), n + 1);
+        QCOMPARE(pr()->tracks()[1].id, second);
+        const quint64 added = pr()->tracks()[2].id;
+        QVERIFY(added != second);
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Add track"));
+        // The new one is selected: the next goes under it.
+        key(Qt::Key_M, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(int(pr()->tracks().size()), n + 2);
+        QVERIFY(pr()->tracks()[3].isMidi());
+        QCOMPARE(pr()->tracks()[2].id, added);
+        // One undo step takes the add back.
+        s()->undo();
+        QCOMPARE(int(pr()->tracks().size()), n + 1);
+        for (const MtTrack &t : pr()->tracks())
+            QVERIFY(!t.isMidi());
+    }
+
+    void trimSeveralSelectedClips() {
+        multitrackWithClip();
+        QVERIFY(pr()->addFileClip(0, 1, 2.0)); // the 3 s file on track 2 at 2 s
+        QApplication::processEvents();
+        QList<MtClip> cs = pr()->clips();
+        QCOMPARE(cs.size(), 2);
+        // Box both, then drag the first clip's right edge in by a second.
+        drag(lanes(), at(0.5, 0, 0.1), at(6.0, 1, 0.9));
+        QCOMPARE(pr()->selectedClips().size(), 2);
+        cs = pr()->clips();
+        const MtClip a = cs[0].track == 0 ? cs[0] : cs[1];
+        const MtClip b = cs[0].track == 0 ? cs[1] : cs[0];
+        const QRectF r = lanes()->clipRect(a);
+        drag(lanes(), QPointF(r.right() - 1, r.center().y()).toPoint(), at(a.end() - 1.0, 0, 0.6));
+        double ea = 0, eb = 0;
+        for (const MtClip &c : pr()->clips())
+            (c.id == a.id ? ea : eb) = c.end();
+        QVERIFY2(std::abs(ea - (a.end() - 1.0)) < 0.05, qPrintable(QString::number(ea)));
+        QVERIFY2(std::abs(eb - (b.end() - 1.0)) < 0.05, qPrintable(QString::number(eb)));
+        QCOMPARE(pr()->undoLabel(), QStringLiteral("Trim clips"));
+        s()->undo();
+        for (const MtClip &c : pr()->clips())
+            QVERIFY(std::abs(c.end() - (c.id == a.id ? a.end() : b.end())) < 1e-6);
     }
 
     void sessionProperties() {

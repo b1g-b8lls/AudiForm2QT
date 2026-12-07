@@ -932,6 +932,25 @@ impl Editor {
         id
     }
 
+    /// A new track of `kind` (0 audio, 1 bus, 2 MIDI) at row `row`, or with
+    /// -1 right below the selected track (else at the bottom).
+    pub(crate) fn mt_add_track_at(&mut self, kind: u8, row: i32) -> u64 {
+        let kind = match kind {
+            1 => TrackKind::Bus,
+            2 => TrackKind::Midi,
+            _ => TrackKind::Audio,
+        };
+        let id = self.project_mut().map_or(0, |p| {
+            if row >= 0 {
+                p.add_track_at(kind, Some(row as usize))
+            } else {
+                p.add_track_here(kind)
+            }
+        });
+        self.mt_edited(true);
+        id
+    }
+
     pub(crate) fn mt_delete_track(&mut self, track: u64) -> bool {
         let ok = self.project_mut().is_some_and(|p| p.delete_track(track));
         self.mt_edited(ok)

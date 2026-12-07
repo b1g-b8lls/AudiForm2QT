@@ -76,6 +76,10 @@ struct MtSend {
 class Project : public QObject {
     Q_OBJECT
 public:
+    // A new track, selected, at `row`, or (-1) right below the selected
+    // track (the one you're on), else at the bottom.
+    enum NewTrack { AudioTrack = 0, BusTrack = 1, MidiTrack = 2 };
+    quint64 addTrackAt(NewTrack kind, int row = -1);
     explicit Project(Session *session, QObject *parent = nullptr);
     // (Session's undo and markers in the Multitrack reach here as changed().)
 
