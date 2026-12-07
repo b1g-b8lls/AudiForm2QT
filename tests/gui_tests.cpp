@@ -2209,15 +2209,16 @@ private Q_SLOTS:
         QVERIFY(m_win->windowFlags() & Qt::FramelessWindowHint);
         QVERIFY(close->isVisible());
         QVERIFY(title->isVisible());
-        // The window buttons have the menu bar's right end to themselves;
-        // the Discord button sits under them, in the tools bar.
+        // The title strip over the menu bar holds the window buttons; the
+        // menu bar under it keeps the Discord button at its right end.
         auto *discord = m_win->findChild<QPushButton *>("DiscordButton");
-        auto *discordSlot = m_win->findChild<QWidget *>("DiscordSlot");
-        QVERIFY(discord && discordSlot);
-        QVERIFY(discordSlot->isAncestorOf(discord));
+        auto *strip = m_win->findChild<QWidget *>("TitleStrip");
+        QVERIFY(discord && strip && strip->isVisible());
+        QVERIFY(strip->isAncestorOf(close));
+        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
         QVERIFY(discord->isVisible());
-        QVERIFY(!m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
-        QVERIFY(discord->mapTo(m_win, QPoint(0, 0)).y() >= close->mapTo(m_win, QPoint(0, close->height())).y());
+        QVERIFY(strip->geometry().bottom() < m_win->menuBar()->geometry().top());
+        QVERIFY(close->mapTo(m_win, QPoint(0, close->height())).y() <= discord->mapTo(m_win, QPoint(0, 0)).y());
         // One drawn theme to another: the window stays as it is.
         QWindow *handle = m_win->windowHandle();
         QString other;
@@ -2234,7 +2235,7 @@ private Q_SLOTS:
         QTRY_VERIFY(m_win->isMaximized());
         maximize->click();
         QTRY_VERIFY(!m_win->isMaximized());
-        QTest::mouseDClick(m_win->menuBar(), Qt::LeftButton, {}, title->geometry().center());
+        QTest::mouseDClick(strip, Qt::LeftButton, {}, title->geometry().center());
         QTRY_VERIFY(m_win->isMaximized());
         m_win->showNormal();
         QTRY_VERIFY(!m_win->isMaximized());
@@ -2250,10 +2251,11 @@ private Q_SLOTS:
         QVERIFY(!(m_win->windowFlags() & Qt::FramelessWindowHint));
         QVERIFY(!close->isVisible());
         QVERIFY(m_win->isVisible());
-        // With the desktop's frame the Discord button is back in the menu bar.
+        // With the desktop's frame there is no strip; the menu bar is on top.
         QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
         QVERIFY(discord->isVisible());
-        QVERIFY(!discordSlot->isVisible());
+        QVERIFY(!strip->isVisible());
+        QCOMPARE(m_win->menuBar()->geometry().top(), 0);
         QSettings().setValue("prefs/customTitleBar", true);
         Prefs::instance()->notify();
         QVERIFY(m_win->windowFlags() & Qt::FramelessWindowHint);
@@ -2945,12 +2947,7 @@ private Q_SLOTS:
         auto *discord = m_win->findChild<QPushButton *>("DiscordButton");
         QVERIFY(discord);
         QCOMPARE(discord->text(), QStringLiteral("Discord"));
-        // At the menu bar's right end, or under the window buttons in the
-        // tools bar while a drawn theme draws the title bar.
-        if (m_win->windowFlags() & Qt::FramelessWindowHint)
-            QVERIFY(m_win->findChild<QWidget *>("DiscordSlot")->isAncestorOf(discord));
-        else
-            QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
+        QVERIFY(m_win->menuBar()->cornerWidget(Qt::TopRightCorner)->isAncestorOf(discord));
         for (const char *n : {"GettingStarted", "ReportProblem", "JoinDiscord", "About"})
             QVERIFY2(m_win->findChild<QAction *>(n), n);
         auto *prefs = m_win->findChild<QAction *>("Preferences");
@@ -3824,15 +3821,17 @@ private Q_SLOTS:
         auto *left = m_win->findChild<QWidget *>("SkinColumnLeft");
         auto *right = m_win->findChild<QWidget *>("SkinColumnRight");
         QVERIFY(left && right && left->isVisible() && right->isVisible());
-        QCOMPARE(left->geometry(), QRect(0, 0, 26, m_win->height()));
+        // Under the drawn title bar's strip, when it is on.
+        const int strip = m_win->property("af2TitleStrip").toInt();
+        QCOMPARE(left->geometry(), QRect(0, strip, 26, m_win->height() - strip));
         QCOMPARE(right->geometry().right(), m_win->width() - 1);
         // Realistic: a ceramic strip 20 high over the menu bar.
-        QCOMPARE(m_win->contentsMargins(), QMargins(26, 20, 26, 0));
+        QCOMPARE(m_win->contentsMargins(), QMargins(26, 20 + strip, 26, 0));
         auto *checker = m_win->findChild<QWidget *>("SkinChecker");
         QVERIFY(checker && checker->isVisible());
-        QCOMPARE(checker->geometry(), QRect(26, 0, m_win->width() - 52, 20));
+        QCOMPARE(checker->geometry(), QRect(26, strip, m_win->width() - 52, 20));
         const QRect mb = m_win->menuBar()->geometry();
-        QCOMPARE(mb.top(), 20);
+        QCOMPARE(mb.top(), 20 + strip);
         QCOMPARE(mb.left(), 26);
         // The neon sign's room at the start of the menu bar, the sign over it.
         auto *room = m_win->findChild<QWidget *>("SkinTitleRoom");
@@ -3883,7 +3882,7 @@ private Q_SLOTS:
         // A theme without a skin takes it all away again.
         QVERIFY(Theme::instance()->apply("Analog"));
         QApplication::processEvents();
-        QCOMPARE(m_win->contentsMargins(), QMargins());
+        QCOMPARE(m_win->contentsMargins(), QMargins(0, m_win->property("af2TitleStrip").toInt(), 0, 0)); // only the title strip
         QVERIFY(!left->isVisible() && !checker->isVisible() && !band->isVisible());
         QVERIFY(!sign->isVisible() && !line->isVisible());
         QVERIFY(!qApp->styleSheet().contains("QLabel#Clock { background"));

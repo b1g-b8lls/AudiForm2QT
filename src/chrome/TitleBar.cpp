@@ -16,7 +16,6 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
-#include <QToolBar>
 #include <QWindow>
 
 #include <algorithm>
@@ -52,7 +51,7 @@ public:
         setToolTip(on ? QApplication::translate("TitleBar", "Restore Down") : QApplication::translate("TitleBar", "Maximize"));
         update();
     }
-    QSize sizeHint() const override { return {44, 28}; }
+    QSize sizeHint() const override { return {26, 24}; }
     QSize minimumSizeHint() const override { return sizeHint(); }
 
 protected:
@@ -64,47 +63,52 @@ protected:
         update();
         QAbstractButton::leaveEvent(e);
     }
+    // Small glyphs as the desktop's own (KDE's Breeze): a chevron down to
+    // minimize, up to maximize, a diamond to restore, a cross to close;
+    // a round light under the pointer, red for close.
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
         const QColor fg = ink(this);
         const bool hot = underMouse() || isDown();
         const bool red = m_kind == Close && hot;
+        const QPointF c = QRectF(rect()).center();
+        const qreal r = std::min(width(), height()) / 2.0 - 2;
         if (red) {
-            p.fillRect(rect(), isDown() ? QColor(150, 30, 20) : QColor(196, 43, 28));
+            p.setPen(Qt::NoPen);
+            p.setBrush(isDown() ? QColor(150, 30, 20) : QColor(218, 68, 83));
+            p.drawEllipse(c, r, r);
         } else if (hot) {
             QColor h = fg;
-            h.setAlphaF(isDown() ? 0.28 : 0.16);
-            p.fillRect(rect(), h);
+            h.setAlphaF(isDown() ? 0.30 : 0.18);
+            p.setPen(Qt::NoPen);
+            p.setBrush(h);
+            p.drawEllipse(c, r, r);
         }
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(QPen(red ? QColor(Qt::white) : fg, 1.1));
+        QPen pen(red ? QColor(Qt::white) : fg, 1.3);
+        pen.setCapStyle(Qt::RoundCap);
+        pen.setJoinStyle(Qt::RoundJoin);
+        p.setPen(pen);
         p.setBrush(Qt::NoBrush);
-        const qreal s = std::clamp(height() * 0.36, 7.0, 11.0);
-        const QPointF c = QRectF(rect()).center();
-        const QRectF box(c.x() - s / 2, c.y() - s / 2, s, s);
+        const qreal s = std::clamp(r * 0.55, 3.5, 6.0);
         switch (m_kind) {
-        case Minimize:
-            p.drawLine(QPointF(box.left(), c.y() + 0.5), QPointF(box.right(), c.y() + 0.5));
+        case Minimize: {
+            const QPointF v[] = {{c.x() - s, c.y() - s / 2}, {c.x(), c.y() + s / 2}, {c.x() + s, c.y() - s / 2}};
+            p.drawPolyline(v, 3);
             break;
+        }
         case Maximize:
             if (m_maximized) {
-                // Two windows, one behind the other.
-                const qreal o = s * 0.24;
-                const QRectF back = box.adjusted(o, 0, 0, -o), front = box.adjusted(0, o, -o, 0);
-                p.drawRect(front);
-                const QPointF behind[] = {{back.left(), front.top()},
-                                          back.topLeft(),
-                                          back.topRight(),
-                                          back.bottomRight(),
-                                          {front.right(), back.bottom()}};
-                p.drawPolyline(behind, 5);
+                const QPointF v[] = {{c.x(), c.y() - s}, {c.x() + s, c.y()}, {c.x(), c.y() + s}, {c.x() - s, c.y()}};
+                p.drawPolygon(v, 4);
             } else {
-                p.drawRect(box);
+                const QPointF v[] = {{c.x() - s, c.y() + s / 2}, {c.x(), c.y() - s / 2}, {c.x() + s, c.y() + s / 2}};
+                p.drawPolyline(v, 3);
             }
             break;
         case Close:
-            p.drawLine(box.topLeft(), box.bottomRight());
-            p.drawLine(box.topRight(), box.bottomLeft());
+            p.drawLine(QPointF(c.x() - s * 0.85, c.y() - s * 0.85), QPointF(c.x() + s * 0.85, c.y() + s * 0.85));
+            p.drawLine(QPointF(c.x() + s * 0.85, c.y() - s * 0.85), QPointF(c.x() - s * 0.85, c.y() + s * 0.85));
             break;
         }
     }
@@ -114,8 +118,8 @@ private:
     bool m_maximized = false;
 };
 
-// The window title in the menu bar's free middle (presses go through to
-// the menu bar, so it moves the window too).
+// The window title, in the middle of the title strip (presses go through
+// to the strip, so it moves the window too).
 class TitleText : public QWidget {
 public:
     explicit TitleText(QWidget *parent) : QWidget(parent) {
@@ -143,33 +147,87 @@ private:
     QString m_text;
 };
 
+// The title strip over the menu bar: the title in its middle, the window
+// buttons at its right end. A QMenuBar with no menus, so a theme's style
+// sheet grounds it as it grounds the menu bar under it. Dragging it moves
+// the window; a double click maximizes.
+class TitleStrip : public QMenuBar {
+public:
+    explicit TitleStrip(QWidget *parent) : QMenuBar(parent) {
+        setObjectName("TitleStrip");
+        setNativeMenuBar(false);
+        auto *h = new QHBoxLayout(this);
+        h->setContentsMargins(6, 0, 6, 0);
+        h->setSpacing(2);
+        h->addStretch(1);
+        m_buttons = new QWidget(this);
+        m_buttons->setObjectName("TitleBarButtons");
+        auto *bh = new QHBoxLayout(m_buttons);
+        bh->setContentsMargins(0, 0, 0, 0);
+        bh->setSpacing(4);
+        min = new WindowButton(WindowButton::Minimize, m_buttons);
+        max = new WindowButton(WindowButton::Maximize, m_buttons);
+        close = new WindowButton(WindowButton::Close, m_buttons);
+        for (QWidget *b : {static_cast<QWidget *>(min), static_cast<QWidget *>(max), static_cast<QWidget *>(close)})
+            bh->addWidget(b, 0, Qt::AlignVCenter);
+        h->addWidget(m_buttons, 0, Qt::AlignVCenter);
+        title = new TitleText(this);
+        title->lower();
+    }
+    int stripHeight() const { return std::max(26, fontMetrics().height() + 10); }
+
+    WindowButton *min, *max, *close;
+    TitleText *title;
+
+protected:
+    void resizeEvent(QResizeEvent *e) override {
+        QMenuBar::resizeEvent(e);
+        // The title centred on the strip, clear of the buttons.
+        const int side = m_buttons->sizeHint().width() + 16;
+        title->setGeometry(side, 0, std::max(0, width() - 2 * side), height());
+    }
+    void mousePressEvent(QMouseEvent *e) override {
+        m_pressed = e->button() == Qt::LeftButton && !(window()->windowState() & Qt::WindowFullScreen);
+        m_pressAt = e->position().toPoint();
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if (m_pressed && (e->buttons() & Qt::LeftButton) &&
+            (e->position().toPoint() - m_pressAt).manhattanLength() >= QApplication::startDragDistance()) {
+            m_pressed = false;
+            if (QWindow *w = window()->windowHandle())
+                w->startSystemMove();
+        }
+    }
+    void mouseReleaseEvent(QMouseEvent *) override { m_pressed = false; }
+    void mouseDoubleClickEvent(QMouseEvent *e) override {
+        if (e->button() != Qt::LeftButton)
+            return;
+        m_pressed = false;
+        QWidget *w = window();
+        if (w->isMaximized())
+            w->showNormal();
+        else
+            w->showMaximized();
+    }
+
+private:
+    QWidget *m_buttons;
+    bool m_pressed = false;
+    QPoint m_pressAt;
+};
+
 class Frame : public QObject {
 public:
     explicit Frame(QMainWindow *w) : QObject(w), m_w(w), m_bar(w->menuBar()) {
-        // The menu bar's right end: what was there (the Discord button),
-        // then the window buttons. With the drawn title bar on, the window
-        // buttons have that end to themselves and the Discord button moves
-        // down to the tools bar's slot for it (DiscordSlot), when there is one.
-        m_discord = m_bar->cornerWidget(Qt::TopRightCorner);
-        m_corner = new QWidget(m_bar);
-        m_corner->setObjectName("TitleBarCorner");
-        m_cornerLayout = new QHBoxLayout(m_corner);
-        m_cornerLayout->setContentsMargins(0, 0, 0, 0);
-        m_cornerLayout->setSpacing(0);
-        m_buttons = new QWidget(m_corner);
-        m_buttons->setObjectName("TitleBarButtons");
-        m_buttonsLayout = new QHBoxLayout(m_buttons);
-        m_buttonsLayout->setContentsMargins(0, 0, 0, 0);
-        m_buttonsLayout->setSpacing(0);
-        m_min = new WindowButton(WindowButton::Minimize, m_buttons);
-        m_max = new WindowButton(WindowButton::Maximize, m_buttons);
-        m_close = new WindowButton(WindowButton::Close, m_buttons);
-        for (QWidget *b : {static_cast<QWidget *>(m_min), static_cast<QWidget *>(m_max), static_cast<QWidget *>(m_close)})
-            m_buttonsLayout->addWidget(b);
-        m_cornerLayout->addWidget(m_buttons);
-        m_bar->setCornerWidget(m_corner, Qt::TopRightCorner);
-        m_title = new TitleText(m_bar);
-        m_title->hide();
+        // The strip goes over the menu bar, which keeps its menus and the
+        // Discord button at its right end; the window's contents move down
+        // to make room for it.
+        m_strip = new TitleStrip(m_w);
+        m_strip->hide();
+        m_min = m_strip->min;
+        m_max = m_strip->max;
+        m_close = m_strip->close;
+        m_title = m_strip->title;
 
         connect(m_min, &QAbstractButton::clicked, m_w, &QWidget::showMinimized);
         connect(m_max, &QAbstractButton::clicked, this, [this] { toggleMaximized(); });
@@ -193,6 +251,11 @@ protected:
             case QEvent::WindowStateChange:
                 m_max->setMaximized(m_w->isMaximized());
                 setEdgeCursor({});
+                break;
+            case QEvent::Resize:
+            case QEvent::FontChange:
+                if (m_on)
+                    placeStrip();
                 break;
             case QEvent::WindowTitleChange:
             case QEvent::ModifiedChange:
@@ -223,53 +286,41 @@ private:
 
     void apply() {
         const bool want = wanted();
-        m_buttons->setVisible(want);
-        placeDiscord(want);
         if (want != m_on) {
             m_on = want;
             setFrameless(want);
         }
+        placeStrip();
         if (!m_on)
             setEdgeCursor({});
         m_min->update();
         m_max->update();
         m_close->update();
         m_title->update();
-        placeTitle();
     }
 
-    // The Discord button: in the tools bar's slot under the window buttons
-    // while the title bar is drawn, else at the menu bar's right end.
-    void placeDiscord(bool down) {
-        if (!m_discord)
+    // The strip across the window's top, the contents under it.
+    // The window's top margin carries the strip on top of whatever a skin
+    // keeps there (its columns and band, src/chrome/Skin, which reads the
+    // af2TitleStrip property for the strip's share).
+    void placeStrip() {
+        const int h = m_on ? m_strip->stripHeight() : 0;
+        if (h != m_applied) {
+            QMargins m = m_w->contentsMargins();
+            m.setTop(std::max(0, m.top() - m_applied) + h);
+            m_applied = h;
+            m_w->setProperty("af2TitleStrip", h);
+            m_w->setContentsMargins(m);
+            // The skin places its pieces again under the strip.
+            QCoreApplication::postEvent(m_w, new QEvent(QEvent::LayoutRequest));
+        }
+        if (!m_on) {
+            m_strip->hide();
             return;
-        QWidget *slot = m_w->findChild<QWidget *>("DiscordSlot");
-        if (!slot || !slot->layout())
-            down = false;
-        QWidget *home = down ? slot : m_corner;
-        if (m_discord->parentWidget() != home) {
-            if (down) {
-                m_cornerLayout->removeWidget(m_discord);
-                slot->layout()->addWidget(m_discord);
-            } else {
-                if (slot && slot->layout())
-                    slot->layout()->removeWidget(m_discord);
-                m_discord->setParent(m_corner);
-                m_cornerLayout->insertWidget(0, m_discord, 0, Qt::AlignVCenter);
-            }
         }
-        m_discord->show();
-        if (slot) {
-            // A tools bar shows its widgets through their actions.
-            if (auto *bar = qobject_cast<QToolBar *>(slot->parentWidget())) {
-                for (QAction *a : bar->actions())
-                    if (bar->widgetForAction(a) == slot)
-                        a->setVisible(down);
-            } else {
-                slot->setVisible(down);
-            }
-        }
-        m_buttonsLayout->setContentsMargins(down ? 0 : 6, 0, 0, 0);
+        m_strip->setGeometry(0, 0, m_w->width(), h);
+        m_strip->show();
+        m_strip->raise();
     }
 
     // The one costly step (the window is made again): only when going
@@ -312,40 +363,9 @@ private:
         m_title->setText(t);
     }
 
-    // The title in the free space between the last menu (or the theme's
-    // own title) and the corner.
-    void placeTitle() {
-        if (!m_on) {
-            m_title->hide();
-            return;
-        }
-        int left = 0;
-        for (QAction *a : m_bar->actions())
-            if (a->isVisible()) {
-                const QRect g = m_bar->actionGeometry(a);
-                if (g.width() > 0)
-                    left = std::max(left, g.right() + 1);
-            }
-        if (QWidget *lc = m_bar->cornerWidget(Qt::TopLeftCorner); lc && lc->isVisible())
-            left = std::max(left, lc->geometry().right() + 1);
-        const int right = m_corner->isVisible() ? m_corner->geometry().left() : m_bar->width();
-        const QRect r(left + 16, 0, right - left - 32, m_bar->height());
-        m_title->setGeometry(r);
-        m_title->setVisible(r.width() > 40);
-        m_title->raise();
-    }
-
     // The menu bar's empty part: drag to move, double click to maximize.
     bool barEvent(QEvent *e) {
         switch (e->type()) {
-        case QEvent::Resize:
-        case QEvent::LayoutRequest:
-        case QEvent::ActionAdded:
-        case QEvent::ActionChanged:
-        case QEvent::ActionRemoved:
-        case QEvent::FontChange:
-            placeTitle();
-            return false;
         case QEvent::MouseButtonPress: {
             auto *me = static_cast<QMouseEvent *>(e);
             m_pressed = me->button() == Qt::LeftButton && !m_bar->actionAt(me->position().toPoint()) &&
@@ -449,9 +469,8 @@ private:
 
     QMainWindow *m_w;
     QMenuBar *m_bar;
-    QWidget *m_corner, *m_buttons;
-    QPointer<QWidget> m_discord;
-    QHBoxLayout *m_cornerLayout, *m_buttonsLayout;
+    TitleStrip *m_strip;
+    int m_applied = 0; // the strip's share of the window's top margin
     WindowButton *m_min, *m_max, *m_close;
     TitleText *m_title;
     QPointer<QWindow> m_win;

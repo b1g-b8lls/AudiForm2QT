@@ -704,7 +704,9 @@ private:
         const bool checker = L.on && L.hasChecker();
         const int cw = columns ? int(std::lround(L.columnWidth)) : 0;
         const int ch = checker ? int(std::lround(L.checkerHeight())) : 0;
-        m_window->setContentsMargins(cw, ch, cw, 0);
+        // The drawn title bar's strip (src/chrome/TitleBar) sits over it all.
+        const int strip = m_window->property("af2TitleStrip").toInt();
+        m_window->setContentsMargins(cw, ch + strip, cw, 0);
         m_left->setVisible(columns);
         m_right->setVisible(columns);
         m_checker->setVisible(checker);
@@ -750,11 +752,13 @@ private:
         const int W = m_window->width(), H = m_window->height();
         const QMargins m = m_window->contentsMargins();
         const int cw = m.left();
-        m_left->setGeometry(0, 0, cw, H);
-        m_right->setGeometry(W - cw, 0, cw, H);
+        // Under the drawn title bar's strip, when there is one.
+        const int strip = std::clamp(m_window->property("af2TitleStrip").toInt(), 0, m.top());
+        m_left->setGeometry(0, strip, cw, H - strip);
+        m_right->setGeometry(W - cw, strip, cw, H - strip);
         if (L.barsFull) {
             // The columns between the bars.
-            int top = 0;
+            int top = strip;
             QList<QWidget *> tops = bars();
             tops << m_bandBar;
             int bottom = H;
@@ -766,11 +770,11 @@ private:
                 else
                     top = std::max(top, bar->geometry().bottom() + 1);
             }
-            m_left->setSpan(top, bottom);
-            m_right->setSpan(top, bottom);
-            m_checker->setGeometry(0, 0, W, m.top());
+            m_left->setSpan(top - strip, bottom - strip);
+            m_right->setSpan(top - strip, bottom - strip);
+            m_checker->setGeometry(0, strip, W, m.top() - strip);
         } else {
-            m_checker->setGeometry(cw, 0, W - 2 * cw, m.top());
+            m_checker->setGeometry(cw, strip, W - 2 * cw, m.top() - strip);
         }
         m_left->raise();
         m_right->raise();

@@ -6,10 +6,12 @@ class QMainWindow;
 
 // The window's own title bar while a drawn theme is on (not System, and
 // Edit > Preferences > Theme leaves it on): the desktop's frame goes and
-// the menu bar takes its place. Its empty part moves the window (a double
-// click maximizes), the window title sits in it, minimize, maximize and
-// close buttons drawn in the theme's colours end it, and the window's
-// edges resize it.
+// a title strip takes its place over the menu bar, with the title in its
+// middle and small minimize, maximize and close buttons in the theme's
+// colours at its right end (as the desktop's own). Dragging the strip or
+// the menu bar's empty part moves the window (a double click maximizes),
+// and the window's edges resize it. The menu bar keeps its menus and the
+// Discord button.
 //
 // Kept snappy: the frame changes only when going between System and a
 // drawn theme (one theme to another leaves the window as it is), it is
