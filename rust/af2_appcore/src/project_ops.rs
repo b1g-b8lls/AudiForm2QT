@@ -371,7 +371,7 @@ impl Project {
     pub fn add_effect_lane(&mut self, owner: impl Into<LaneOwner> + Copy, slot: usize, param: usize) -> Option<usize> {
         let s = chain_of(&self.session, owner)?.get(slot)?.clone();
         let ext = s.ext_id.clone()?;
-        let key = af2_fx::info(&s.effect).and_then(|i| i.params.get(param).map(|p| p.key.to_string()));
+        let key = crate::fx::fx_info(&s.effect).and_then(|i| i.params.get(param).map(|p| p.key.to_string()));
         self.add_lane(owner, LaneTarget::Effect { slot: ext, param, key })
     }
 

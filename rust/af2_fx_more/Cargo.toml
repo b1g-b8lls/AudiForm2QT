@@ -1,0 +1,10 @@
+[package]
+name = "af2_fx_more"
+description = "AudiForm2QT's own effects on AudiForm 2's effect framework: Mastering, Multiband Compressor, Distortion, Doppler Shifter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+af2-fx = { path = "../../upstream/crates/af2-fx" }

@@ -77,6 +77,39 @@ pub const HIDDEN_FX: &[&str] = &[
     "af.center_remover",
 ];
 
+// --- more-fx: AudiForm2QT's own effects (af2_fx_more) beside AudiForm 2's
+/// The description of an effect of `af2-fx` or of AudiForm2QT's own.
+pub fn fx_info(id: &str) -> Option<af2_fx::EffectInfo> {
+    af2_fx::info(id).or_else(|| af2_fx_more::info(id))
+}
+
+/// Both families' effects, in menu order (AudiForm 2's first).
+fn fx_registry() -> Vec<af2_fx::EffectInfo> {
+    let mut v = af2_fx::registry();
+    v.extend(af2_fx_more::registry());
+    v
+}
+
+/// The presets an effect of either family comes with.
+pub fn fx_factory(id: &str) -> &'static [af2_fx::presets::FactoryPreset] {
+    let p = af2_fx::presets::factory(id);
+    if p.is_empty() {
+        af2_fx_more::factory(id)
+    } else {
+        p
+    }
+}
+
+fn fx_build(
+    id: &str,
+    rate: u32,
+    params: &af2_fx::Params,
+    data: Option<&str>,
+) -> Option<Box<dyn af2_fx::Processor>> {
+    af2_fx::build_with(id, rate, params, data, None).or_else(|| af2_fx_more::build(id, rate, params))
+}
+// --- end more-fx
+
 fn builtin_category(e: Effect) -> Option<&'static str> {
     use Effect as E;
     if RETIRED.contains(&e) {
@@ -128,7 +161,7 @@ pub fn menu() -> Vec<(String, Vec<(String, String)>)> {
             put(cat, e.id(), e.name());
         }
     }
-    for info in af2_fx::registry() {
+    for info in fx_registry() {
         if !HIDDEN_FX.contains(&info.id) {
             put(fx_category(info.id, info.category), info.id, info.name);
         }
@@ -178,11 +211,11 @@ pub fn name(id: &str) -> String {
     if let Some(e) = Effect::from_id(id) {
         return e.name().to_string();
     }
-    af2_fx::info(id).map_or_else(|| id.to_string(), |i| i.name.to_string())
+    fx_info(id).map_or_else(|| id.to_string(), |i| i.name.to_string())
 }
 
 pub fn description(id: &str) -> String {
-    af2_fx::info(id).map(|i| i.description.to_string()).unwrap_or_default()
+    fx_info(id).map(|i| i.description.to_string()).unwrap_or_default()
 }
 
 /// Runs live in a chain (some built-ins only apply to a file: Normalize,
@@ -191,13 +224,13 @@ pub fn is_live(id: &str) -> bool {
     if af2_core::plugin::is_plugin(id) {
         return true;
     }
-    Effect::from_id(id).map_or_else(|| af2_fx::info(id).is_some(), |e| e.realtime())
+    Effect::from_id(id).map_or_else(|| fx_info(id).is_some(), |e| e.realtime())
 }
 
 /// An Audiform effect: takes new values while playing (built-ins are
 /// rebuilt when a gesture ends).
 pub fn is_fx(id: &str) -> bool {
-    af2_fx::info(id).is_some()
+    fx_info(id).is_some()
 }
 
 pub fn controls(id: &str) -> Vec<Control> {
@@ -219,7 +252,7 @@ pub fn controls(id: &str) -> Vec<Control> {
             })
             .collect();
     }
-    af2_fx::info(id).map_or_else(Vec::new, |i| {
+    fx_info(id).map_or_else(Vec::new, |i| {
         i.params
             .iter()
             .map(|p| Control {
@@ -245,10 +278,10 @@ pub fn defaults(id: &str) -> Vec<f32> {
 /// The presets an Audiform effect comes with: (name, values), each the
 /// defaults with the preset's changes.
 pub fn presets(id: &str) -> Vec<(String, Vec<f32>)> {
-    let Some(info) = af2_fx::info(id) else {
+    let Some(info) = fx_info(id) else {
         return Vec::new();
     };
-    af2_fx::presets::factory(id)
+    fx_factory(id)
         .iter()
         .map(|(name, sets)| {
             let values = info
@@ -361,7 +394,7 @@ pub fn new_slot(id: &str) -> EffectSlot {
 }
 
 fn params_for(id: &str, values: &[f32]) -> Option<af2_fx::Params> {
-    let info = af2_fx::info(id)?;
+    let info = fx_info(id)?;
     let pairs: Vec<(String, f64)> = info
         .params
         .iter()
@@ -466,9 +499,9 @@ fn factory(slot: &EffectSlot, rate: u32) -> Option<Box<dyn Live>> {
         // Runs in a plug-in host process (see af2-vst3).
         return af2_vst3::build_live(slot, rate);
     }
-    let info = af2_fx::info(&slot.effect)?;
+    let info = fx_info(&slot.effect)?;
     let params = params_for(&slot.effect, &slot.values)?;
-    let p = af2_fx::build_with(&slot.effect, rate, &params, slot.data.as_deref(), None)?;
+    let p = fx_build(&slot.effect, rate, &params, slot.data.as_deref())?;
     let key = if info.sidechain { vec![0.0; BLOCK * 2] } else { Vec::new() };
     Some(Box::new(FxLive {
         p,
@@ -504,7 +537,7 @@ impl af2_dsp::wide::Wide for FxWide {
 }
 
 fn wide_factory(slot: &EffectSlot, rate: u32, names: &[String], _block: usize) -> Option<Box<dyn af2_dsp::wide::Wide>> {
-    let info = af2_fx::info(&slot.effect)?;
+    let info = fx_info(&slot.effect)?;
     let params = params_for(&slot.effect, &slot.values)?;
     let p = af2_fx::build_wide(&slot.effect, rate, &params, slot.data.as_deref(), names)?;
     Some(Box::new(FxWide { p, info, params }))
@@ -775,7 +808,7 @@ pub struct EqBand {
 /// The Parametric EQ's bands, and the index of its output gain last.
 pub fn eq_bands() -> (Vec<EqBand>, i32) {
     use af2_fx::effects::parametric_eq::{self as eq, Kind, BANDS};
-    let Some(info) = af2_fx::info(eq::ID) else { return (Vec::new(), -1) };
+    let Some(info) = fx_info(eq::ID) else { return (Vec::new(), -1) };
     let at = |k: &str| info.params.iter().position(|p| p.key == k).map_or(-1, |i| i as i32);
     let bands = BANDS
         .iter()
@@ -797,6 +830,40 @@ pub fn eq_bands() -> (Vec<EqBand>, i32) {
         })
         .collect();
     (bands, at(eq::GAIN))
+}
+
+#[cfg(test)]
+mod more_fx_tests {
+    use super::*;
+
+    #[test]
+    fn the_qt_effects_are_in_the_menu_with_their_presets_and_run_on_a_file() {
+        let menu = menu();
+        let find = |id: &str| menu.iter().find(|(_, v)| v.iter().any(|(i, _)| i == id)).map(|(c, _)| c.clone());
+        assert_eq!(find(af2_fx_more::mastering::ID).as_deref(), Some("Special"));
+        assert_eq!(find(af2_fx_more::distortion::ID).as_deref(), Some("Special"));
+        assert_eq!(find(af2_fx_more::doppler::ID).as_deref(), Some("Special"));
+        assert_eq!(find(af2_fx_more::multiband::ID).as_deref(), Some("Amplitude and Compression"));
+        for i in af2_fx_more::registry() {
+            assert!(is_live(i.id) && is_fx(i.id));
+            assert_eq!(name(i.id), i.name);
+            assert_eq!(controls(i.id).len(), i.params.len());
+            assert!(presets(i.id).len() >= 10, "{}", i.id);
+            assert!(catalog().iter().any(|(_, v)| v.iter().any(|(id, _)| id == i.id)));
+            // Applied to a file, its latency taken out: as long as it was.
+            let slot = new_slot(i.id);
+            assert_eq!(slot.values.len(), i.params.len());
+            let mut b = AudioBuffer::new(48_000, 2, 24_000);
+            for c in &mut b.channels {
+                for (k, s) in c.iter_mut().enumerate() {
+                    *s = (0.3 * (std::f64::consts::TAU * 330.0 * k as f64 / 48_000.0).sin()) as f32;
+                }
+            }
+            let out = process_offline(&slot, &b).expect(i.id);
+            assert_eq!(out.frames(), b.frames());
+            assert!(out.channels.iter().flatten().all(|s| s.is_finite()));
+        }
+    }
 }
 
 #[cfg(test)]

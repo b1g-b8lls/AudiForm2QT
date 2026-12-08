@@ -475,3 +475,16 @@ checklist.
   folder are found with it) or **left blank** (silence as long as the
   file was, written into the session's folder at its next save). A
   missing clip's menu has Replace Missing File… to bring the list back.
+- **More effects** (`rust/af2_fx_more`, on AudiForm 2's own effect
+  framework, so each runs live in a rack, applies to a file, keeps its
+  presets and saves in sessions like AudiForm 2's): **Mastering** (low
+  shelf, bell and high shelf; an exciter in Retro, Tape or Tube; a
+  widener; a touch of room; a true-peak loudness maximizer; 18 presets),
+  **Multiband Compressor** (four Linkwitz-Riley bands that sum back flat,
+  each with threshold, ratio, attack, release, makeup, solo and bypass,
+  then a brickwall limiter; 15 presets), **Distortion** (Soft Clip, Hard
+  Clip, Tube, Fuzz, Foldback, Rectifier and Bit Crusher, 4x oversampled;
+  16 presets) and **Doppler Shifter** (a source passing on a straight line
+  or circling, with pitch, level, pan and air following it; 15 presets).
+  Their ids start `qt.`; AudiForm 2 keeps such slots in a session it
+  opens, silent there.

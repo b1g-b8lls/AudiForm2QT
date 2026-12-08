@@ -31,7 +31,7 @@ fn s(id: &str, sets: &[(&str, f32)]) -> EffectSlot {
 }
 
 fn index(id: &str, key: &str) -> Option<usize> {
-    if let Some(info) = af2_fx::info(id) {
+    if let Some(info) = crate::fx::fx_info(id) {
         return info.params.iter().position(|p| p.key == key);
     }
     crate::fx::controls(id).iter().position(|c| c.name == key)

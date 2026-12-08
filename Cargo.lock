@@ -165,6 +165,7 @@ dependencies = [
  "af2-native",
  "af2-plugin",
  "af2-vst3",
+ "af2_fx_more",
  "af2_upstream_app",
  "serde",
  "serde_json",
@@ -195,6 +196,13 @@ dependencies = [
  "rtrb",
  "serde_json",
  "symphonia",
+]
+
+[[package]]
+name = "af2_fx_more"
+version = "0.1.0"
+dependencies = [
+ "af2-fx",
 ]
 
 [[package]]

@@ -2050,6 +2050,37 @@ private Q_SLOTS:
         QCOMPARE(s()->undoLabel(), QStringLiteral("Invert"));
     }
 
+    // AudiForm2QT's own effects (Mastering, Multiband Compressor,
+    // Distortion, Doppler Shifter): in the menu, each with its presets,
+    // applied like the rest.
+    void moreEffectsWithPresets() {
+        const QList<QPair<QString, QString>> fx{{"qt.mastering", "Mastering"},
+                                                {"qt.multiband_compressor", "Multiband Compressor"},
+                                                {"qt.distortion", "Distortion"},
+                                                {"qt.doppler_shifter", "Doppler Shifter"}};
+        m_win->findChild<QAction *>("Effect:af.gain"); // (menu built)
+        for (const auto &[id, name] : fx) {
+            QAction *item = m_win->findChild<QAction *>("Effect:" + id);
+            QVERIFY2(item, qPrintable(id));
+            QCOMPARE(item->text().remove('&').remove(QStringLiteral("…")).trimmed(), name);
+            s()->setSelection(0.0, 1.0);
+            EffectDialog dlg(s(), id, m_win);
+            auto *presets = dlg.findChild<QComboBox *>("EffectPresets");
+            QVERIFY(presets->count() >= 11); // Default and ten or more of its own
+            // The second preset of its own, picked.
+            const int pick = presets->findText(presets->itemText(2));
+            presets->setCurrentIndex(pick);
+            Q_EMIT presets->activated(pick);
+            dlg.show();
+            QApplication::processEvents();
+            if (const QString dir = qEnvironmentVariable("AF2QT_TEST_SHOTS"); !dir.isEmpty())
+                dlg.grab().save(dir + "/fx-" + id + ".png");
+            dlg.findChild<QPushButton *>("ApplyEffect")->click();
+            QCOMPARE(s()->undoLabel(), name);
+            s()->undo();
+        }
+    }
+
     void fileRackLiveThenApplied() {
         auto *dock = m_win->findChild<QDockWidget *>("RackDock");
         dock->show();

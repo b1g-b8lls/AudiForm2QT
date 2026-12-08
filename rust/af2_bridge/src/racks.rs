@@ -192,7 +192,7 @@ pub fn fx_description(id: &str) -> String {
 
 pub fn fx_controls(id: &str) -> Vec<FxControl> {
     let keys: Vec<String> =
-        af2_fx::info(id).map_or_else(Vec::new, |i| i.params.iter().map(|p| p.key.to_string()).collect());
+        af2_appcore::fx::fx_info(id).map_or_else(Vec::new, |i| i.params.iter().map(|p| p.key.to_string()).collect());
     fx::controls(id)
         .into_iter()
         .enumerate()
