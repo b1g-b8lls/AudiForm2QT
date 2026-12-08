@@ -50,6 +50,7 @@ mod live; // live themes: day into night by the sun (src/Theme.cpp, src/chrome/S
 mod drag_peek;
 mod drop_layout;
 mod props; // File > Session Properties, View > Theme Colors
+mod missing; // missing files: replaced or left blank
 use drag_peek::{drag_peek_get, drag_peek_peaks, drag_peek_reads, drag_peek_version, drag_peek_want, drop_takes};
 use drop_layout::drop_expand;
 // --- end drop-ghost
@@ -1203,6 +1204,16 @@ mod ffi {
         info: LaneInfo,
     }
 
+    /// Media a session's clips use whose file could not be opened.
+    struct MissingMedia {
+        media: u64,
+        name: String,
+        /// Where it was looked for ("" when it never had a file).
+        path: String,
+        clips: u32,
+        duration: f64,
+    }
+
     /// What opening a session found.
     struct SessionSummary {
         name: String,
@@ -1430,6 +1441,14 @@ mod ffi {
         fn mt_apply_props(&mut self, name: &str, rate: u32) -> bool;
         /// The session counts as changed (its storage switches at the next save).
         fn mt_mark_dirty(&mut self);
+        /// The media clips use whose file could not be opened.
+        fn mt_missing_media(&self) -> Vec<MissingMedia>;
+        /// Media `media` plays the file at `path` (other missing files of
+        /// the same names in its folder are found too: how many).
+        fn mt_replace_media(&mut self, media: u64, path: &str) -> Result<u32>;
+        /// Media `media` becomes silence as long as its file was, written
+        /// with the session at its next save.
+        fn mt_blank_media(&mut self, media: u64) -> Result<()>;
         fn mt_duration(&self) -> f64;
         /// Open file `index` plays in the session.
         fn doc_in_session(&self, index: u32) -> bool;

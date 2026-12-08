@@ -465,3 +465,13 @@ Features upstream had that the port had not carried over, all in now:
 Pitch shift / time stretch, batch processing, macros, metadata
 editor, OMF / AAF, latency compensation: all ⬜ in upstream's own
 checklist.
+
+## The Qt port's own, beyond upstream
+- **Missing files** (`src/dialogs/MissingFilesDialog`,
+  `rust/af2_bridge/src/missing.rs`): AudiForm 2 only labels a clip whose
+  file is gone "Missing: <path>". Here a session that opens (or is
+  restored or recovered) with files it can't find lists them, each
+  **replaced** by a file you choose (others of the same names in that
+  folder are found with it) or **left blank** (silence as long as the
+  file was, written into the session's folder at its next save). A
+  missing clip's menu has Replace Missing File… to bring the list back.

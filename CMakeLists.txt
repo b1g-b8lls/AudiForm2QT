@@ -94,6 +94,7 @@ qt_add_library(af2qt_ui STATIC
     src/MainWindowShell.cpp src/MainWindowMenus.cpp src/Shortcuts.cpp src/Shortcuts.h
     src/dialogs/ShortcutsDialog.cpp src/dialogs/ShortcutsDialog.h
     src/dialogs/SessionPropertiesDialog.cpp src/dialogs/SessionPropertiesDialog.h
+    src/dialogs/MissingFilesDialog.cpp src/dialogs/MissingFilesDialog.h
     # --- end shell
     # --- shell-guide: Getting Started (guide.rs)
     src/dialogs/GuideDialog.cpp src/dialogs/GuideDialog.h src/dialogs/GuideScenes.cpp src/dialogs/GuideScenes.h

@@ -63,6 +63,7 @@
 #include <QDoubleSpinBox>
 
 #include "dialogs/ClipPropertiesDialog.h"
+#include "dialogs/MissingFilesDialog.h"
 #include "dialogs/SessionPropertiesDialog.h"
 #include "dialogs/EffectDialog.h"
 #include "fx/FxModel.h"
@@ -3521,6 +3522,77 @@ private Q_SLOTS:
         QVERIFY(pr()->path().endsWith("Props.audpack"));
         QCOMPARE(pr()->storage(), QStringLiteral("audpack"));
         QVERIFY(!pr()->isDirty());
+    }
+
+    // A session whose files went elsewhere: opening it lists them, each
+    // replaced (the others in that folder found with it) or left blank.
+    void missingFilesReplacedOrLeftBlank() {
+        QTemporaryDir dir;
+        const QString a = dir.filePath("kick.wav"), b = dir.filePath("pad.wav"), c = dir.filePath("vox.wav");
+        QVERIFY(writeWav(a, 8000, 1.0));
+        QVERIFY(writeWav(b, 8000, 2.0, 220));
+        QVERIFY(writeWav(c, 8000, 1.5, 660));
+        key(Qt::Key_2, Qt::AltModifier);
+        QVERIFY(s()->isMultitrack());
+        double at = 0;
+        for (const QString &f : {a, b, c}) {
+            QVERIFY(m_win->openFile(f));
+            QVERIFY(pr()->addFileClip(s()->currentIndex(), 0, at));
+            at += 3;
+        }
+        const QString file = dir.filePath("Moved.audfrm");
+        QString err;
+        QVERIFY2(pr()->save(file, &err), qPrintable(err));
+        // kick and pad move to another folder; vox is gone for good.
+        QVERIFY(QDir(dir.path()).mkdir("elsewhere"));
+        QVERIFY(QFile::rename(a, dir.filePath("elsewhere/kick.wav")));
+        QVERIFY(QFile::rename(b, dir.filePath("elsewhere/pad.wav")));
+        QVERIFY(QFile::remove(c));
+        for (int i = s()->documentCount() - 1; i >= 0; --i)
+            s()->closeDocument(i);
+        pr()->closeSession(0);
+        QVERIFY(m_win->openSession(file));
+        auto *dlg = m_win->findChild<MissingFilesDialog *>();
+        QVERIFY(dlg);
+        QVERIFY(QTest::qWaitForWindowExposed(dlg));
+        QCOMPARE(pr()->clips().size(), 3);
+        for (const MtClip &k : pr()->clips())
+            QVERIFY(k.missing);
+        const rust::Vec<af2::MissingMedia> gone = s()->editor().mt_missing_media();
+        QCOMPARE(gone.size(), size_t(3));
+        auto idOf = [&](const char *name) {
+            for (const af2::MissingMedia &m : gone)
+                if (std::string(m.path).find(name) != std::string::npos)
+                    return quint64(m.media);
+            return quint64(0);
+        };
+        const quint64 kick = idOf("kick"), pad = idOf("pad"), vox = idOf("vox");
+        QVERIFY(kick && pad && vox);
+        QVERIFY(dlg->findChild<QPushButton *>(QStringLiteral("MissingReplace:%1").arg(kick)));
+        sessionsShot(dlg, "missing-files");
+        // Replacing kick finds pad beside it.
+        QVERIFY(dlg->replace(kick, dir.filePath("elsewhere/kick.wav")));
+        QCOMPARE(s()->editor().mt_missing_media().size(), size_t(1));
+        QVERIFY(!dlg->findChild<QPushButton *>(QStringLiteral("MissingReplace:%1").arg(pad))->isEnabled());
+        QVERIFY(dlg->findChild<QLabel *>(QStringLiteral("MissingState:%1").arg(pad))->text().contains("elsewhere"));
+        // vox left blank: silent, in its place, no longer missing.
+        dlg->findChild<QPushButton *>(QStringLiteral("MissingBlank:%1").arg(vox))->click();
+        QVERIFY(s()->editor().mt_missing_media().empty());
+        QVERIFY(!dlg->findChild<QPushButton *>("MissingBlankAll")->isEnabled());
+        for (const MtClip &k : pr()->clips())
+            QVERIFY(!k.missing);
+        QCOMPARE(pr()->clips().size(), 3);
+        QVERIFY(pr()->isDirty());
+        sessionsShot(dlg, "missing-files-done");
+        dlg->close();
+        // Saved, it opens with nothing missing (the blank one written beside it).
+        QVERIFY2(pr()->save(file, &err), qPrintable(err));
+        pr()->closeSession(0);
+        QVERIFY(m_win->openSession(file));
+        QApplication::processEvents();
+        QVERIFY(!m_win->findChild<MissingFilesDialog *>());
+        for (const MtClip &k : pr()->clips())
+            QVERIFY(!k.missing);
     }
 
     void clipKeyframeLines() {

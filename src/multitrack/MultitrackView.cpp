@@ -28,6 +28,7 @@
 #include <optional>
 
 #include "TimeFormat.h"
+#include "dialogs/MissingFilesDialog.h"
 #include "dialogs/ClipPropertiesDialog.h"
 #include "views/TimeRuler.h"
 #include "views/TimeView.h"
@@ -1442,6 +1443,12 @@ void MultitrackView::contextMenuEvent(QContextMenuEvent *e) {
             menu.addSeparator();
         }
         // --- end sessions
+        // A clip whose file could not be found: replaced or left blank.
+        if (c.missing && !c.midi)
+            menu.addAction(tr("Replace Missing File…"), this, [this, p] {
+                if (!MissingFilesDialog::offer(p, window()))
+                    Q_EMIT p->message(tr("No files of the session are missing"));
+            });
         menu.addAction(tr("Clip Properties…"), this, [this, p, c] {
             ClipPropertiesDialog dlg(p, c.id, this);
             dlg.exec();

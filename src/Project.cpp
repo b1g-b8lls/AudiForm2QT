@@ -260,10 +260,8 @@ void Project::newSession() {
 bool Project::open(const QString &path, QString *error) {
     try {
         const af2::SessionSummary sum = m_s->editor().mt_open_session(rs(path.toUtf8()));
-        if (sum.missing_media > 0)
-            Q_EMIT message(tr("%n file(s) of the session could not be opened.", nullptr,
-                              static_cast<int>(sum.missing_media)));
-        else if (!sum.notice.empty())
+        // Missing files: MainWindow offers the Missing Files window.
+        if (sum.missing_media == 0 && !sum.notice.empty())
             Q_EMIT message(qs(sum.notice).section('\n', 0, 0));
     } catch (const rust::Error &e) {
         if (error)

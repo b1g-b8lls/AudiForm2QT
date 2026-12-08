@@ -22,6 +22,7 @@
 #include <QUrl>
 
 #include "MainWindow.h"
+#include "dialogs/MissingFilesDialog.h"
 #include "Project.h"
 #include "Session.h"
 #include "SessionDialogs.h"
@@ -268,8 +269,7 @@ void SessionFiles::restoreFromBackup() {
     Q_EMIT m_project->loaded();
     m_project->notifyEdited();
     Q_EMIT toast(tr("Opened the backup from %1 UTC as a new session: save it where you like").arg(qs(sum.notice)));
-    if (sum.missing_media > 0)
-        error(tr("%1 media file(s) could not be found.").arg(sum.missing_media));
+    MissingFilesDialog::offer(m_project, m_window); // files it could not find: replaced or left blank
 }
 
 // --- Export Session Audio and archives (archive.rs) -----------------------------

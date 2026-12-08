@@ -76,6 +76,7 @@
 #include "multitrack/Inspector.h"
 // --- end mixwin
 #include "Theme.h"
+#include "dialogs/MissingFilesDialog.h"
 #include "dialogs/PluginManagerDialog.h"
 #include "fx/EffectMenu.h" // --- fx
 #include "widgets/StemsPanel.h"
@@ -590,6 +591,7 @@ bool MainWindow::openSession(const QString &given) {
     }
     QSettings().setValue("files/lastSessionDir", QFileInfo(path).absolutePath());
     addRecentSession(path); // --- menus: File > Open Recent
+    MissingFilesDialog::offer(m_project, this); // files it could not find: replaced or left blank
     return true;
 }
 
@@ -1795,6 +1797,7 @@ void MainWindow::offerRecovery() {
             try {
                 m_session->editor().autosave_recover(fs);
                 m_session->multitrackOpened();
+                MissingFilesDialog::offer(m_project, this);
             } catch (const rust::Error &e) {
                 QMessageBox::warning(this, tr("Recover Session"), QString::fromUtf8(e.what()));
             }
